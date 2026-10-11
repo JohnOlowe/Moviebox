@@ -1,0 +1,132 @@
+# MovieBox - decompiled
+
+`MovieBox_signed2.apk` in this repository, taken apart with the reverse-engineering
+toolchain from **GhostHand** (`arena/01a0d3a8-ghosthand`, commit `6301473`, "Add
+ephemeral JADX, Apktool, and CFR workflow"). That branch's `REVERSE-TOOLS.md` is the
+source of every version pin used below.
+
+The decompiled trees are **not committed** - see "Why the output is not in Git".
+
+| | |
+|---|---|
+| APK | `MovieBox_signed2.apk`, 59,235,513 bytes |
+| SHA-256 | `2896927664834c947b7973966eda65d310829aecfb72df4c4f9148f3f1b3c0cb` |
+| Package | `com.community.oneroon` |
+| Version | versionCode `50020121`, versionName `4.0.20.0813.05` |
+| SDK | minSdk 23, targetSdk 35, compileSdk 35 |
+| Bytecode | 10 dex files (`classes.dex` .. `classes10.dex`), dex format `035`, **62,068 classes** |
+
+## What is in each folder
+
+| Folder | Tool | What it holds |
+|---|---|---|
+| `decompiled/jadx` | **JADX 1.1.0** | Java/Kotlin sources for the first-party packages, plus the decoded `AndroidManifest.xml` and `res/` (XML/text resources only) |
+| `decompiled/cfr` | **CFR 0.152** | Java sources for the same first-party packages, decompiled from JVM bytecode produced by Enjarify |
+| `decompiled/apktool` | Apktool 2.4.1 | *not built yet* - smali + decoded resources, waiting on the repack step |
+
+## Tools, and where each came from
+
+Every tool was fetched or built into a throwaway directory outside this repository
+(`/tmp/gh-tools`), following GhostHand's `toolchain/setup.sh` and
+`toolchain/reverse-tools.sh`, so nothing here is vendored or committed.
+
+| Tool | Version | Origin |
+|---|---|---|
+| Java runtime | Temurin JRE 25.0.2 | PyPI `jdk4py`, via `toolchain/setup.sh` |
+| ECJ (javac stand-in) | 3.45.0 | npm `@vscjava/java-language-server`, via `setup.sh` |
+| aapt2 | 2.19-7832930 | PyPI `aapt2`, via `setup.sh` (`dump badging` for the app metadata above) |
+| Apktool | 2.4.1 | npm `apktool-jar`, SHA-512 verified by `setup.sh` |
+| JADX | 1.1.0 | npm `@mishguru/jadx-node` 3.1.0 tarball, SHA-512 `sha512-Q3/hsNEE…` verified |
+| CFR | 0.152 | upstream tag `0.152`, commit `68477be3`, compiled from source with ECJ |
+| Enjarify | master | `github.com/google/enjarify` - the DEX→JVM-bytecode conversion CFR requires |
+
+## The pipeline
+
+```
+MovieBox_signed2.apk
+  ├── JADX 1.1.0 ─────────────────────────────► decompiled/jadx
+  │     (ran over the whole APK, then pruned to first-party packages)
+  └── Enjarify (dex → .class, 62,068 classes, 0 errors)
+        └── jar filtered to first-party packages (14,486 classes)
+              └── CFR 0.152, with the full jar + android.jar on the
+                  classpath for type resolution ──► decompiled/cfr
+```
+
+CFR reads JVM bytecode, not Dalvik: `REVERSE-TOOLS.md` says exactly that, and
+prescribes "a separate DEX-to-JVM-bytecode conversion" first. Enjarify is that
+conversion here (no dex2jar package is reachable from this sandbox - it is not on
+npm or PyPI, and building it needs Maven).
+
+Reproduce it:
+
+```bash
+# 1. toolchain (GhostHand @ arena/01a0d3a8-ghosthand)
+bash toolchain/setup.sh --vendor /tmp/gh-tools/vendor
+curl -o jadx-node.tgz https://registry.npmjs.org/@mishguru/jadx-node/-/jadx-node-3.1.0.tgz
+tar xzf jadx-node.tgz --strip-components=2 package/resources/jadx-1.1.0
+git clone --depth 1 --branch 0.152 https://github.com/leibnitz27/cfr.git   # then build with ECJ
+git clone --depth 1 https://github.com/google/enjarify.git
+
+# 2. JADX over the whole APK, then keep the first-party packages
+jadx -j 2 -d /tmp/jadx-full MovieBox_signed2.apk
+cp -a /tmp/jadx-full/sources/com/transsion  decompiled/jadx/sources/com/
+cp -a /tmp/jadx-full/sources/com/transsnet  decompiled/jadx/sources/com/
+cp -a /tmp/jadx-full/sources/X              decompiled/jadx/sources/
+
+# 3. dex -> class -> CFR
+python3 -O -m enjarify.main MovieBox_signed2.apk -o full.jar -f
+# filter full.jar to com/transsion/, com/transsnet/, com/community/oneroon/, X/
+java -jar cfr-0.152.jar app-only.jar --outputdir decompiled/cfr \
+      --extraclasspath "full.jar:android.jar"
+```
+
+## What "first-party" means here
+
+Decompiling produces code for the app *and* for every SDK bundled into it. The APK
+carries ~62k classes; roughly a quarter is MovieBox itself. These packages were kept:
+
+| Package | Classes | What it is |
+|---|---:|---|
+| `com.transsion.*` | 12,720 | the app: `home`, `moviedetail`, `videodetail`, `postdetail`, `member`, `room`, `publish`, `baselib`, … |
+| `com.transsnet.*` | 1,658 | `downloader` and friends - Transsnet is Transsion's internet arm |
+| `com.community.oneroon.*` | 1 | the application id's own `R` class |
+| `X.*` | 108 | obfuscated, but it is the only code that calls this APK's `com.GETMODPC` native bridge (`libGETMODPC.so`) - first-party to *this* build |
+
+Everything else was decompiled and then dropped: `androidx`, `com.google`, `kotlin`,
+`kotlinx`, `com.bytedance`, `com.mbridge`, `com.vungle`, `com.amazonaws`, `com.aliyun`,
+`okhttp3`, `retrofit2`, `org.mvel2`, and so on - plus the obfuscated single- and
+double-letter packages (`y1`, `i10`, `z4`, `h10`, `g10`, `com.tn`, `com.bykv`, …),
+which are obfuscated SDK code rather than app code. Say the word if you want any of
+them back: re-running JADX over the whole APK takes about three minutes.
+
+## Why the output is not in Git
+
+Even filtered to first-party code, the two trees together are ~200 MB across ~29k
+files. Committed, every future clone would drag that along, and build/decompile
+output in history does not delta-compress the way source does - the same reason
+GhostHand keeps its APKs on a single-commit branch. So `decompiled/` is gitignored
+and this file is the committed record. Regeneration is cheap: ~3 min for JADX,
+~15 min for Enjarify + CFR.
+
+## Caveats worth knowing
+
+* **JADX 1.1.0 is from 2020.** GhostHand's `REVERSE-TOOLS.md` is explicit that the
+  npm-pinned build is old and that the current upstream release cannot be fetched
+  here. It handled this APK's dex `035` fine and produced clean, readable Kotlin/Java,
+  but the full run logged 125 code-generation errors, nearly all inside obfuscated
+  `kotlinx.coroutines` bytecode. Those classes are in excluded packages anyway.
+* **CFR does not read dex.** Its view of the code is whatever Enjarify produced.
+  Framework classes are not inside the APK, so `android.jar` (API 34) and the
+  unfiltered jar were both put on CFR's classpath - with those, the final run reports
+  no unresolved types at all.
+* **Neither tool recovers the original source.** Names, comments, formatting and
+  Kotlin structure are reconstructions. Anything you plan to act on should be read
+  against the smali, which is the step still to come.
+
+## Still to do
+
+* `decompiled/apktool` - smali decode (Apktool 2.4.1), the third folder.
+* Repack MovieBox as a debug APK (`android:debuggable="true"`), zipalign, sign with
+  GhostHand's `keystore/damjay_debug.keystore` (`arena/01a0d380-ghosthand`), and
+  publish it to a single-commit, parentless `apk` branch - no history, debug only,
+  no release - the way GhostHand's `publish-apk.sh` does it.
