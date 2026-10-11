@@ -1,0 +1,105 @@
+package com.transsion.transfer.androidasync.http;
+
+import java.io.Serializable;
+
+/* compiled from: source */
+public class ProtocolVersion implements Serializable, Cloneable {
+    private static final long serialVersionUID = 8950662842175091068L;
+    protected final int major;
+    protected final int minor;
+    protected final String protocol;
+
+    public ProtocolVersion(String str, int i11, int i12) {
+        if (str == null) {
+            throw new IllegalArgumentException("Protocol name must not be null.");
+        } else if (i11 < 0) {
+            throw new IllegalArgumentException("Protocol major version number must not be negative.");
+        } else if (i12 >= 0) {
+            this.protocol = str;
+            this.major = i11;
+            this.minor = i12;
+        } else {
+            throw new IllegalArgumentException("Protocol minor version number may not be negative");
+        }
+    }
+
+    public Object clone() throws CloneNotSupportedException {
+        return super.clone();
+    }
+
+    public int compareToVersion(ProtocolVersion protocolVersion) {
+        if (protocolVersion == null) {
+            throw new IllegalArgumentException("Protocol version must not be null.");
+        } else if (this.protocol.equals(protocolVersion.protocol)) {
+            int major2 = getMajor() - protocolVersion.getMajor();
+            if (major2 == 0) {
+                return getMinor() - protocolVersion.getMinor();
+            }
+            return major2;
+        } else {
+            throw new IllegalArgumentException("Versions for different protocols cannot be compared. " + this + " " + protocolVersion);
+        }
+    }
+
+    public final boolean equals(Object obj) {
+        if (this == obj) {
+            return true;
+        }
+        if (!(obj instanceof ProtocolVersion)) {
+            return false;
+        }
+        ProtocolVersion protocolVersion = (ProtocolVersion) obj;
+        if (this.protocol.equals(protocolVersion.protocol) && this.major == protocolVersion.major && this.minor == protocolVersion.minor) {
+            return true;
+        }
+        return false;
+    }
+
+    public ProtocolVersion forVersion(int i11, int i12) {
+        if (i11 == this.major && i12 == this.minor) {
+            return this;
+        }
+        return new ProtocolVersion(this.protocol, i11, i12);
+    }
+
+    public final int getMajor() {
+        return this.major;
+    }
+
+    public final int getMinor() {
+        return this.minor;
+    }
+
+    public final String getProtocol() {
+        return this.protocol;
+    }
+
+    public final boolean greaterEquals(ProtocolVersion protocolVersion) {
+        if (!isComparable(protocolVersion) || compareToVersion(protocolVersion) < 0) {
+            return false;
+        }
+        return true;
+    }
+
+    public final int hashCode() {
+        return (this.protocol.hashCode() ^ (this.major * DefaultOggSeeker.MATCH_BYTE_RANGE)) ^ this.minor;
+    }
+
+    public boolean isComparable(ProtocolVersion protocolVersion) {
+        if (protocolVersion == null || !this.protocol.equals(protocolVersion.protocol)) {
+            return false;
+        }
+        return true;
+    }
+
+    public final boolean lessEquals(ProtocolVersion protocolVersion) {
+        if (!isComparable(protocolVersion) || compareToVersion(protocolVersion) > 0) {
+            return false;
+        }
+        return true;
+    }
+
+    public String toString() {
+        return this.protocol + '/' + Integer.toString(this.major) + '.' + Integer.toString(this.minor);
+    }
+}

@@ -1,0 +1,10 @@
+package com.transsion.audio.viewmodel;
+
+import kotlin.jvm.functions.Function0;
+
+/* compiled from: source */
+public final /* synthetic */ class d implements Function0 {
+    public final Object invoke() {
+        return HistoryListManager.z();
+    }
+}

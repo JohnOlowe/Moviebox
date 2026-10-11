@@ -1,0 +1,27 @@
+package com.transsnet.downloader.manager;
+
+import kotlin.Metadata;
+import kotlin.coroutines.Continuation;
+import kotlin.coroutines.jvm.internal.ContinuationImpl;
+import kotlin.coroutines.jvm.internal.DebugMetadata;
+
+@Metadata(k = 3, mv = {2, 1, 0}, xi = 48)
+@DebugMetadata(c = "com.transsnet.downloader.manager.DownloadEsHelper", f = "DownloadEsHelper.kt", l = {559}, m = "getSubjectDownloadBean")
+/* compiled from: source */
+final class DownloadEsHelper$getSubjectDownloadBean$1 extends ContinuationImpl {
+    int label;
+    /* synthetic */ Object result;
+    final /* synthetic */ DownloadEsHelper this$0;
+
+    /* JADX INFO: super call moved to the top of the method (can break code semantics) */
+    DownloadEsHelper$getSubjectDownloadBean$1(DownloadEsHelper downloadEsHelper, Continuation<? super DownloadEsHelper$getSubjectDownloadBean$1> continuation) {
+        super(continuation);
+        this.this$0 = downloadEsHelper;
+    }
+
+    public final Object invokeSuspend(Object obj) {
+        this.result = obj;
+        this.label |= Integer.MIN_VALUE;
+        return this.this$0.J((String) null, 0, 0, this);
+    }
+}

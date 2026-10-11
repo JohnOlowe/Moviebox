@@ -1,0 +1,19 @@
+package com.transsion.home.adapter.suboperate.provider;
+
+import android.view.View;
+import kotlin.jvm.functions.Function0;
+
+/* compiled from: source */
+public final /* synthetic */ class a0 implements View.OnClickListener {
+
+    /* renamed from: a  reason: collision with root package name */
+    public final /* synthetic */ Function0 f53680a;
+
+    public /* synthetic */ a0(Function0 function0) {
+        this.f53680a = function0;
+    }
+
+    public final void onClick(View view) {
+        b0.E(this.f53680a, view);
+    }
+}

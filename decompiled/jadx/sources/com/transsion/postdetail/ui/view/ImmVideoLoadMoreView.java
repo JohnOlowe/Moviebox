@@ -1,0 +1,27 @@
+package com.transsion.postdetail.ui.view;
+
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import com.chad.library.adapter.base.viewholder.BaseViewHolder;
+import com.transsion.baseui.widget.BaseLoadMoreView;
+import com.transsion.postdetail.R$layout;
+import kotlin.Metadata;
+import kotlin.jvm.internal.Intrinsics;
+
+@Metadata(d1 = {"\u0000 \n\u0002\u0018\u0002\n\u0002\u0018\u0002\n\u0002\b\u0003\n\u0002\u0018\u0002\n\u0000\n\u0002\u0018\u0002\n\u0002\b\u0002\n\u0002\u0018\u0002\n\u0000\u0018\u00002\u00020\u0001B\u0007¢\u0006\u0004\b\u0002\u0010\u0003J\u0010\u0010\u0004\u001a\u00020\u00052\u0006\u0010\u0006\u001a\u00020\u0007H\u0016J\u0010\u0010\b\u001a\u00020\u00052\u0006\u0010\t\u001a\u00020\nH\u0016¨\u0006\u000b"}, d2 = {"Lcom/transsion/postdetail/ui/view/ImmVideoLoadMoreView;", "Lcom/transsion/baseui/widget/BaseLoadMoreView;", "<init>", "()V", "getRootView", "Landroid/view/View;", "parent", "Landroid/view/ViewGroup;", "getLoadFailView", "holder", "Lcom/chad/library/adapter/base/viewholder/BaseViewHolder;", "PostDetail_psRelease"}, k = 1, mv = {2, 1, 0}, xi = 48)
+/* compiled from: source */
+public final class ImmVideoLoadMoreView extends BaseLoadMoreView {
+    public View getLoadFailView(BaseViewHolder baseViewHolder) {
+        Intrinsics.h(baseViewHolder, "holder");
+        return super.getLoadFailView(baseViewHolder);
+    }
+
+    public View getRootView(ViewGroup viewGroup) {
+        Intrinsics.h(viewGroup, "parent");
+        View inflate = LayoutInflater.from(viewGroup.getContext()).inflate(R$layout.view_video_item_load_more, viewGroup, false);
+        inflate.addOnAttachStateChangeListener(this);
+        Intrinsics.e(inflate);
+        return inflate;
+    }
+}

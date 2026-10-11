@@ -1,0 +1,21 @@
+package com.transsion.shorttv.ui.widget;
+
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
+import com.transsion.shorttv.R$layout;
+import com.transsion.shorttv.base.widget.BaseLoadMoreView;
+import kotlin.Metadata;
+import kotlin.jvm.internal.Intrinsics;
+
+@Metadata(d1 = {"\u0000\u0018\n\u0002\u0018\u0002\n\u0002\u0018\u0002\n\u0002\b\u0003\n\u0002\u0018\u0002\n\u0000\n\u0002\u0018\u0002\n\u0000\u0018\u00002\u00020\u0001B\u0007¢\u0006\u0004\b\u0002\u0010\u0003J\u0010\u0010\u0004\u001a\u00020\u00052\u0006\u0010\u0006\u001a\u00020\u0007H\u0016¨\u0006\b"}, d2 = {"Lcom/transsion/shorttv/ui/widget/ShortTvLoadMoreView;", "Lcom/transsion/shorttv/base/widget/BaseLoadMoreView;", "<init>", "()V", "getRootView", "Landroid/view/View;", "parent", "Landroid/view/ViewGroup;", "shortTvLib_release"}, k = 1, mv = {2, 1, 0}, xi = 48)
+/* compiled from: source */
+public final class ShortTvLoadMoreView extends BaseLoadMoreView {
+    public View getRootView(ViewGroup viewGroup) {
+        Intrinsics.h(viewGroup, "parent");
+        View inflate = LayoutInflater.from(viewGroup.getContext()).inflate(R$layout.short_tv_view_load_more, viewGroup, false);
+        inflate.addOnAttachStateChangeListener(this);
+        Intrinsics.e(inflate);
+        return inflate;
+    }
+}

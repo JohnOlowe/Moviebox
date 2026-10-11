@@ -1,0 +1,10 @@
+package com.transsion.baseui.music;
+
+import android.view.View;
+
+/* compiled from: source */
+public final /* synthetic */ class g implements View.OnClickListener {
+    public final void onClick(View view) {
+        MusicFloatView.n(view);
+    }
+}
