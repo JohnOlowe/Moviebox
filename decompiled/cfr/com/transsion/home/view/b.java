@@ -1,0 +1,15 @@
+/*
+ * Decompiled with CFR 0.152.
+ */
+package com.transsion.home.view;
+
+import com.transsion.home.view.CustomTabAdView;
+import kotlin.jvm.functions.Function0;
+
+public final class b
+implements Function0 {
+    public final Object invoke() {
+        return CustomTabAdView.b();
+    }
+}
+

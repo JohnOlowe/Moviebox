@@ -1,0 +1,16 @@
+/*
+ * Decompiled with CFR 0.152.
+ */
+package com.transsion.postdetail.ui.dialog;
+
+import kotlin.jvm.internal.DefaultConstructorMarker;
+
+public final class h$a {
+    private h$a() {
+    }
+
+    public /* synthetic */ h$a(DefaultConstructorMarker defaultConstructorMarker) {
+        this();
+    }
+}
+

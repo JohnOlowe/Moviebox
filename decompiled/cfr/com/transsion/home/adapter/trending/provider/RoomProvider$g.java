@@ -1,0 +1,14 @@
+/*
+ * Decompiled with CFR 0.152.
+ */
+package com.transsion.home.adapter.trending.provider;
+
+import androidx.recyclerview.widget.RecyclerView$s;
+
+public final class RoomProvider$g
+extends RecyclerView$s {
+    RoomProvider$g() {
+        this.m(0, 10);
+    }
+}
+

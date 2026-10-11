@@ -1,0 +1,24 @@
+/*
+ * Decompiled with CFR 0.152.
+ */
+package com.transsion.baselib.locale;
+
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import com.transsion.baselib.locale.d;
+import kotlin.jvm.internal.Intrinsics;
+
+public final class LocaleChangedHelper$registerLocalChangeReceiver$1
+extends BroadcastReceiver {
+    LocaleChangedHelper$registerLocalChangeReceiver$1() {
+    }
+
+    public void onReceive(Context object, Intent intent) {
+        Intrinsics.h(object, "context");
+        Intrinsics.h(intent, "intent");
+        object = intent.getStringExtra("key.string.language");
+        d.f.e().n((String)object);
+    }
+}
+

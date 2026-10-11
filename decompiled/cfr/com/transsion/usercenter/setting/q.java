@@ -1,0 +1,21 @@
+/*
+ * Decompiled with CFR 0.152.
+ */
+package com.transsion.usercenter.setting;
+
+import com.transsion.usercenter.setting.SettingActivity;
+import kotlin.jvm.functions.Function0;
+
+public final class q
+implements Function0 {
+    public final /* synthetic */ SettingActivity a;
+
+    public /* synthetic */ q(SettingActivity settingActivity) {
+        this.a = settingActivity;
+    }
+
+    public final Object invoke() {
+        return SettingActivity.t0(this.a);
+    }
+}
+

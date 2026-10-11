@@ -1,0 +1,14 @@
+/*
+ * Decompiled with CFR 0.152.
+ */
+package com.transsion.ad.strategy;
+
+import com.transsion.ad.strategy.r;
+
+public final class p
+implements Runnable {
+    public final void run() {
+        r.c();
+    }
+}
+

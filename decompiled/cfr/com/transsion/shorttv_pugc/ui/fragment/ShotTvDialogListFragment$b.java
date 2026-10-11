@@ -1,0 +1,43 @@
+/*
+ * Decompiled with CFR 0.152.
+ */
+package com.transsion.shorttv_pugc.ui.fragment;
+
+import android.view.View;
+import com.chad.library.adapter.base.BaseQuickAdapter;
+import com.transsion.shorttv_pugc.ShorttvModel$UGCVideo;
+import com.transsion.shorttv_pugc.ui.fragment.ShotTvDialogListFragment;
+import java.util.List;
+import kotlin.collections.CollectionsKt;
+import ut.a;
+
+public final class ShotTvDialogListFragment$b
+implements bt.a {
+    final /* synthetic */ ShotTvDialogListFragment a;
+
+    ShotTvDialogListFragment$b(ShotTvDialogListFragment shotTvDialogListFragment) {
+        this.a = shotTvDialogListFragment;
+    }
+
+    public void a(int n8, long l8, View object) {
+        object = ShotTvDialogListFragment.l0(this.a);
+        if (object != null && (object = ((BaseQuickAdapter)object).getData()) != null) {
+            Object object2;
+            ShotTvDialogListFragment shotTvDialogListFragment = this.a;
+            int n9 = object.size();
+            if (n9 < n8) {
+                return;
+            }
+            a a9 = ut.a.a;
+            Object object3 = object2 = CollectionsKt.l0((List)object, n8);
+            object3 = (ShorttvModel$UGCVideo)object2;
+            object2 = ShotTvDialogListFragment.m0(shotTvDialogListFragment).I();
+            if (object2 == null) {
+                object2 = "";
+            }
+            String string2 = "up Next";
+            a9.d(l8, (ShorttvModel$UGCVideo)object3, string2, (String)object2);
+        }
+    }
+}
+

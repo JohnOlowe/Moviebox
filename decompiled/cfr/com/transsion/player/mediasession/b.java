@@ -1,0 +1,25 @@
+/*
+ * Decompiled with CFR 0.152.
+ */
+package com.transsion.player.mediasession;
+
+import android.support.v4.media.session.MediaControllerCompat$e;
+import com.transsion.player.mediasession.MediaBrowserCompatHelper;
+import com.transsion.player.mediasession.MediaItem;
+import kotlin.jvm.functions.Function1;
+
+public final class b
+implements Function1 {
+    public final /* synthetic */ MediaItem a;
+
+    public /* synthetic */ b(MediaItem mediaItem) {
+        this.a = mediaItem;
+    }
+
+    public final Object invoke(Object object) {
+        MediaItem mediaItem = this.a;
+        object = (MediaControllerCompat$e)object;
+        return MediaBrowserCompatHelper.e(mediaItem, (MediaControllerCompat$e)object);
+    }
+}
+

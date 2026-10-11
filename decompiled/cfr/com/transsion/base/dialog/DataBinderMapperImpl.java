@@ -1,0 +1,58 @@
+/*
+ * Decompiled with CFR 0.152.
+ */
+package com.transsion.base.dialog;
+
+import android.util.SparseIntArray;
+import android.view.View;
+import androidx.databinding.ViewDataBinding;
+import androidx.databinding.e;
+import androidx.databinding.f;
+import com.transsion.base.dialog.DataBinderMapperImpl$a;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+
+public class DataBinderMapperImpl
+extends e {
+    private static final SparseIntArray a;
+
+    static {
+        SparseIntArray sparseIntArray;
+        a = sparseIntArray = new SparseIntArray(0);
+    }
+
+    public List a() {
+        ArrayList<androidx.databinding.library.baseAdapters.DataBinderMapperImpl> arrayList = new ArrayList<androidx.databinding.library.baseAdapters.DataBinderMapperImpl>(3);
+        e e9 = new androidx.databinding.library.baseAdapters.DataBinderMapperImpl();
+        arrayList.add((androidx.databinding.library.baseAdapters.DataBinderMapperImpl)e9);
+        e9 = new com.transsion.base.report.DataBinderMapperImpl();
+        arrayList.add((androidx.databinding.library.baseAdapters.DataBinderMapperImpl)e9);
+        e9 = new com.transsion.baseui.utils.DataBinderMapperImpl();
+        arrayList.add((androidx.databinding.library.baseAdapters.DataBinderMapperImpl)e9);
+        return arrayList;
+    }
+
+    public ViewDataBinding b(f object, View view, int n8) {
+        object = a;
+        int n9 = ((SparseIntArray)object).get(n8);
+        if (n9 > 0 && (object = view.getTag()) == null) {
+            object = new RuntimeException("view must have a tag");
+            throw object;
+        }
+        return null;
+    }
+
+    public int c(String object) {
+        int n8 = 0;
+        if (object == null) {
+            return 0;
+        }
+        HashMap hashMap = DataBinderMapperImpl$a.a;
+        if ((object = (Integer)hashMap.get(object)) != null) {
+            n8 = (Integer)object;
+        }
+        return n8;
+    }
+}
+

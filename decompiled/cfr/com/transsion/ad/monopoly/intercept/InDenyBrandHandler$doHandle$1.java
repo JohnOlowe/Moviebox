@@ -1,0 +1,28 @@
+/*
+ * Decompiled with CFR 0.152.
+ */
+package com.transsion.ad.monopoly.intercept;
+
+import com.transsion.ad.monopoly.intercept.InDenyBrandHandler;
+import kotlin.coroutines.Continuation;
+import kotlin.coroutines.jvm.internal.ContinuationImpl;
+
+final class InDenyBrandHandler$doHandle$1
+extends ContinuationImpl {
+    int label;
+    /* synthetic */ Object result;
+    final /* synthetic */ InDenyBrandHandler this$0;
+
+    InDenyBrandHandler$doHandle$1(InDenyBrandHandler inDenyBrandHandler, Continuation continuation) {
+        this.this$0 = inDenyBrandHandler;
+        super(continuation);
+    }
+
+    public final Object invokeSuspend(Object object) {
+        int n8;
+        this.result = object;
+        this.label = n8 = this.label | -1 << -1;
+        return this.this$0.b(null, null, null, this);
+    }
+}
+

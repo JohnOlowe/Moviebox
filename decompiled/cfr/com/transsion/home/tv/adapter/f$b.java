@@ -1,0 +1,43 @@
+/*
+ * Decompiled with CFR 0.152.
+ */
+package com.transsion.home.tv.adapter;
+
+import com.transsion.moviedetailapi.bean.PostItemType;
+
+public abstract class f$b {
+    public static final /* synthetic */ int[] a;
+
+    /*
+     * Enabled aggressive block sorting
+     * Enabled unnecessary exception pruning
+     * Enabled aggressive exception aggregation
+     */
+    static {
+        int n8;
+        int n9;
+        PostItemType postItemType;
+        int n10 = PostItemType.values().length;
+        int[] nArray = new int[n10];
+        try {
+            postItemType = PostItemType.SUBJECT;
+            n9 = postItemType.ordinal();
+            nArray[n9] = n8 = 1;
+        }
+        catch (NoSuchFieldError noSuchFieldError) {}
+        try {
+            postItemType = PostItemType.RANKING_MOVIE_HORIZONTAL;
+            n9 = postItemType.ordinal();
+            nArray[n9] = n8 = 2;
+        }
+        catch (NoSuchFieldError noSuchFieldError) {}
+        try {
+            postItemType = PostItemType.BANNER;
+            n9 = postItemType.ordinal();
+            nArray[n9] = n8 = 3;
+        }
+        catch (NoSuchFieldError noSuchFieldError) {}
+        a = nArray;
+    }
+}
+

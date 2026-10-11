@@ -1,0 +1,47 @@
+/*
+ * Decompiled with CFR 0.152.
+ */
+package com.transsnet.login.phone;
+
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.transsnet.login.phone.bean.LoginSmsCodeRequest;
+import kotlin.jvm.internal.Intrinsics;
+import lz.h;
+import okhttp3.MediaType;
+import okhttp3.RequestBody;
+import okhttp3.RequestBody$Companion;
+
+final class LoginPhoneViewModel$a
+implements h {
+    final /* synthetic */ LoginSmsCodeRequest a;
+
+    LoginPhoneViewModel$a(LoginSmsCodeRequest loginSmsCodeRequest) {
+        this.a = loginSmsCodeRequest;
+    }
+
+    public final RequestBody a(LoginSmsCodeRequest object) {
+        Intrinsics.h(object, "it");
+        Object object2 = new JsonObject();
+        Object object3 = this.a;
+        int n8 = ((LoginSmsCodeRequest)object3).getAuthType();
+        if (n8 == 0) {
+            object3 = ((LoginSmsCodeRequest)object).getPhone();
+            String string2 = "phone";
+            ((JsonObject)object2).addProperty(string2, (String)object3);
+            object3 = "cc";
+            object = ((LoginSmsCodeRequest)object).getCc();
+            ((JsonObject)object2).addProperty((String)object3, (String)object);
+        } else {
+            object3 = "mail";
+            object = ((LoginSmsCodeRequest)object).getMail();
+            ((JsonObject)object2).addProperty((String)object3, (String)object);
+        }
+        object = RequestBody.Companion;
+        object2 = ((JsonElement)object2).toString();
+        Intrinsics.g(object2, "toString(...)");
+        object3 = MediaType.Companion.parse("application/json");
+        return ((RequestBody$Companion)object).create((String)object2, (MediaType)object3);
+    }
+}
+

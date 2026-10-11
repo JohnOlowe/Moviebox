@@ -1,0 +1,11 @@
+/*
+ * Decompiled with CFR 0.152.
+ */
+package com.transsion.transfer.androidasync.http;
+
+import com.transsion.transfer.androidasync.http.g$f;
+
+public class g$d
+extends g$f {
+}
+
