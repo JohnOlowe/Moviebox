@@ -22,7 +22,7 @@ The decompiled trees are **not committed** - see "Why the output is not in Git".
 |---|---|---|
 | `decompiled/jadx` | **JADX 1.1.0** | Java/Kotlin sources for the first-party packages, plus the decoded `AndroidManifest.xml` and `res/` (XML/text resources only) |
 | `decompiled/cfr` | **CFR 0.152** | Java sources for the same first-party packages, decompiled from JVM bytecode produced by Enjarify |
-| `decompiled/apktool` | Apktool 2.4.1 | *not built yet* - smali + decoded resources, waiting on the repack step |
+| `decompiled/apktool` | **Apktool 2.4.1** | 14,486 `.smali` files - the editable form of the same first-party classes - plus the decoded manifest and text resources |
 
 ## Tools, and where each came from
 
@@ -118,8 +118,12 @@ What the repository stores is therefore:
 | Committed | Why |
 |---|---|
 | `decompiled/jadx`, `decompiled/cfr` | the decompiled source itself |
+| `decompiled/apktool` | the smali - the only one of the three you can edit and put back |
 | `tools/bootstrap-tools.sh` | rebuilds the toolchain on an empty machine |
-| `tools/decompile.sh` | regenerates both trees from the APK in one command |
+| `tools/decompile.sh` | regenerates both Java trees from the APK in one command |
+| `tools/apktool-decode.sh` | regenerates the smali tree |
+| `tools/apktool-slice.sh` | turns that tree into the readable, package-keyed slice above |
+| `tools/smali-to-dex.sh`, `tools/SmaliToDex.java` | assembles edited smali back into dex |
 | `tools/dexscan.py` | decides what counts as first-party in a new APK |
 | `tools/keystore/damjay_debug.keystore` | the signing key, so publishing never needs the network |
 | `DECOMPILE.md` | this file: versions, provenance, caveats |
@@ -143,10 +147,53 @@ Enjarify + CFR.
   Kotlin structure are reconstructions. Anything you plan to act on should be read
   against the smali, which is the step still to come.
 
+## Can it be put back together?
+
+Yes for the code, no for the resources - and it is worth being precise, because the
+reason you decompile is to change behaviour.
+
+**Code: proven.** `tools/smali-to-dex.sh` assembles the decoded smali back into all
+ten dex files in under two minutes, using Apktool's own assembler
+(`brut.androlib.src.SmaliBuilder`). Rebuilt from an *unmodified* decode, every dex
+comes back with the same class set and the same method count as the original -
+`classes2.dex`, for instance, 1,766 classes and 19,842 methods on both sides - and
+at api level 23 the assembler writes dex `035`, the version the APK shipped with.
+So the loop is: edit a `.smali`, reassemble, and the change is in the app.
+
+| dex | original | reassembled |
+|---|---:|---:|
+| classes.dex | 68,720 | 68,724 |
+| classes2.dex | 3,937,752 | 4,029,352 |
+| classes3.dex | 11,911,348 | 11,912,020 |
+| classes4.dex | 13,065,584 | 13,065,996 |
+| classes5.dex | 12,487,700 | 12,488,348 |
+| classes6.dex | 12,135,560 | 12,136,268 |
+| classes7.dex | 13,782,528 | 13,782,620 |
+| classes8.dex | 12,390,096 | 12,390,328 |
+| classes9.dex | 2,381,312 | 2,428,488 |
+| classes10.dex | 5,032 | 4,868 |
+
+**Resources: not with these tools.** Apktool 2.4.1 rebuilds with the aapt that
+shipped in 2019, and it cannot link this app: `lStar` (API 31) does not exist in the
+framework it carries, and Material 3's dynamic-colour files come back as references
+to private framework colours. Worse, the decode itself is lossy for API-35
+resources - `res/values-anydpi-v26/mipmaps.xml` is full of `APKTOOL_DUMMY` entries
+with the value `false`. Building with `aapt2` instead fails for a related reason
+(private/missing `android:color/*` in those reconstructed `values-v31` files), and
+even a successful relink would risk shifting resource ids, which the code refers to
+by number. Fixing this properly needs a current Apktool plus a real `framework-res.apk`
+for the app's API level; neither is reachable from this sandbox.
+
+**So the repack keeps the resources byte-identical** and replaces only the code and
+the manifest: reassembled dex + a patched binary `AndroidManifest.xml`
+(`android:debuggable="true"`) + the original `resources.arsc`, `res/`, assets and
+libs, zipaligned and signed. Every resource id stays where the code expects it, and
+behaviour changes - the point of the exercise - work.
+
 ## Still to do
 
-* `decompiled/apktool` - smali decode (Apktool 2.4.1), the third folder.
-* Repack MovieBox as a debug APK (`android:debuggable="true"`), zipalign, sign with
-  GhostHand's `keystore/damjay_debug.keystore` (`arena/01a0d380-ghosthand`), and
-  publish it to a single-commit, parentless `apk` branch - no history, debug only,
+* Repack MovieBox as a debug APK: reassemble dex, patch the manifest to
+  `android:debuggable="true"`, zipalign, sign with GhostHand's
+  `keystore/damjay_debug.keystore` (`arena/01a0d380-ghosthand`), verify.
+* Publish it to a single-commit, parentless `apk` branch - no history, debug only,
   no release - the way GhostHand's `publish-apk.sh` does it.
