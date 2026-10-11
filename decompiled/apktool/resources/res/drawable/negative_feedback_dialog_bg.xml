@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list
+  xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape>
+            <solid android:color="@color/gray_dark_10" />
+            <corners android:topLeftRadius="12.0dip" android:topRightRadius="12.0dip" />
+        </shape>
+    </item>
+    <item android:left="-2.0dip" android:right="-2.0dip" android:bottom="-2.0dip">
+        <shape>
+            <stroke android:width="1.0dip" android:color="@color/base_white_20_p" />
+            <corners android:topLeftRadius="12.0dip" android:topRightRadius="12.0dip" />
+        </shape>
+    </item>
+</layer-list>

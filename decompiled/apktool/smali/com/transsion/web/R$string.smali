@@ -1,0 +1,45 @@
+.class public final Lcom/transsion/web/R$string;
+.super Ljava/lang/Object;
+.source "source.java"
+
+
+# static fields
+.field public static copy_link:I = 0x7f12010d
+
+.field public static share_failed_tips:I = 0x7f1207ce
+
+.field public static str_num_videos:I = 0x7f1208ae
+
+.field public static telegram:I = 0x7f1208ff
+
+.field public static web_app_not_exist:I = 0x7f120aae
+
+.field public static web_copied:I = 0x7f120aaf
+
+.field public static whatsapp:I = 0x7f120ab2
+
+
+# direct methods
+.method private constructor <init>()V
+    .locals 0
+
+    .line 1
+    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
+
+    .line 2
+    .line 3
+    .line 4
+    return-void
+    .line 5
+    .line 6
+    .line 7
+    .line 8
+    .line 9
+    .line 10
+    .line 11
+    .line 12
+    .line 13
+    .line 14
+    .line 15
+    .line 16
+.end method
