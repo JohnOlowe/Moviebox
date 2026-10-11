@@ -1,3 +1,4 @@
-# Decompiler output, generated from MovieBox_signed2.apk.
-# Regenerate with the recipes in DECOMPILE.md; never commit the bulk.
-/decompiled/
+# Nothing here: the decompiled trees are committed on purpose (see DECOMPILE.md),
+# and the build tools are re-fetched by tools/bootstrap-tools.sh rather than stored.
+*.pyc
+__pycache__/

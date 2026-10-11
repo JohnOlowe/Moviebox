@@ -57,7 +57,14 @@ prescribes "a separate DEX-to-JVM-bytecode conversion" first. Enjarify is that
 conversion here (no dex2jar package is reachable from this sandbox - it is not on
 npm or PyPI, and building it needs Maven).
 
-Reproduce it:
+Reproduce it (this is exactly what `tools/decompile.sh` does):
+
+```bash
+bash tools/bootstrap-tools.sh            # toolchain into /tmp/gh-tools
+bash tools/decompile.sh MovieBox_signed2.apk decompiled
+```
+
+or, spelled out:
 
 ```bash
 # 1. toolchain (GhostHand @ arena/01a0d3a8-ghosthand)
@@ -68,7 +75,7 @@ git clone --depth 1 --branch 0.152 https://github.com/leibnitz27/cfr.git   # the
 git clone --depth 1 https://github.com/google/enjarify.git
 
 # 2. JADX over the whole APK, then keep the first-party packages
-jadx -j 2 -d /tmp/jadx-full MovieBox_signed2.apk
+JADX_OPTS="-Xmx1800m" jadx -j 2 -d /tmp/jadx-full MovieBox_signed2.apk
 cp -a /tmp/jadx-full/sources/com/transsion  decompiled/jadx/sources/com/
 cp -a /tmp/jadx-full/sources/com/transsnet  decompiled/jadx/sources/com/
 cp -a /tmp/jadx-full/sources/X              decompiled/jadx/sources/
@@ -99,14 +106,27 @@ double-letter packages (`y1`, `i10`, `z4`, `h10`, `g10`, `com.tn`, `com.bykv`, â
 which are obfuscated SDK code rather than app code. Say the word if you want any of
 them back: re-running JADX over the whole APK takes about three minutes.
 
-## Why the output is not in Git
+## The output *is* in Git
 
-Even filtered to first-party code, the two trees together are ~200 MB across ~29k
-files. Committed, every future clone would drag that along, and build/decompile
-output in history does not delta-compress the way source does - the same reason
-GhostHand keeps its APKs on a single-commit branch. So `decompiled/` is gitignored
-and this file is the committed record. Regeneration is cheap: ~3 min for JADX,
-~15 min for Enjarify + CFR.
+Both trees are committed to this branch - ~196 MB across ~29k files. That is a lot
+for a repository, and it is deliberate: the sandbox this was produced in is
+expendable, so anything worth keeping has to be pushed rather than left on disk. It
+is also cheap to redo from the scripts when you would rather not carry it.
+
+What the repository stores is therefore:
+
+| Committed | Why |
+|---|---|
+| `decompiled/jadx`, `decompiled/cfr` | the decompiled source itself |
+| `tools/bootstrap-tools.sh` | rebuilds the toolchain on an empty machine |
+| `tools/decompile.sh` | regenerates both trees from the APK in one command |
+| `tools/dexscan.py` | decides what counts as first-party in a new APK |
+| `tools/keystore/damjay_debug.keystore` | the signing key, so publishing never needs the network |
+| `DECOMPILE.md` | this file: versions, provenance, caveats |
+
+Nothing binary from the toolchain is committed - no JRE, no jars, no npm tarballs.
+Timing from an empty machine: ~5 min to bootstrap, ~3 min for JADX, ~15 min for
+Enjarify + CFR.
 
 ## Caveats worth knowing
 
