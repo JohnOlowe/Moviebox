@@ -22,7 +22,10 @@ The decompiled trees are **not committed** - see "Why the output is not in Git".
 |---|---|---|
 | `decompiled/jadx` | **JADX 1.1.0** | Java/Kotlin sources for the first-party packages, plus the decoded `AndroidManifest.xml` and `res/` (XML/text resources only) |
 | `decompiled/cfr` | **CFR 0.152** | Java sources for the same first-party packages, decompiled from JVM bytecode produced by Enjarify |
-| `decompiled/apktool` | **Apktool 2.4.1** | 14,486 `.smali` files - the editable form of the same first-party classes - plus the decoded manifest and text resources |
+| `decompiled/apktool` | **Apktool 3.0.3** | 14,486 `.smali` files - the editable form of the same first-party classes - plus the decoded manifest and text resources |
+
+Only the apktool tree rebuilds into a working APK; that is what
+`tools/repack-debug.sh` uses. The JADX and CFR trees are for reading.
 
 ## Tools, and where each came from
 
@@ -35,10 +38,24 @@ Every tool was fetched or built into a throwaway directory outside this reposito
 | Java runtime | Temurin JRE 25.0.2 | PyPI `jdk4py`, via `toolchain/setup.sh` |
 | ECJ (javac stand-in) | 3.45.0 | npm `@vscjava/java-language-server`, via `setup.sh` |
 | aapt2 | 2.19-7832930 | PyPI `aapt2`, via `setup.sh` (`dump badging` for the app metadata above) |
-| Apktool | 2.4.1 | npm `apktool-jar`, SHA-512 verified by `setup.sh` |
-| JADX | 1.1.0 | npm `@mishguru/jadx-node` 3.1.0 tarball, SHA-512 `sha512-Q3/hsNEE…` verified |
+| **Apktool** | **3.0.3** | `JohnOlowe/BuildTools` (`apktool_3.0.3.jar`); ships its own aapt2 |
+| **android.jar** | **API 35** | `JohnOlowe/BuildTools` (`android-35.jar`) - Apktool's framework, so `android:*` resolves |
+| **JADX** | **1.5.6** | `JohnOlowe/BuildTools` (`jadx-1.5.6.zip`); the tree above was still produced with 1.1.0 |
+| **apksigner** | 0.9 | bundled by `toolchain/setup.sh` |
+| JADX (fallback) | 1.1.0 | npm `@mishguru/jadx-node` 3.1.0 tarball, SHA-512 `sha512-Q3/hsNEE…` verified |
+| Apktool (fallback) | 2.4.1 | npm `apktool-jar`, SHA-512 verified by `setup.sh` |
 | CFR | 0.152 | upstream tag `0.152`, commit `68477be3`, compiled from source with ECJ |
 | Enjarify | master | `github.com/google/enjarify` - the DEX→JVM-bytecode conversion CFR requires |
+
+Apktool 3.0.3 is the difference between a readable decode and a rebuildable one:
+2.4.1 bundles a 2019 aapt that cannot link an API-35 app, and without a platform
+framework its decode replaces every unresolvable value with an `APKTOOL_DUMMY`
+placeholder. With 3.0.3 plus `android-35.jar` installed as the framework, both
+problems go away - see [Can it be put back together?](#can-it-be-put-back-together).
+
+Fallbacks are kept so `bootstrap-tools.sh` still works on a machine that cannot
+reach `BuildTools`: it prefers those jars and silently falls back to the pinned
+npm tarballs otherwise.
 
 ## The pipeline
 
@@ -46,11 +63,21 @@ Every tool was fetched or built into a throwaway directory outside this reposito
 MovieBox_signed2.apk
   ├── JADX 1.1.0 ─────────────────────────────► decompiled/jadx
   │     (ran over the whole APK, then pruned to first-party packages)
-  └── Enjarify (dex → .class, 62,068 classes, 0 errors)
-        └── jar filtered to first-party packages (14,486 classes)
-              └── CFR 0.152, with the full jar + android.jar on the
-                  classpath for type resolution ──► decompiled/cfr
+  ├── Enjarify (dex → .class, 62,068 classes, 0 errors)
+  │     └── jar filtered to first-party packages (14,486 classes)
+  │           └── CFR 0.152, with the full jar + android.jar on the
+  │               classpath for type resolution ──► decompiled/cfr
+  └── Apktool 3.0.3, framework = android-35.jar ──► decompiled/apktool
+        (62,068 classes of smali; no APKTOOL_DUMMY placeholders)
+              │
+              └── edit .smali ──► apktool b ──► apkpack.py ──► apksigner
+                                  (aapt2 links    (sizes filled   (GhostHand's
+                                  19,040 ids)     in, aligned)    stable key)
+                                        └────────────────► MovieBox-debug.apk
 ```
+
+The two upper branches are for reading the app; the Apktool branch is the one you
+can change and put back.
 
 CFR reads JVM bytecode, not Dalvik: `REVERSE-TOOLS.md` says exactly that, and
 prescribes "a separate DEX-to-JVM-bytecode conversion" first. Enjarify is that
@@ -108,7 +135,7 @@ them back: re-running JADX over the whole APK takes about three minutes.
 
 ## The output *is* in Git
 
-Both trees are committed to this branch - ~196 MB across ~29k files. That is a lot
+All three trees are committed to this branch - ~196 MB across ~29k files. That is a lot
 for a repository, and it is deliberate: the sandbox this was produced in is
 expendable, so anything worth keeping has to be pushed rather than left on disk. It
 is also cheap to redo from the scripts when you would rather not carry it.
@@ -123,14 +150,17 @@ What the repository stores is therefore:
 | `tools/decompile.sh` | regenerates both Java trees from the APK in one command |
 | `tools/apktool-decode.sh` | regenerates the smali tree |
 | `tools/apktool-slice.sh` | turns that tree into the readable, package-keyed slice above |
-| `tools/smali-to-dex.sh`, `tools/SmaliToDex.java` | assembles edited smali back into dex |
+| `tools/smali-to-dex.sh`, `tools/SmaliToDex.java` | assembles edited smali back into dex (dex only) |
+| `tools/repack-debug.sh` | the whole rebuild: decode, debuggable, build, align, sign |
+| `tools/apkpack.py` | rewrites the built container so apksigner accepts it, 4-byte aligned |
+| `tools/verify-apk.sh` | proves the rebuild is the same app: dex, resource ids, container, signature |
 | `tools/dexscan.py` | decides what counts as first-party in a new APK |
 | `tools/keystore/damjay_debug.keystore` | the signing key, so publishing never needs the network |
 | `DECOMPILE.md` | this file: versions, provenance, caveats |
 
 Nothing binary from the toolchain is committed - no JRE, no jars, no npm tarballs.
 Timing from an empty machine: ~5 min to bootstrap, ~3 min for JADX, ~15 min for
-Enjarify + CFR.
+Enjarify + CFR, ~2.5 min to decode + rebuild + sign the APK.
 
 ## Caveats worth knowing
 
@@ -145,55 +175,78 @@ Enjarify + CFR.
   no unresolved types at all.
 * **Neither tool recovers the original source.** Names, comments, formatting and
   Kotlin structure are reconstructions. Anything you plan to act on should be read
-  against the smali, which is the step still to come.
+  against `decompiled/apktool`, which is the exact code the app runs.
 
 ## Can it be put back together?
 
-Yes for the code, no for the resources - and it is worth being precise, because the
-reason you decompile is to change behaviour.
+Yes - and it has been, end to end. `tools/repack-debug.sh` decodes, sets
+`android:debuggable="true"`, rebuilds, realigns and signs MovieBox in about two
+minutes, and `tools/verify-apk.sh` then checks the result against the original.
 
-**Code: proven.** `tools/smali-to-dex.sh` assembles the decoded smali back into all
-ten dex files in under two minutes, using Apktool's own assembler
-(`brut.androlib.src.SmaliBuilder`). Rebuilt from an *unmodified* decode, every dex
-comes back with the same class set and the same method count as the original -
-`classes2.dex`, for instance, 1,766 classes and 19,842 methods on both sides - and
-at api level 23 the assembler writes dex `035`, the version the APK shipped with.
-So the loop is: edit a `.smali`, reassemble, and the change is in the app.
+**Code.** Apktool's assembler turns all 62,068 decoded classes back into ten dex
+files. Compared with the original, every class set and every method count matches
+exactly - 62,068 classes, 383,946 methods - and the rebuilt dexes are *smaller*
+(smali 3.0.9 packs better; `classes7.dex` 13.78 MB → 10.33 MB), not lossy.
 
-| dex | original | reassembled |
-|---|---:|---:|
-| classes.dex | 68,720 | 68,724 |
-| classes2.dex | 3,937,752 | 4,029,352 |
-| classes3.dex | 11,911,348 | 11,912,020 |
-| classes4.dex | 13,065,584 | 13,065,996 |
-| classes5.dex | 12,487,700 | 12,488,348 |
-| classes6.dex | 12,135,560 | 12,136,268 |
-| classes7.dex | 13,782,528 | 13,782,620 |
-| classes8.dex | 12,390,096 | 12,390,328 |
-| classes9.dex | 2,381,312 | 2,428,488 |
-| classes10.dex | 5,032 | 4,868 |
+**Resources.** They relink, which is the thing Apktool 2.4.1 could not do. With
+3.0.3 and `android-35.jar` installed as the framework, `aapt2` resolves `lStar`,
+Material 3's dynamic colour palette and the private `android:color/*` references,
+and the decode contains no `APKTOOL_DUMMY` placeholders at all. The rebuilt
+`resources.arsc` holds the same **19,040** resource entries with the **same
+numeric id for every single one** - which matters, because the code refers to
+resources by id, not by name.
 
-**Resources: not with these tools.** Apktool 2.4.1 rebuilds with the aapt that
-shipped in 2019, and it cannot link this app: `lStar` (API 31) does not exist in the
-framework it carries, and Material 3's dynamic-colour files come back as references
-to private framework colours. Worse, the decode itself is lossy for API-35
-resources - `res/values-anydpi-v26/mipmaps.xml` is full of `APKTOOL_DUMMY` entries
-with the value `false`. Building with `aapt2` instead fails for a related reason
-(private/missing `android:color/*` in those reconstructed `values-v31` files), and
-even a successful relink would risk shifting resource ids, which the code refers to
-by number. Fixing this properly needs a current Apktool plus a real `framework-res.apk`
-for the app's API level; neither is reachable from this sandbox.
+**The container.** Apktool streams its zip entries with data descriptors and no
+alignment; `apksigner` rejects that outright ("Malformed ZIP entry").
+`tools/apkpack.py` rewrites the container with the sizes filled in and every
+stored entry on a 4-byte boundary - 1,997 of them, the same alignment discipline
+the original APK has.
 
-**So the repack keeps the resources byte-identical** and replaces only the code and
-the manifest: reassembled dex + a patched binary `AndroidManifest.xml`
-(`android:debuggable="true"`) + the original `resources.arsc`, `res/`, assets and
-libs, zipaligned and signed. Every resource id stays where the code expects it, and
-behaviour changes - the point of the exercise - work.
+**The signature.** apksigner 0.9, with GhostHand's stable key
+(`O=Photo Triage, CN=Photo Triage Stable Key`), v1 **and** v2 - v1 is not optional
+at minSdk 23, because API 23 has never heard of a v2 signature block. Verified with
+`apksigner verify`.
+
+**And the point of all of it.** Editing smali and rebuilding works. One class was
+changed - `com.transsion.api.gateway.receiver.a`, a `BroadcastReceiver`, from
+`android.net.conn.CONNECTIVITY_CHANGE` to `android.intent.action.SCREEN_ON` - the
+APK was rebuilt and signed, and decoding that APK again shows exactly the edited
+instruction and nothing else in the class:
+
+```
+29c29
+<     const-string p2, "android.net.conn.CONNECTIVITY_CHANGE"
+---
+>     const-string p2, "android.intent.action.SCREEN_ON"
+```
+
+A receiver that no longer fires on connectivity changes is a behaviour change you
+can see from outside the app. `tools/verify-apk.sh` reports every other check
+untouched.
+
+### Reproducing it
+
+```bash
+bash tools/bootstrap-tools.sh                                   # toolchain
+bash tools/repack-debug.sh MovieBox_signed2.apk MovieBox-debug.apk
+bash tools/verify-apk.sh  MovieBox_signed2.apk MovieBox-debug.apk
+```
+
+To change behaviour first, keep the decoded tree around and edit it:
+
+```bash
+bash tools/apktool-decode.sh MovieBox_signed2.apk tree     # once
+$EDITOR tree/smali*/com/transsion/.../Something.smali
+bash tools/repack-debug.sh MovieBox_signed2.apk out.apk --tree tree
+```
+
+The scripts use Apktool 3 when `bootstrap-tools.sh` could fetch it and fall back
+to the pinned 2.4.1 otherwise; only the 3.x path can rebuild resources.
 
 ## Still to do
 
-* Repack MovieBox as a debug APK: reassemble dex, patch the manifest to
-  `android:debuggable="true"`, zipalign, sign with GhostHand's
-  `keystore/damjay_debug.keystore` (`arena/01a0d380-ghosthand`), verify.
-* Publish it to a single-commit, parentless `apk` branch - no history, debug only,
-  no release - the way GhostHand's `publish-apk.sh` does it.
+* Publish the debug APK to a single-commit, parentless `apk` branch - no history,
+  debug only, no release - the way GhostHand's `publish-apk.sh` does it
+  (`git commit-tree` with no parent, then `git push --force`).
+* Re-run JADX with 1.5.6 (`decompiled/jadx` is still 1.1.0 output, from before
+  `BuildTools` made a current JADX available).
