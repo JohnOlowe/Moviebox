@@ -154,6 +154,7 @@ What the repository stores is therefore:
 | `tools/repack-debug.sh` | the whole rebuild: decode, debuggable, build, align, sign |
 | `tools/apkpack.py` | rewrites the built container so apksigner accepts it, 4-byte aligned |
 | `tools/verify-apk.sh` | proves the rebuild is the same app: dex, resource ids, container, signature |
+| `tools/publish-apk.sh` | publishes the debug APK to the single-commit `apk` branch |
 | `tools/dexscan.py` | decides what counts as first-party in a new APK |
 | `tools/keystore/damjay_debug.keystore` | the signing key, so publishing never needs the network |
 | `DECOMPILE.md` | this file: versions, provenance, caveats |
@@ -243,10 +244,36 @@ bash tools/repack-debug.sh MovieBox_signed2.apk out.apk --tree tree
 The scripts use Apktool 3 when `bootstrap-tools.sh` could fetch it and fall back
 to the pinned 2.4.1 otherwise; only the 3.x path can rebuild resources.
 
+## Where the APK lives
+
+The debug APK is published to its **own branch, `apk`** - never to this one. The
+build is ~58 MB and changes on every build, and binary blobs do not delta-compress
+the way source does: committing it here would add a new blob to history per build,
+so every clone would drag along every APK ever made.
+
+So `tools/publish-apk.sh` writes the branch with git plumbing and no checkout -
+`hash-object -w` for the APK and README, `mktree` for the tree, `commit-tree`
+**with no parent**, then `push --force`:
+
+```
+apk:                 *            <- always exactly one commit, one APK
+arena/...-moviebox:  *---*---*---*  <- source history, never a binary
+```
+
+Every publish replaces the previous commit, so the branch is always exactly one
+commit deep and holds one file. To install:
+
+```bash
+git fetch origin apk
+git show FETCH_HEAD:MovieBox-debug.apk > MovieBox-debug.apk
+adb install -r MovieBox-debug.apk
+```
+
+**Debug builds only.** The script refuses to publish anything whose manifest does
+not say `android:debuggable="true"`, or that does not verify - both checked against
+a real APK, not assumed. A release APK is never published from here.
+
 ## Still to do
 
-* Publish the debug APK to a single-commit, parentless `apk` branch - no history,
-  debug only, no release - the way GhostHand's `publish-apk.sh` does it
-  (`git commit-tree` with no parent, then `git push --force`).
-* Re-run JADX with 1.5.6 (`decompiled/jadx` is still 1.1.0 output, from before
-  `BuildTools` made a current JADX available).
+* Nothing outstanding. The three trees are committed, the rebuild is scripted and
+  verified, and the APK is published to `apk`.
