@@ -2005,7 +2005,7 @@
     <string name="tv_logins">"TV 
 لاگ ان"</string>
     <string name="ugc_all">سب</string>
-    <string name="ugc_hashtag_page_title">\# %s</string>
+    <string name="ugc_hashtag_page_title"># %s</string>
     <string name="ugc_imm_video_enable_toast">%1$s سب ٹائٹلز فعال ہیں</string>
     <string name="ugc_imm_video_setting_autoplay">خودکار پلے</string>
     <string name="ugc_imm_video_setting_clean_mode">صاف موڈ</string>

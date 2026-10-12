@@ -136,16 +136,6 @@
     .line 61
     :goto_0
     return-void
-    .line 62
-    .line 63
-    .line 64
-    .line 65
-    .line 66
-    .line 67
-    .line 68
-    .line 69
-    .line 70
-    .line 71
 .end method
 
 
@@ -275,5 +265,4 @@
     .line 19
     :goto_0
     return-object p1
-    .line 20
 .end method

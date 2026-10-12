@@ -41,5 +41,4 @@
     .line 14
     .line 15
     return-void
-    .line 16
 .end method

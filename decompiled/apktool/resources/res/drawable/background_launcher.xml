@@ -2,10 +2,10 @@
 <layer-list
   xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:drawable="@color/gray_dark_00" />
-    <item android:gravity="bottom|center" android:bottom="54.0dip">
+    <item android:gravity="center|bottom" android:bottom="54.0dp">
         <bitmap android:src="@mipmap/launch_tips" />
     </item>
-    <item android:gravity="center" android:height="288.0dip" android:width="288.0dip">
+    <item android:gravity="center" android:height="288.0dp" android:width="288.0dp">
         <bitmap android:src="@mipmap/launch_logo" />
     </item>
 </layer-list>

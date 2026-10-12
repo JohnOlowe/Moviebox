@@ -25,18 +25,6 @@
     .line 3
     .line 4
     return-void
-    .line 5
-    .line 6
-    .line 7
-    .line 8
-    .line 9
-    .line 10
-    .line 11
-    .line 12
-    .line 13
-    .line 14
-    .line 15
-    .line 16
 .end method
 
 .method public static autowiredInject(Ljava/lang/Object;)V
@@ -378,13 +366,4 @@
     .line 154
     :cond_3
     return-void
-    .line 155
-    .line 156
-    .line 157
-    .line 158
-    .line 159
-    .line 160
-    .line 161
-    .line 162
-    .line 163
 .end method

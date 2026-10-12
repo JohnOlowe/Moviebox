@@ -2016,7 +2016,7 @@ MovieBox ਅਨੁਭਵ ਨੂੰ ਅੱਪਗ੍ਰੇਡ ਕਰੋ"</string>
     <string name="tv_logins">"TV 
 ਲੌਗਇਨ"</string>
     <string name="ugc_all">ਸਭ</string>
-    <string name="ugc_hashtag_page_title">\# %s</string>
+    <string name="ugc_hashtag_page_title"># %s</string>
     <string name="ugc_imm_video_enable_toast">%1$s ਉਪਸਿਰਲੇਖ ਚਾਲੂ ਹੋ ਗਏ</string>
     <string name="ugc_imm_video_setting_autoplay">ਆਟੋ ਪਲੇ</string>
     <string name="ugc_imm_video_setting_clean_mode">ਸਾਫ਼ ਮੋਡ</string>

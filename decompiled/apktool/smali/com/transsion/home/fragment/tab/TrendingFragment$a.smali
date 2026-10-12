@@ -101,8 +101,4 @@
     .line 33
     .line 34
     return-object p1
-    .line 35
-    .line 36
-    .line 37
-    .line 38
 .end method

@@ -1,120 +1,67 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <item type="drawable" name="exo_controls_fastforward">@drawable/exo_icon_fastforward</item>
-    <item type="drawable" name="exo_controls_fullscreen_enter">@drawable/exo_icon_fullscreen_enter</item>
-    <item type="drawable" name="exo_controls_fullscreen_exit">@drawable/exo_icon_fullscreen_exit</item>
-    <item type="drawable" name="exo_controls_next">@drawable/exo_icon_next</item>
-    <item type="drawable" name="exo_controls_pause">@drawable/exo_icon_pause</item>
-    <item type="drawable" name="exo_controls_play">@drawable/exo_icon_play</item>
-    <item type="drawable" name="exo_controls_previous">@drawable/exo_icon_previous</item>
-    <item type="drawable" name="exo_controls_repeat_all">@drawable/exo_icon_repeat_all</item>
-    <item type="drawable" name="exo_controls_repeat_off">@drawable/exo_icon_repeat_off</item>
-    <item type="drawable" name="exo_controls_repeat_one">@drawable/exo_icon_repeat_one</item>
-    <item type="drawable" name="exo_controls_rewind">@drawable/exo_icon_rewind</item>
-    <item type="drawable" name="exo_controls_shuffle_off">@drawable/exo_icon_shuffle_off</item>
-    <item type="drawable" name="exo_controls_shuffle_on">@drawable/exo_icon_shuffle_on</item>
-    <item type="drawable" name="exo_controls_vr">@drawable/exo_icon_vr</item>
-    <item type="drawable" name="exo_legacy_controls_fastforward">@drawable/exo_icon_fastforward</item>
-    <item type="drawable" name="exo_legacy_controls_fullscreen_enter">@drawable/exo_icon_fullscreen_enter</item>
-    <item type="drawable" name="exo_legacy_controls_fullscreen_exit">@drawable/exo_icon_fullscreen_exit</item>
-    <item type="drawable" name="exo_legacy_controls_next">@drawable/exo_icon_next</item>
-    <item type="drawable" name="exo_legacy_controls_pause">@drawable/exo_icon_pause</item>
-    <item type="drawable" name="exo_legacy_controls_play">@drawable/exo_icon_play</item>
-    <item type="drawable" name="exo_legacy_controls_previous">@drawable/exo_icon_previous</item>
-    <item type="drawable" name="exo_legacy_controls_repeat_all">@drawable/exo_icon_repeat_all</item>
-    <item type="drawable" name="exo_legacy_controls_repeat_off">@drawable/exo_icon_repeat_off</item>
-    <item type="drawable" name="exo_legacy_controls_repeat_one">@drawable/exo_icon_repeat_one</item>
-    <item type="drawable" name="exo_legacy_controls_rewind">@drawable/exo_icon_rewind</item>
-    <item type="drawable" name="exo_legacy_controls_shuffle_off">@drawable/exo_icon_shuffle_off</item>
-    <item type="drawable" name="exo_legacy_controls_shuffle_on">@drawable/exo_icon_shuffle_on</item>
-    <item type="drawable" name="exo_legacy_controls_vr">@drawable/exo_icon_vr</item>
-    <item type="drawable" name="exo_notification_fastforward">@drawable/exo_icon_fastforward</item>
-    <item type="drawable" name="exo_notification_next">@drawable/exo_icon_next</item>
-    <item type="drawable" name="exo_notification_pause">@drawable/exo_icon_pause</item>
-    <item type="drawable" name="exo_notification_play">@drawable/exo_icon_play</item>
-    <item type="drawable" name="exo_notification_previous">@drawable/exo_icon_previous</item>
-    <item type="drawable" name="exo_notification_rewind">@drawable/exo_icon_rewind</item>
-    <item type="drawable" name="exo_notification_small_icon">@drawable/exo_icon_circular_play</item>
-    <item type="drawable" name="exo_notification_stop">@drawable/exo_icon_stop</item>
-    <item type="drawable" name="exo_styled_controls_audiotrack">@drawable/exo_ic_audiotrack</item>
-    <item type="drawable" name="exo_styled_controls_check">@drawable/exo_ic_check</item>
-    <item type="drawable" name="exo_styled_controls_fastforward">@drawable/exo_ic_forward</item>
-    <item type="drawable" name="exo_styled_controls_fullscreen_enter">@drawable/exo_ic_fullscreen_enter</item>
-    <item type="drawable" name="exo_styled_controls_fullscreen_exit">@drawable/exo_ic_fullscreen_exit</item>
-    <item type="drawable" name="exo_styled_controls_next">@drawable/exo_ic_skip_next</item>
-    <item type="drawable" name="exo_styled_controls_overflow_hide">@drawable/exo_ic_chevron_left</item>
-    <item type="drawable" name="exo_styled_controls_overflow_show">@drawable/exo_ic_chevron_right</item>
-    <item type="drawable" name="exo_styled_controls_pause">@drawable/exo_ic_pause_circle_filled</item>
-    <item type="drawable" name="exo_styled_controls_play">@drawable/exo_ic_play_circle_filled</item>
-    <item type="drawable" name="exo_styled_controls_previous">@drawable/exo_ic_skip_previous</item>
-    <item type="drawable" name="exo_styled_controls_repeat_all">@drawable/exo_icon_repeat_all</item>
-    <item type="drawable" name="exo_styled_controls_repeat_off">@drawable/exo_icon_repeat_off</item>
-    <item type="drawable" name="exo_styled_controls_repeat_one">@drawable/exo_icon_repeat_one</item>
-    <item type="drawable" name="exo_styled_controls_rewind">@drawable/exo_ic_rewind</item>
-    <item type="drawable" name="exo_styled_controls_settings">@drawable/exo_ic_settings</item>
-    <item type="drawable" name="exo_styled_controls_shuffle_off">@drawable/exo_icon_shuffle_off</item>
-    <item type="drawable" name="exo_styled_controls_shuffle_on">@drawable/exo_icon_shuffle_on</item>
-    <item type="drawable" name="exo_styled_controls_simple_fastforward">@drawable/exo_icon_fastforward</item>
-    <item type="drawable" name="exo_styled_controls_simple_rewind">@drawable/exo_icon_rewind</item>
-    <item type="drawable" name="exo_styled_controls_speed">@drawable/exo_ic_speed</item>
-    <item type="drawable" name="exo_styled_controls_subtitle_off">@drawable/exo_ic_subtitle_off</item>
-    <item type="drawable" name="exo_styled_controls_subtitle_on">@drawable/exo_ic_subtitle_on</item>
-    <item type="drawable" name="exo_styled_controls_vr">@drawable/exo_icon_vr</item>
-    <item type="drawable" name="material_ic_keyboard_arrow_next_black_24dp">@drawable/material_ic_keyboard_arrow_right_black_24dp</item>
-    <item type="drawable" name="material_ic_keyboard_arrow_previous_black_24dp">@drawable/material_ic_keyboard_arrow_left_black_24dp</item>
-    <item type="drawable" name="notification_template_icon_bg">#3333b5e5</item>
-    <item type="drawable" name="notification_template_icon_low_bg">#0cffffff</item>
-    <item type="drawable" name="APKTOOL_DUMMY_5a">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_2d2">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_2fc">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_30b">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_30e">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_321">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_323">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_325">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_327">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_328">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_33f">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_341">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_342">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_345">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_347">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_34d">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_360">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_363">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_368">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_36e">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_374">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_37d">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_380">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_383">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_38c">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_38d">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_38e">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_38f">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_390">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_391">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_394">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_396">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_397">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_398">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_399">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_39a">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_39b">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_39e">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_39f">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_3ac">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_3b2">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_3b6">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_3ba">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_3c4">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_3cc">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_3d1">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_3e7">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_3ea">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_41c">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_424">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_42f">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_87d">false</item>
-    <item type="drawable" name="APKTOOL_DUMMY_886">false</item>
+    <drawable name="exo_controls_fastforward">@drawable/exo_icon_fastforward</drawable>
+    <drawable name="exo_controls_fullscreen_enter">@drawable/exo_icon_fullscreen_enter</drawable>
+    <drawable name="exo_controls_fullscreen_exit">@drawable/exo_icon_fullscreen_exit</drawable>
+    <drawable name="exo_controls_next">@drawable/exo_icon_next</drawable>
+    <drawable name="exo_controls_pause">@drawable/exo_icon_pause</drawable>
+    <drawable name="exo_controls_play">@drawable/exo_icon_play</drawable>
+    <drawable name="exo_controls_previous">@drawable/exo_icon_previous</drawable>
+    <drawable name="exo_controls_repeat_all">@drawable/exo_icon_repeat_all</drawable>
+    <drawable name="exo_controls_repeat_off">@drawable/exo_icon_repeat_off</drawable>
+    <drawable name="exo_controls_repeat_one">@drawable/exo_icon_repeat_one</drawable>
+    <drawable name="exo_controls_rewind">@drawable/exo_icon_rewind</drawable>
+    <drawable name="exo_controls_shuffle_off">@drawable/exo_icon_shuffle_off</drawable>
+    <drawable name="exo_controls_shuffle_on">@drawable/exo_icon_shuffle_on</drawable>
+    <drawable name="exo_controls_vr">@drawable/exo_icon_vr</drawable>
+    <drawable name="exo_legacy_controls_fastforward">@drawable/exo_icon_fastforward</drawable>
+    <drawable name="exo_legacy_controls_fullscreen_enter">@drawable/exo_icon_fullscreen_enter</drawable>
+    <drawable name="exo_legacy_controls_fullscreen_exit">@drawable/exo_icon_fullscreen_exit</drawable>
+    <drawable name="exo_legacy_controls_next">@drawable/exo_icon_next</drawable>
+    <drawable name="exo_legacy_controls_pause">@drawable/exo_icon_pause</drawable>
+    <drawable name="exo_legacy_controls_play">@drawable/exo_icon_play</drawable>
+    <drawable name="exo_legacy_controls_previous">@drawable/exo_icon_previous</drawable>
+    <drawable name="exo_legacy_controls_repeat_all">@drawable/exo_icon_repeat_all</drawable>
+    <drawable name="exo_legacy_controls_repeat_off">@drawable/exo_icon_repeat_off</drawable>
+    <drawable name="exo_legacy_controls_repeat_one">@drawable/exo_icon_repeat_one</drawable>
+    <drawable name="exo_legacy_controls_rewind">@drawable/exo_icon_rewind</drawable>
+    <drawable name="exo_legacy_controls_shuffle_off">@drawable/exo_icon_shuffle_off</drawable>
+    <drawable name="exo_legacy_controls_shuffle_on">@drawable/exo_icon_shuffle_on</drawable>
+    <drawable name="exo_legacy_controls_vr">@drawable/exo_icon_vr</drawable>
+    <drawable name="exo_notification_fastforward">@drawable/exo_icon_fastforward</drawable>
+    <drawable name="exo_notification_next">@drawable/exo_icon_next</drawable>
+    <drawable name="exo_notification_pause">@drawable/exo_icon_pause</drawable>
+    <drawable name="exo_notification_play">@drawable/exo_icon_play</drawable>
+    <drawable name="exo_notification_previous">@drawable/exo_icon_previous</drawable>
+    <drawable name="exo_notification_rewind">@drawable/exo_icon_rewind</drawable>
+    <drawable name="exo_notification_small_icon">@drawable/exo_icon_circular_play</drawable>
+    <drawable name="exo_notification_stop">@drawable/exo_icon_stop</drawable>
+    <drawable name="exo_styled_controls_audiotrack">@drawable/exo_ic_audiotrack</drawable>
+    <drawable name="exo_styled_controls_check">@drawable/exo_ic_check</drawable>
+    <drawable name="exo_styled_controls_fastforward">@drawable/exo_ic_forward</drawable>
+    <drawable name="exo_styled_controls_fullscreen_enter">@drawable/exo_ic_fullscreen_enter</drawable>
+    <drawable name="exo_styled_controls_fullscreen_exit">@drawable/exo_ic_fullscreen_exit</drawable>
+    <drawable name="exo_styled_controls_next">@drawable/exo_ic_skip_next</drawable>
+    <drawable name="exo_styled_controls_overflow_hide">@drawable/exo_ic_chevron_left</drawable>
+    <drawable name="exo_styled_controls_overflow_show">@drawable/exo_ic_chevron_right</drawable>
+    <drawable name="exo_styled_controls_pause">@drawable/exo_ic_pause_circle_filled</drawable>
+    <drawable name="exo_styled_controls_play">@drawable/exo_ic_play_circle_filled</drawable>
+    <drawable name="exo_styled_controls_previous">@drawable/exo_ic_skip_previous</drawable>
+    <drawable name="exo_styled_controls_repeat_all">@drawable/exo_icon_repeat_all</drawable>
+    <drawable name="exo_styled_controls_repeat_off">@drawable/exo_icon_repeat_off</drawable>
+    <drawable name="exo_styled_controls_repeat_one">@drawable/exo_icon_repeat_one</drawable>
+    <drawable name="exo_styled_controls_rewind">@drawable/exo_ic_rewind</drawable>
+    <drawable name="exo_styled_controls_settings">@drawable/exo_ic_settings</drawable>
+    <drawable name="exo_styled_controls_shuffle_off">@drawable/exo_icon_shuffle_off</drawable>
+    <drawable name="exo_styled_controls_shuffle_on">@drawable/exo_icon_shuffle_on</drawable>
+    <drawable name="exo_styled_controls_simple_fastforward">@drawable/exo_icon_fastforward</drawable>
+    <drawable name="exo_styled_controls_simple_rewind">@drawable/exo_icon_rewind</drawable>
+    <drawable name="exo_styled_controls_speed">@drawable/exo_ic_speed</drawable>
+    <drawable name="exo_styled_controls_subtitle_off">@drawable/exo_ic_subtitle_off</drawable>
+    <drawable name="exo_styled_controls_subtitle_on">@drawable/exo_ic_subtitle_on</drawable>
+    <drawable name="exo_styled_controls_vr">@drawable/exo_icon_vr</drawable>
+    <drawable name="material_ic_keyboard_arrow_next_black_24dp">@drawable/material_ic_keyboard_arrow_right_black_24dp</drawable>
+    <drawable name="material_ic_keyboard_arrow_previous_black_24dp">@drawable/material_ic_keyboard_arrow_left_black_24dp</drawable>
+    <drawable name="notification_template_icon_bg">#3333b5e5</drawable>
+    <drawable name="notification_template_icon_low_bg">#0cffffff</drawable>
 </resources>

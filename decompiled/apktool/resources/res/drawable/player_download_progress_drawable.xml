@@ -3,15 +3,15 @@
   xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:id="@android:id/background">
         <shape>
-            <solid android:color="#ffe4e6eb" />
-            <corners android:radius="2.0dip" />
+            <solid android:color="#e4e6eb" />
+            <corners android:radius="2.0dp" />
         </shape>
     </item>
     <item android:id="@android:id/progress">
         <clip>
             <shape>
-                <gradient android:startColor="#ff336fff" android:endColor="#ff00e069" android:angle="0.0" android:centerColor="#ff00e069" />
-                <corners android:radius="2.0dip" />
+                <gradient android:startColor="#336fff" android:endColor="#00e069" android:angle="0.0" android:centerColor="#00e069" />
+                <corners android:radius="2.0dp" />
             </shape>
         </clip>
     </item>

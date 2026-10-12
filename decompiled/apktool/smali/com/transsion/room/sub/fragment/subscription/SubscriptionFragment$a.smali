@@ -63,6 +63,4 @@
     .line 13
     .line 14
     return-object v1
-    .line 15
-    .line 16
 .end method

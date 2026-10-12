@@ -57,8 +57,6 @@
     .line 17
     .line 18
     return-void
-    .line 19
-    .line 20
 .end method
 
 
@@ -93,8 +91,6 @@
     .line 13
     .line 14
     return-object v0
-    .line 15
-    .line 16
 .end method
 
 .method public final b(Landroid/text/Editable;)Lcom/transsion/postdetail/comment/g$a;
@@ -116,18 +112,6 @@
     .line 8
     :cond_0
     return-object p0
-    .line 9
-    .line 10
-    .line 11
-    .line 12
-    .line 13
-    .line 14
-    .line 15
-    .line 16
-    .line 17
-    .line 18
-    .line 19
-    .line 20
 .end method
 
 .method public final c(Lcom/transsion/postdetail/comment/i0;)Lcom/transsion/postdetail/comment/g$a;
@@ -149,18 +133,6 @@
     .line 8
     :cond_0
     return-object p0
-    .line 9
-    .line 10
-    .line 11
-    .line 12
-    .line 13
-    .line 14
-    .line 15
-    .line 16
-    .line 17
-    .line 18
-    .line 19
-    .line 20
 .end method
 
 .method public final d(I)Lcom/transsion/postdetail/comment/g$a;
@@ -182,18 +154,6 @@
     .line 8
     :cond_0
     return-object p0
-    .line 9
-    .line 10
-    .line 11
-    .line 12
-    .line 13
-    .line 14
-    .line 15
-    .line 16
-    .line 17
-    .line 18
-    .line 19
-    .line 20
 .end method
 
 .method public final e(Lcom/transsion/moviedetailapi/bean/CommentBean;)Lcom/transsion/postdetail/comment/g$a;
@@ -215,16 +175,4 @@
     .line 8
     :cond_0
     return-object p0
-    .line 9
-    .line 10
-    .line 11
-    .line 12
-    .line 13
-    .line 14
-    .line 15
-    .line 16
-    .line 17
-    .line 18
-    .line 19
-    .line 20
 .end method

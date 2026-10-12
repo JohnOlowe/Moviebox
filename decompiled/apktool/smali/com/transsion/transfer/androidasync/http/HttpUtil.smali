@@ -22,18 +22,6 @@
     .line 3
     .line 4
     return-void
-    .line 5
-    .line 6
-    .line 7
-    .line 8
-    .line 9
-    .line 10
-    .line 11
-    .line 12
-    .line 13
-    .line 14
-    .line 15
-    .line 16
 .end method
 
 .method public static a(Lcom/transsion/transfer/androidasync/http/Headers;)J
@@ -77,10 +65,6 @@
     .line 16
     :catch_0
     return-wide v0
-    .line 17
-    .line 18
-    .line 19
-    .line 20
 .end method
 
 .method public static b(Lcom/transsion/transfer/androidasync/p;Lbv/a;Lcom/transsion/transfer/androidasync/http/Headers;)Lcv/a;
@@ -625,34 +609,6 @@
     :cond_7
     :goto_4
     return-object p0
-    .line 154
-    .line 155
-    .line 156
-    .line 157
-    .line 158
-    .line 159
-    .line 160
-    .line 161
-    .line 162
-    .line 163
-    .line 164
-    .line 165
-    .line 166
-    .line 167
-    .line 168
-    .line 169
-    .line 170
-    .line 171
-    .line 172
-    .line 173
-    .line 174
-    .line 175
-    .line 176
-    .line 177
-    .line 178
-    .line 179
-    .line 180
-    .line 181
 .end method
 
 .method public static d(Lcom/transsion/transfer/androidasync/http/Protocol;Lcom/transsion/transfer/androidasync/http/Headers;)Z
@@ -711,22 +667,6 @@
 
     .line 23
     return p0
-    .line 24
-    .line 25
-    .line 26
-    .line 27
-    .line 28
-    .line 29
-    .line 30
-    .line 31
-    .line 32
-    .line 33
-    .line 34
-    .line 35
-    .line 36
-    .line 37
-    .line 38
-    .line 39
 .end method
 
 .method public static e(Ljava/lang/String;Lcom/transsion/transfer/androidasync/http/Headers;)Z
@@ -793,16 +733,4 @@
 
     .line 27
     return p0
-    .line 28
-    .line 29
-    .line 30
-    .line 31
-    .line 32
-    .line 33
-    .line 34
-    .line 35
-    .line 36
-    .line 37
-    .line 38
-    .line 39
 .end method

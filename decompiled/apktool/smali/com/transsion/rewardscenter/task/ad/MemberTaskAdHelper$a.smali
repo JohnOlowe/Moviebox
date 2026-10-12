@@ -68,7 +68,6 @@
 
     .line 15
     return v0
-    .line 16
 .end method
 
 .method public final b()I
@@ -104,5 +103,4 @@
 
     .line 15
     return v0
-    .line 16
 .end method

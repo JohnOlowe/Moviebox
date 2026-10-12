@@ -289,41 +289,6 @@
 
     .line 128
     return-object p1
-    .line 129
-    .line 130
-    .line 131
-    .line 132
-    .line 133
-    .line 134
-    .line 135
-    .line 136
-    .line 137
-    .line 138
-    .line 139
-    .line 140
-    .line 141
-    .line 142
-    .line 143
-    .line 144
-    .line 145
-    .line 146
-    .line 147
-    .line 148
-    .line 149
-    .line 150
-    .line 151
-    .line 152
-    .line 153
-    .line 154
-    .line 155
-    .line 156
-    .line 157
-    .line 158
-    .line 159
-    .line 160
-    .line 161
-    .line 162
-    .line 163
 .end method
 
 
@@ -368,9 +333,4 @@
     .line 14
     .line 15
     return-object p1
-    .line 16
-    .line 17
-    .line 18
-    .line 19
-    .line 20
 .end method

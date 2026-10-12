@@ -95,16 +95,4 @@
     .line 27
     :goto_0
     return-void
-    .line 28
-    .line 29
-    .line 30
-    .line 31
-    .line 32
-    .line 33
-    .line 34
-    .line 35
-    .line 36
-    .line 37
-    .line 38
-    .line 39
 .end method

@@ -144,13 +144,6 @@
     .line 9
     :goto_0
     return-object v0
-    .line 10
-    .line 11
-    .line 12
-    .line 13
-    .line 14
-    .line 15
-    .line 16
 .end method
 
 .method public final getImageView()Lcom/google/android/material/imageview/ShapeableImageView;
@@ -178,11 +171,4 @@
     .line 9
     :goto_0
     return-object v0
-    .line 10
-    .line 11
-    .line 12
-    .line 13
-    .line 14
-    .line 15
-    .line 16
 .end method

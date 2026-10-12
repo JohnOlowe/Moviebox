@@ -25,18 +25,6 @@
     .line 3
     .line 4
     return-void
-    .line 5
-    .line 6
-    .line 7
-    .line 8
-    .line 9
-    .line 10
-    .line 11
-    .line 12
-    .line 13
-    .line 14
-    .line 15
-    .line 16
 .end method
 
 .method public static autowiredInject(Ljava/lang/Object;)V
@@ -1181,55 +1169,4 @@
     .line 519
     :cond_b
     return-void
-    .line 520
-    .line 521
-    .line 522
-    .line 523
-    .line 524
-    .line 525
-    .line 526
-    .line 527
-    .line 528
-    .line 529
-    .line 530
-    .line 531
-    .line 532
-    .line 533
-    .line 534
-    .line 535
-    .line 536
-    .line 537
-    .line 538
-    .line 539
-    .line 540
-    .line 541
-    .line 542
-    .line 543
-    .line 544
-    .line 545
-    .line 546
-    .line 547
-    .line 548
-    .line 549
-    .line 550
-    .line 551
-    .line 552
-    .line 553
-    .line 554
-    .line 555
-    .line 556
-    .line 557
-    .line 558
-    .line 559
-    .line 560
-    .line 561
-    .line 562
-    .line 563
-    .line 564
-    .line 565
-    .line 566
-    .line 567
-    .line 568
-    .line 569
-    .line 570
 .end method

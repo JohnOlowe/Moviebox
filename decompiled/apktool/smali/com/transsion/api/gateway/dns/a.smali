@@ -143,6 +143,4 @@
     .line 68
     .line 69
     return-object v0
-    .line 70
-    .line 71
 .end method

@@ -2022,7 +2022,7 @@
     <string name="tv_logins">"টিভি 
 লগইন"</string>
     <string name="ugc_all">সব</string>
-    <string name="ugc_hashtag_page_title">\# %s</string>
+    <string name="ugc_hashtag_page_title"># %s</string>
     <string name="ugc_imm_video_enable_toast">%1$s সাবটাইটেল চালু হয়েছে</string>
     <string name="ugc_imm_video_setting_autoplay">স্বয়ংক্রিয় প্লে</string>
     <string name="ugc_imm_video_setting_clean_mode">পরিষ্কার মোড</string>

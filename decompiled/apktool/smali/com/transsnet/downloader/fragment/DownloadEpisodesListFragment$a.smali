@@ -115,5 +115,4 @@
     .line 37
     .line 38
     return-object v0
-    .line 39
 .end method

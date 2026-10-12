@@ -1553,7 +1553,7 @@ Subukang mag-download para manood."</string>
     <string name="tv_logins">"Pag-login
 sa TV"</string>
     <string name="ugc_all">Lahat</string>
-    <string name="ugc_hashtag_page_title">\# %s</string>
+    <string name="ugc_hashtag_page_title"># %s</string>
     <string name="ugc_imm_video_enable_toast">Naka-enable ang %1$s na subtitle</string>
     <string name="ugc_imm_video_setting_autoplay">Awtomatikong pag-play</string>
     <string name="ugc_imm_video_setting_clean_mode">Malinis na mode</string>

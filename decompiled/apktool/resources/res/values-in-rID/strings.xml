@@ -1552,7 +1552,7 @@ Coba unduh untuk menonton."</string>
     <string name="tv_logins">"Login
 TV"</string>
     <string name="ugc_all">Semua</string>
-    <string name="ugc_hashtag_page_title">\# %s</string>
+    <string name="ugc_hashtag_page_title"># %s</string>
     <string name="ugc_imm_video_enable_toast">Subtitle %1$s diaktifkan</string>
     <string name="ugc_imm_video_setting_autoplay">Putar otomatis</string>
     <string name="ugc_imm_video_setting_clean_mode">Mode bersih</string>

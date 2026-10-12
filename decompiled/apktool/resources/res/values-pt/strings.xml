@@ -1765,7 +1765,7 @@ Tente baixar para assistir."</string>
     <string name="tv_logins">"Logins
 na TV"</string>
     <string name="ugc_all">Todos</string>
-    <string name="ugc_hashtag_page_title">\# %s</string>
+    <string name="ugc_hashtag_page_title"># %s</string>
     <string name="ugc_imm_video_enable_toast">Legendas %1$s ativadas</string>
     <string name="ugc_imm_video_setting_autoplay">Reprodução automática</string>
     <string name="ugc_imm_video_setting_clean_mode">Modo limpo</string>

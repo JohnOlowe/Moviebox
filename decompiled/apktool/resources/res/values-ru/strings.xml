@@ -2063,7 +2063,7 @@ Tab "</string>
     <string name="tv_logins">"Логины
 на ТВ"</string>
     <string name="ugc_all">Все</string>
-    <string name="ugc_hashtag_page_title">\# %s</string>
+    <string name="ugc_hashtag_page_title"># %s</string>
     <string name="ugc_imm_video_enable_toast">Субтитры %1$s включены</string>
     <string name="ugc_imm_video_setting_autoplay">Автовоспроизведение</string>
     <string name="ugc_imm_video_setting_clean_mode">Чистый режим</string>

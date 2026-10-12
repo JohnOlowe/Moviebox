@@ -3,7 +3,7 @@
   xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:gravity="bottom">
         <shape>
-            <size android:height="1.0dip" />
+            <size android:height="1.0dp" />
             <solid android:color="?colorSurfaceVariant" />
         </shape>
     </item>

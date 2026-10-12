@@ -1836,7 +1836,7 @@ Intenta descargar para ver."</string>
     <string name="tv_logins">"Inicios de sesión
 en TV"</string>
     <string name="ugc_all">All</string>
-    <string name="ugc_hashtag_page_title">\# %s</string>
+    <string name="ugc_hashtag_page_title"># %s</string>
     <string name="ugc_imm_video_enable_toast">Subtítulos %1$s activados</string>
     <string name="ugc_imm_video_setting_autoplay">Reproducción automática</string>
     <string name="ugc_imm_video_setting_clean_mode">Modo limpio</string>

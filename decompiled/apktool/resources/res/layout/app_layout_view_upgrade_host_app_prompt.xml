@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout android:gravity="center" android:orientation="vertical" android:background="@color/mini_color_bg_01" android:layout_width="fill_parent" android:layout_height="fill_parent" android:paddingStart="@dimen/mini_dp_32" android:paddingEnd="@dimen/mini_dp_32"
+<LinearLayout android:gravity="center" android:orientation="vertical" android:background="@color/mini_color_bg_01" android:layout_width="match_parent" android:layout_height="match_parent" android:paddingStart="@dimen/mini_dp_32" android:paddingEnd="@dimen/mini_dp_32"
   xmlns:android="http://schemas.android.com/apk/res/android" xmlns:app="http://schemas.android.com/apk/res-auto">
     <androidx.appcompat.widget.AppCompatImageView android:layout_width="wrap_content" android:layout_height="wrap_content" app:srcCompat="@drawable/app_icon_upgrade_host_app_hint" />
     <TextView android:textSize="@dimen/mini_sp_16" android:textStyle="bold" android:textColor="@color/mini_color_element_01" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="@dimen/mini_dp_8" android:text="@string/mini_online_guid_flow_low_version_page_message" />

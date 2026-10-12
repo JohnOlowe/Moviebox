@@ -101,11 +101,4 @@
     .line 31
     .line 32
     return-object v0
-    .line 33
-    .line 34
-    .line 35
-    .line 36
-    .line 37
-    .line 38
-    .line 39
 .end method

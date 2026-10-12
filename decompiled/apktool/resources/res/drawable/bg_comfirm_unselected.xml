@@ -2,6 +2,6 @@
 <shape
   xmlns:android="http://schemas.android.com/apk/res/android">
     <solid android:color="@color/brand_gradient_end" />
-    <corners android:radius="8.0dip" />
-    <size android:height="36.0dip" android:width="204.0dip" />
+    <corners android:radius="8.0dp" />
+    <size android:height="36.0dp" android:width="204.0dp" />
 </shape>

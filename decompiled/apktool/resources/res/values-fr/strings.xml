@@ -2056,7 +2056,7 @@ Essayez de télécharger pour regarder."</string>
     <string name="tv_logins">"Connexions
 TV"</string>
     <string name="ugc_all">Tout</string>
-    <string name="ugc_hashtag_page_title">\# %s</string>
+    <string name="ugc_hashtag_page_title"># %s</string>
     <string name="ugc_imm_video_enable_toast">%1$s sous-titres activés</string>
     <string name="ugc_imm_video_setting_autoplay">Lecture automatique</string>
     <string name="ugc_imm_video_setting_clean_mode">Mode propre</string>

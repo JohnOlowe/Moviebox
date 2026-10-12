@@ -38,8 +38,4 @@
 
     .line 16
     return p0
-    .line 17
-    .line 18
-    .line 19
-    .line 20
 .end method

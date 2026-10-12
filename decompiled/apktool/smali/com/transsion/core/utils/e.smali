@@ -14,18 +14,6 @@
     .line 3
     .line 4
     return-void
-    .line 5
-    .line 6
-    .line 7
-    .line 8
-    .line 9
-    .line 10
-    .line 11
-    .line 12
-    .line 13
-    .line 14
-    .line 15
-    .line 16
 .end method
 
 .method public static a(F)I
@@ -54,16 +42,6 @@
 
     .line 10
     return p0
-    .line 11
-    .line 12
-    .line 13
-    .line 14
-    .line 15
-    .line 16
-    .line 17
-    .line 18
-    .line 19
-    .line 20
 .end method
 
 .method public static b()F
@@ -95,10 +73,6 @@
     .line 11
     .line 12
     return v0
-    .line 13
-    .line 14
-    .line 15
-    .line 16
 .end method
 
 .method public static c()F
@@ -130,10 +104,6 @@
     .line 11
     .line 12
     return v0
-    .line 13
-    .line 14
-    .line 15
-    .line 16
 .end method
 
 .method private static d()Landroid/util/DisplayMetrics;
@@ -271,12 +241,6 @@
     .line 61
     .line 62
     return-object v3
-    .line 63
-    .line 64
-    .line 65
-    .line 66
-    .line 67
-    .line 68
 .end method
 
 .method public static e()I
@@ -315,7 +279,6 @@
     .line 14
     .line 15
     return v0
-    .line 16
 .end method
 
 .method public static f()I
@@ -354,7 +317,6 @@
     .line 14
     .line 15
     return v0
-    .line 16
 .end method
 
 .method public static g(F)I
@@ -383,14 +345,4 @@
 
     .line 10
     return p0
-    .line 11
-    .line 12
-    .line 13
-    .line 14
-    .line 15
-    .line 16
-    .line 17
-    .line 18
-    .line 19
-    .line 20
 .end method

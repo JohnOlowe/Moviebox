@@ -3,14 +3,14 @@
   xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:id="@android:id/background">
         <shape>
-            <corners android:radius="0.0dip" />
+            <corners android:radius="0.0dp" />
             <solid android:color="@color/mini_color_divider_01" />
         </shape>
     </item>
     <item android:id="@android:id/secondaryProgress">
         <clip>
             <shape>
-                <corners android:radius="0.0dip" />
+                <corners android:radius="0.0dp" />
                 <solid android:color="@color/mini_color_divider_01" />
             </shape>
         </clip>
@@ -18,7 +18,7 @@
     <item android:id="@android:id/progress">
         <clip>
             <shape>
-                <corners android:radius="0.0dip" />
+                <corners android:radius="0.0dp" />
                 <solid android:color="@color/mini_blue_2e74ff" />
             </shape>
         </clip>

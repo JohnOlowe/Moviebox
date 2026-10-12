@@ -72,5 +72,4 @@
     .line 18
     .line 19
     return-object p1
-    .line 20
 .end method

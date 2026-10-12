@@ -2530,7 +2530,7 @@ crosslevelComparison=%7$b"</string>
     <string name="tv_logins">"TV 
 Logins"</string>
     <string name="ugc_all">All</string>
-    <string name="ugc_hashtag_page_title">\# %s</string>
+    <string name="ugc_hashtag_page_title"># %s</string>
     <string name="ugc_imm_video_enable_toast">%1$s subtitles enabled</string>
     <string name="ugc_imm_video_setting_autoplay">Autoplay</string>
     <string name="ugc_imm_video_setting_clean_mode">Clean Mode</string>
@@ -2786,69 +2786,4 @@ Logins"</string>
     <string name="zxing_button_ok">OK</string>
     <string name="zxing_msg_camera_framework_bug">Sorry, the Android camera encountered a problem. You may need to restart the device.</string>
     <string name="zxing_msg_default_status">Place a barcode inside the viewfinder rectangle to scan it.</string>
-    <item type="string" name="APKTOOL_DUMMY_16">false</item>
-    <item type="string" name="APKTOOL_DUMMY_17">false</item>
-    <item type="string" name="APKTOOL_DUMMY_19">false</item>
-    <item type="string" name="APKTOOL_DUMMY_1c">false</item>
-    <item type="string" name="APKTOOL_DUMMY_2b">false</item>
-    <item type="string" name="APKTOOL_DUMMY_2f">false</item>
-    <item type="string" name="APKTOOL_DUMMY_30">false</item>
-    <item type="string" name="APKTOOL_DUMMY_ca">false</item>
-    <item type="string" name="APKTOOL_DUMMY_cc">false</item>
-    <item type="string" name="APKTOOL_DUMMY_cd">false</item>
-    <item type="string" name="APKTOOL_DUMMY_d0">false</item>
-    <item type="string" name="APKTOOL_DUMMY_d1">false</item>
-    <item type="string" name="APKTOOL_DUMMY_d3">false</item>
-    <item type="string" name="APKTOOL_DUMMY_d4">false</item>
-    <item type="string" name="APKTOOL_DUMMY_d5">false</item>
-    <item type="string" name="APKTOOL_DUMMY_d6">false</item>
-    <item type="string" name="APKTOOL_DUMMY_277">false</item>
-    <item type="string" name="APKTOOL_DUMMY_278">false</item>
-    <item type="string" name="APKTOOL_DUMMY_279">false</item>
-    <item type="string" name="APKTOOL_DUMMY_27a">false</item>
-    <item type="string" name="APKTOOL_DUMMY_27b">false</item>
-    <item type="string" name="APKTOOL_DUMMY_27c">false</item>
-    <item type="string" name="APKTOOL_DUMMY_281">false</item>
-    <item type="string" name="APKTOOL_DUMMY_282">false</item>
-    <item type="string" name="APKTOOL_DUMMY_283">false</item>
-    <item type="string" name="APKTOOL_DUMMY_284">false</item>
-    <item type="string" name="APKTOOL_DUMMY_286">false</item>
-    <item type="string" name="APKTOOL_DUMMY_287">false</item>
-    <item type="string" name="APKTOOL_DUMMY_288">false</item>
-    <item type="string" name="APKTOOL_DUMMY_289">false</item>
-    <item type="string" name="APKTOOL_DUMMY_2da">false</item>
-    <item type="string" name="APKTOOL_DUMMY_403">false</item>
-    <item type="string" name="APKTOOL_DUMMY_404">false</item>
-    <item type="string" name="APKTOOL_DUMMY_405">false</item>
-    <item type="string" name="APKTOOL_DUMMY_406">false</item>
-    <item type="string" name="APKTOOL_DUMMY_407">false</item>
-    <item type="string" name="APKTOOL_DUMMY_408">false</item>
-    <item type="string" name="APKTOOL_DUMMY_4ed">false</item>
-    <item type="string" name="APKTOOL_DUMMY_4f8">false</item>
-    <item type="string" name="APKTOOL_DUMMY_4f9">false</item>
-    <item type="string" name="APKTOOL_DUMMY_4fa">false</item>
-    <item type="string" name="APKTOOL_DUMMY_50e">false</item>
-    <item type="string" name="APKTOOL_DUMMY_50f">false</item>
-    <item type="string" name="APKTOOL_DUMMY_511">false</item>
-    <item type="string" name="APKTOOL_DUMMY_512">false</item>
-    <item type="string" name="APKTOOL_DUMMY_514">false</item>
-    <item type="string" name="APKTOOL_DUMMY_515">false</item>
-    <item type="string" name="APKTOOL_DUMMY_51b">false</item>
-    <item type="string" name="APKTOOL_DUMMY_51e">false</item>
-    <item type="string" name="APKTOOL_DUMMY_51f">false</item>
-    <item type="string" name="APKTOOL_DUMMY_521">false</item>
-    <item type="string" name="APKTOOL_DUMMY_529">false</item>
-    <item type="string" name="APKTOOL_DUMMY_53f">false</item>
-    <item type="string" name="APKTOOL_DUMMY_54b">false</item>
-    <item type="string" name="APKTOOL_DUMMY_56c">false</item>
-    <item type="string" name="APKTOOL_DUMMY_56d">false</item>
-    <item type="string" name="APKTOOL_DUMMY_56e">false</item>
-    <item type="string" name="APKTOOL_DUMMY_57c">false</item>
-    <item type="string" name="APKTOOL_DUMMY_57d">false</item>
-    <item type="string" name="APKTOOL_DUMMY_57e">false</item>
-    <item type="string" name="APKTOOL_DUMMY_585">false</item>
-    <item type="string" name="APKTOOL_DUMMY_598">false</item>
-    <item type="string" name="APKTOOL_DUMMY_611">false</item>
-    <item type="string" name="APKTOOL_DUMMY_675">false</item>
-    <item type="string" name="APKTOOL_DUMMY_9f9">false</item>
 </resources>

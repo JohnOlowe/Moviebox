@@ -2058,7 +2058,7 @@ MovieBox الخاصة بك"</string>
     <string name="tv_logins">"تسجيلات دخول 
 التلفزيون"</string>
     <string name="ugc_all">الكل</string>
-    <string name="ugc_hashtag_page_title">\# %s</string>
+    <string name="ugc_hashtag_page_title"># %s</string>
     <string name="ugc_imm_video_enable_toast">تم تفعيل ترجمة %1$s</string>
     <string name="ugc_imm_video_setting_autoplay">التشغيل التلقائي</string>
     <string name="ugc_imm_video_setting_clean_mode">وضع نظيف</string>

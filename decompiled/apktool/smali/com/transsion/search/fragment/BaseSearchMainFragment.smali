@@ -101,9 +101,6 @@
     .line 12
     .line 13
     return-void
-    .line 14
-    .line 15
-    .line 16
 .end method
 
 .method public constructor <init>()V
@@ -123,15 +120,6 @@
     .line 6
     .line 7
     return-void
-    .line 8
-    .line 9
-    .line 10
-    .line 11
-    .line 12
-    .line 13
-    .line 14
-    .line 15
-    .line 16
 .end method
 
 .method public static final synthetic access$getSSearchId$cp()Ljava/lang/String;
@@ -143,19 +131,6 @@
     .line 2
     .line 3
     return-object v0
-    .line 4
-    .line 5
-    .line 6
-    .line 7
-    .line 8
-    .line 9
-    .line 10
-    .line 11
-    .line 12
-    .line 13
-    .line 14
-    .line 15
-    .line 16
 .end method
 
 .method public static final synthetic access$setSSearchId$cp(Ljava/lang/String;)V
@@ -167,23 +142,6 @@
     .line 2
     .line 3
     return-void
-    .line 4
-    .line 5
-    .line 6
-    .line 7
-    .line 8
-    .line 9
-    .line 10
-    .line 11
-    .line 12
-    .line 13
-    .line 14
-    .line 15
-    .line 16
-    .line 17
-    .line 18
-    .line 19
-    .line 20
 .end method
 
 
@@ -210,16 +168,6 @@
     .line 9
     .line 10
     return-void
-    .line 11
-    .line 12
-    .line 13
-    .line 14
-    .line 15
-    .line 16
-    .line 17
-    .line 18
-    .line 19
-    .line 20
 .end method
 
 .method public onHiddenChanged(Z)V
@@ -264,5 +212,4 @@
     :cond_1
     :goto_0
     return-void
-    .line 20
 .end method

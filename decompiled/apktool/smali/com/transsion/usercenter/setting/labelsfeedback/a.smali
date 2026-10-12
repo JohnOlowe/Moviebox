@@ -45,9 +45,6 @@
 
     .line 17
     return p0
-    .line 18
-    .line 19
-    .line 20
 .end method
 
 .method public static final b(I)I
@@ -94,6 +91,4 @@
 
     .line 18
     return p0
-    .line 19
-    .line 20
 .end method

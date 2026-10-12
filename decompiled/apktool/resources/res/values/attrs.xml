@@ -41,7 +41,7 @@
     <attr name="actionDropDownStyle" format="reference" />
     <attr name="actionLayout" format="reference" />
     <attr name="actionMenuTextAppearance" format="reference" />
-    <attr name="actionMenuTextColor" format="reference|color" />
+    <attr name="actionMenuTextColor" format="color|reference" />
     <attr name="actionModeBackground" format="reference" />
     <attr name="actionModeCloseButtonStyle" format="reference" />
     <attr name="actionModeCloseContentDescription" format="string" />
@@ -95,12 +95,12 @@
     <attr name="allowStacking" format="boolean" />
     <attr name="alpha" format="float" />
     <attr name="alphabeticModifiers">
-        <flag name="META" value="0x00010000" />
-        <flag name="CTRL" value="0x00001000" />
-        <flag name="ALT" value="0x00000002" />
-        <flag name="SHIFT" value="0x00000001" />
-        <flag name="SYM" value="0x00000004" />
-        <flag name="FUNCTION" value="0x00000008" />
+        <flag name="META" value="0x10000" />
+        <flag name="CTRL" value="0x1000" />
+        <flag name="ALT" value="0x2" />
+        <flag name="SHIFT" value="0x1" />
+        <flag name="SYM" value="0x4" />
+        <flag name="FUNCTION" value="0x8" />
     </attr>
     <attr name="altSrc" format="reference" />
     <attr name="alwaysExpand" format="boolean" />
@@ -147,10 +147,10 @@
     <attr name="arrowIVPositionOffset" format="dimension" />
     <attr name="arrowIVWidth" format="dimension" />
     <attr name="arrowLocation">
-        <enum name="left" value="0" />
-        <enum name="right" value="1" />
-        <enum name="top" value="2" />
-        <enum name="bottom" value="3" />
+        <enum name="left" value="0x0" />
+        <enum name="right" value="0x1" />
+        <enum name="top" value="0x2" />
+        <enum name="bottom" value="0x3" />
     </attr>
     <attr name="arrowPosition" format="dimension" />
     <attr name="arrowShaftLength" format="dimension" />
@@ -195,8 +195,8 @@
     <attr name="backgroundInsetStart" format="dimension" />
     <attr name="backgroundInsetTop" format="dimension" />
     <attr name="backgroundOverlayColorAlpha" format="float" />
-    <attr name="backgroundSplit" format="reference|color" />
-    <attr name="backgroundStacked" format="reference|color" />
+    <attr name="backgroundSplit" format="color|reference" />
+    <attr name="backgroundStacked" format="color|reference" />
     <attr name="backgroundTint" format="color" />
     <attr name="backgroundTintMode">
         <enum name="src_over" value="3" />
@@ -243,7 +243,7 @@
     <attr name="bar_leftTextHint" format="string" />
     <attr name="bar_leftTextSize" format="dimension" />
     <attr name="bar_line" format="boolean" />
-    <attr name="bar_lineDrawable" format="reference|color" />
+    <attr name="bar_lineDrawable" format="color|reference" />
     <attr name="bar_lineMargin" format="dimension" />
     <attr name="bar_lineSize" format="dimension" />
     <attr name="bar_lineVisible" format="boolean" />
@@ -274,21 +274,21 @@
     <attr name="behavior_autoHide" format="boolean" />
     <attr name="behavior_autoShrink" format="boolean" />
     <attr name="behavior_draggable" format="boolean" />
-    <attr name="behavior_expandedOffset" format="reference|dimension" />
+    <attr name="behavior_expandedOffset" format="dimension|reference" />
     <attr name="behavior_fitToContents" format="boolean" />
-    <attr name="behavior_halfExpandedRatio" format="reference|float" />
+    <attr name="behavior_halfExpandedRatio" format="float|reference" />
     <attr name="behavior_hideable" format="boolean" />
     <attr name="behavior_overlapTop" format="dimension" />
     <attr name="behavior_peekHeight" format="dimension">
         <enum name="auto" value="-1" />
     </attr>
     <attr name="behavior_saveFlags">
-        <flag name="peekHeight" value="0x00000001" />
-        <flag name="fitToContents" value="0x00000002" />
-        <flag name="hideable" value="0x00000004" />
-        <flag name="skipCollapsed" value="0x00000008" />
-        <flag name="all" value="0xffffffff" />
-        <flag name="none" value="0x00000000" />
+        <flag name="peekHeight" value="0x1" />
+        <flag name="fitToContents" value="0x2" />
+        <flag name="hideable" value="0x4" />
+        <flag name="skipCollapsed" value="0x8" />
+        <flag name="all" value="-1" />
+        <flag name="none" value="0" />
     </attr>
     <attr name="behavior_significantVelocityThreshold" format="dimension" />
     <attr name="behavior_skipCollapsed" format="boolean" />
@@ -299,7 +299,7 @@
     <attr name="bl_activated_textColor" format="color" />
     <attr name="bl_active_textColor" format="color" />
     <attr name="bl_anim_auto_start" format="boolean" />
-    <attr name="bl_checkable_drawable" format="reference|color" />
+    <attr name="bl_checkable_drawable" format="color|reference" />
     <attr name="bl_checkable_gradient_angle" format="integer" />
     <attr name="bl_checkable_gradient_centerColor" format="color" />
     <attr name="bl_checkable_gradient_centerX" format="float" />
@@ -316,8 +316,8 @@
     <attr name="bl_checkable_solid_color" format="color" />
     <attr name="bl_checkable_stroke_color" format="color" />
     <attr name="bl_checkable_textColor" format="color" />
-    <attr name="bl_checked_button_drawable" format="reference|color" />
-    <attr name="bl_checked_drawable" format="reference|color" />
+    <attr name="bl_checked_button_drawable" format="color|reference" />
+    <attr name="bl_checked_drawable" format="color|reference" />
     <attr name="bl_checked_gradient_angle" format="integer" />
     <attr name="bl_checked_gradient_centerColor" format="color" />
     <attr name="bl_checked_gradient_centerX" format="float" />
@@ -359,7 +359,7 @@
     <attr name="bl_duration_item7" format="integer" />
     <attr name="bl_duration_item8" format="integer" />
     <attr name="bl_duration_item9" format="integer" />
-    <attr name="bl_enabled_drawable" format="reference|color" />
+    <attr name="bl_enabled_drawable" format="color|reference" />
     <attr name="bl_enabled_gradient_angle" format="integer" />
     <attr name="bl_enabled_gradient_centerColor" format="color" />
     <attr name="bl_enabled_gradient_centerX" format="float" />
@@ -377,8 +377,8 @@
     <attr name="bl_enabled_stroke_color" format="color" />
     <attr name="bl_enabled_textColor" format="color" />
     <attr name="bl_expanded_textColor" format="color" />
-    <attr name="bl_focused_activated" format="reference|color" />
-    <attr name="bl_focused_drawable" format="reference|color" />
+    <attr name="bl_focused_activated" format="color|reference" />
+    <attr name="bl_focused_drawable" format="color|reference" />
     <attr name="bl_focused_gradient_angle" format="integer" />
     <attr name="bl_focused_gradient_centerColor" format="color" />
     <attr name="bl_focused_gradient_centerX" format="float" />
@@ -392,7 +392,7 @@
         <enum name="sweep" value="2" />
     </attr>
     <attr name="bl_focused_gradient_useLevel" format="boolean" />
-    <attr name="bl_focused_hovered" format="reference|color" />
+    <attr name="bl_focused_hovered" format="color|reference" />
     <attr name="bl_focused_solid_color" format="color" />
     <attr name="bl_focused_stroke_color" format="color" />
     <attr name="bl_focused_textColor" format="color" />
@@ -449,7 +449,7 @@
         <enum name="bottom" value="8" />
     </attr>
     <attr name="bl_pressed_color" format="color" />
-    <attr name="bl_pressed_drawable" format="reference|color" />
+    <attr name="bl_pressed_drawable" format="color|reference" />
     <attr name="bl_pressed_gradient_angle" format="integer" />
     <attr name="bl_pressed_gradient_centerColor" format="color" />
     <attr name="bl_pressed_gradient_centerX" format="float" />
@@ -468,7 +468,7 @@
     <attr name="bl_pressed_textColor" format="color" />
     <attr name="bl_ripple_color" format="color" />
     <attr name="bl_ripple_enable" format="boolean" />
-    <attr name="bl_selected_drawable" format="reference|color" />
+    <attr name="bl_selected_drawable" format="color|reference" />
     <attr name="bl_selected_gradient_angle" format="integer" />
     <attr name="bl_selected_gradient_centerColor" format="color" />
     <attr name="bl_selected_gradient_centerX" format="float" />
@@ -505,21 +505,21 @@
     <attr name="bl_stroke_dashGap" format="dimension" />
     <attr name="bl_stroke_dashWidth" format="dimension" />
     <attr name="bl_stroke_position">
-        <flag name="left" value="0x00000002" />
-        <flag name="top" value="0x00000004" />
-        <flag name="right" value="0x00000008" />
-        <flag name="bottom" value="0x00000010" />
+        <flag name="left" value="2" />
+        <flag name="top" value="4" />
+        <flag name="right" value="8" />
+        <flag name="bottom" value="16" />
     </attr>
     <attr name="bl_stroke_width" format="dimension" />
-    <attr name="bl_text_gradient_endColor" format="reference|color" />
+    <attr name="bl_text_gradient_endColor" format="color|reference" />
     <attr name="bl_text_gradient_orientation">
         <enum name="vertical" value="0" />
         <enum name="horizontal" value="1" />
     </attr>
-    <attr name="bl_text_gradient_startColor" format="reference|color" />
+    <attr name="bl_text_gradient_startColor" format="color|reference" />
     <attr name="bl_unActivated_textColor" format="color" />
     <attr name="bl_unActive_textColor" format="color" />
-    <attr name="bl_unCheckable_drawable" format="reference|color" />
+    <attr name="bl_unCheckable_drawable" format="color|reference" />
     <attr name="bl_unCheckable_gradient_angle" format="integer" />
     <attr name="bl_unCheckable_gradient_centerColor" format="color" />
     <attr name="bl_unCheckable_gradient_centerX" format="float" />
@@ -536,8 +536,8 @@
     <attr name="bl_unCheckable_solid_color" format="color" />
     <attr name="bl_unCheckable_stroke_color" format="color" />
     <attr name="bl_unCheckable_textColor" format="color" />
-    <attr name="bl_unChecked_button_drawable" format="reference|color" />
-    <attr name="bl_unChecked_drawable" format="reference|color" />
+    <attr name="bl_unChecked_button_drawable" format="color|reference" />
+    <attr name="bl_unChecked_drawable" format="color|reference" />
     <attr name="bl_unChecked_gradient_angle" format="integer" />
     <attr name="bl_unChecked_gradient_centerColor" format="color" />
     <attr name="bl_unChecked_gradient_centerX" format="float" />
@@ -554,7 +554,7 @@
     <attr name="bl_unChecked_solid_color" format="color" />
     <attr name="bl_unChecked_stroke_color" format="color" />
     <attr name="bl_unChecked_textColor" format="color" />
-    <attr name="bl_unEnabled_drawable" format="reference|color" />
+    <attr name="bl_unEnabled_drawable" format="color|reference" />
     <attr name="bl_unEnabled_gradient_angle" format="integer" />
     <attr name="bl_unEnabled_gradient_centerColor" format="color" />
     <attr name="bl_unEnabled_gradient_centerX" format="float" />
@@ -572,8 +572,8 @@
     <attr name="bl_unEnabled_stroke_color" format="color" />
     <attr name="bl_unEnabled_textColor" format="color" />
     <attr name="bl_unExpanded_textColor" format="color" />
-    <attr name="bl_unFocused_activated" format="reference|color" />
-    <attr name="bl_unFocused_drawable" format="reference|color" />
+    <attr name="bl_unFocused_activated" format="color|reference" />
+    <attr name="bl_unFocused_drawable" format="color|reference" />
     <attr name="bl_unFocused_gradient_angle" format="integer" />
     <attr name="bl_unFocused_gradient_centerColor" format="color" />
     <attr name="bl_unFocused_gradient_centerX" format="float" />
@@ -587,11 +587,11 @@
         <enum name="sweep" value="2" />
     </attr>
     <attr name="bl_unFocused_gradient_useLevel" format="boolean" />
-    <attr name="bl_unFocused_hovered" format="reference|color" />
+    <attr name="bl_unFocused_hovered" format="color|reference" />
     <attr name="bl_unFocused_solid_color" format="color" />
     <attr name="bl_unFocused_stroke_color" format="color" />
     <attr name="bl_unFocused_textColor" format="color" />
-    <attr name="bl_unPressed_drawable" format="reference|color" />
+    <attr name="bl_unPressed_drawable" format="color|reference" />
     <attr name="bl_unPressed_gradient_angle" format="integer" />
     <attr name="bl_unPressed_gradient_centerColor" format="color" />
     <attr name="bl_unPressed_gradient_centerX" format="float" />
@@ -608,7 +608,7 @@
     <attr name="bl_unPressed_solid_color" format="color" />
     <attr name="bl_unPressed_stroke_color" format="color" />
     <attr name="bl_unPressed_textColor" format="color" />
-    <attr name="bl_unSelected_drawable" format="reference|color" />
+    <attr name="bl_unSelected_drawable" format="color|reference" />
     <attr name="bl_unSelected_gradient_angle" format="integer" />
     <attr name="bl_unSelected_gradient_centerColor" format="color" />
     <attr name="bl_unSelected_gradient_centerX" format="float" />
@@ -680,13 +680,13 @@
     <attr name="buttonBarStyle" format="reference" />
     <attr name="buttonCompat" format="reference" />
     <attr name="buttonGravity">
-        <flag name="center_vertical" value="0x00000010" />
-        <flag name="top" value="0x00000030" />
-        <flag name="bottom" value="0x00000050" />
+        <flag name="center_vertical" value="0x10" />
+        <flag name="top" value="0x30" />
+        <flag name="bottom" value="0x50" />
     </attr>
     <attr name="buttonIcon" format="reference" />
     <attr name="buttonIconDimen" format="dimension" />
-    <attr name="buttonIconTint" format="reference|color" />
+    <attr name="buttonIconTint" format="color|reference" />
     <attr name="buttonIconTintMode">
         <enum name="src_over" value="3" />
         <enum name="src_in" value="5" />
@@ -720,8 +720,8 @@
     <attr name="cameraTilt" format="float" />
     <attr name="cameraZoom" format="float" />
     <attr name="capsule_style">
-        <enum name="more_and_close" value="1" />
-        <enum name="back_and_home" value="2" />
+        <enum name="more_and_close" value="0x1" />
+        <enum name="back_and_home" value="0x2" />
     </attr>
     <attr name="cardBackgroundColor" format="color" />
     <attr name="cardCornerRadius" format="dimension" />
@@ -826,11 +826,11 @@
     <attr name="clearTop" format="boolean" />
     <attr name="clearsTag" format="reference" />
     <attr name="clickAction">
-        <flag name="toggle" value="0x00000011" />
-        <flag name="transitionToEnd" value="0x00000001" />
-        <flag name="transitionToStart" value="0x00000010" />
-        <flag name="jumpToEnd" value="0x00000100" />
-        <flag name="jumpToStart" value="0x00001000" />
+        <flag name="toggle" value="0x11" />
+        <flag name="transitionToEnd" value="0x1" />
+        <flag name="transitionToStart" value="0x10" />
+        <flag name="jumpToEnd" value="0x100" />
+        <flag name="jumpToStart" value="0x1000" />
     </attr>
     <attr name="clockFaceBackgroundColor" format="color" />
     <attr name="clockHandColor" format="color" />
@@ -848,19 +848,19 @@
     <attr name="collapseIcon" format="reference" />
     <attr name="collapsedSize" format="dimension" />
     <attr name="collapsedTitleGravity">
-        <flag name="top" value="0x00000030" />
-        <flag name="bottom" value="0x00000050" />
-        <flag name="left" value="0x00000003" />
-        <flag name="right" value="0x00000005" />
-        <flag name="center_vertical" value="0x00000010" />
-        <flag name="fill_vertical" value="0x00000070" />
-        <flag name="center_horizontal" value="0x00000001" />
-        <flag name="center" value="0x00000011" />
-        <flag name="start" value="0x00800003" />
-        <flag name="end" value="0x00800005" />
+        <flag name="top" value="0x30" />
+        <flag name="bottom" value="0x50" />
+        <flag name="left" value="0x3" />
+        <flag name="right" value="0x5" />
+        <flag name="center_vertical" value="0x10" />
+        <flag name="fill_vertical" value="0x70" />
+        <flag name="center_horizontal" value="0x1" />
+        <flag name="center" value="0x11" />
+        <flag name="start" value="0x800003" />
+        <flag name="end" value="0x800005" />
     </attr>
     <attr name="collapsedTitleTextAppearance" format="reference" />
-    <attr name="collapsedTitleTextColor" format="reference|color" />
+    <attr name="collapsedTitleTextColor" format="color|reference" />
     <attr name="collapsingToolbarLayoutLargeSize" format="reference" />
     <attr name="collapsingToolbarLayoutLargeStyle" format="reference" />
     <attr name="collapsingToolbarLayoutMediumSize" format="reference" />
@@ -874,9 +874,9 @@
     <attr name="colorControlActivated" format="color" />
     <attr name="colorControlHighlight" format="color" />
     <attr name="colorControlNormal" format="color" />
-    <attr name="colorError" format="reference|color" />
+    <attr name="colorError" format="color|reference" />
     <attr name="colorErrorContainer" format="color" />
-    <attr name="colorOnBackground" format="reference|string|integer|boolean|color|float|dimension|fraction" />
+    <attr name="colorOnBackground" />
     <attr name="colorOnContainer" format="color" />
     <attr name="colorOnContainerUnchecked" format="color" />
     <attr name="colorOnError" format="color" />
@@ -1049,16 +1049,16 @@
     <attr name="dialogPreferredPadding" format="dimension" />
     <attr name="dialogTheme" format="reference" />
     <attr name="displayOptions">
-        <flag name="none" value="0x00000000" />
-        <flag name="useLogo" value="0x00000001" />
-        <flag name="showHome" value="0x00000002" />
-        <flag name="homeAsUp" value="0x00000004" />
-        <flag name="showTitle" value="0x00000008" />
-        <flag name="showCustom" value="0x00000010" />
-        <flag name="disableHome" value="0x00000020" />
+        <flag name="none" value="0" />
+        <flag name="useLogo" value="0x1" />
+        <flag name="showHome" value="0x2" />
+        <flag name="homeAsUp" value="0x4" />
+        <flag name="showTitle" value="0x8" />
+        <flag name="showCustom" value="0x10" />
+        <flag name="disableHome" value="0x20" />
     </attr>
     <attr name="divider" format="reference" />
-    <attr name="dividerColor" format="reference|color" />
+    <attr name="dividerColor" format="color|reference" />
     <attr name="dividerDrawable" format="reference" />
     <attr name="dividerDrawableHorizontal" format="reference" />
     <attr name="dividerDrawableVertical" format="reference" />
@@ -1113,7 +1113,7 @@
     <attr name="duration" format="integer" />
     <attr name="dynamicColorThemeOverlay" format="reference" />
     <attr name="editTextBackground" format="reference" />
-    <attr name="editTextColor" format="reference|color" />
+    <attr name="editTextColor" format="color|reference" />
     <attr name="editTextStyle" format="reference" />
     <attr name="elevation" format="dimension" />
     <attr name="elevationOverlayAccentColor" format="color" />
@@ -1126,11 +1126,11 @@
     <attr name="empty_refresh_height" format="dimension" />
     <attr name="empty_refresh_icon" format="reference" />
     <attr name="empty_refresh_icon_margin_end" format="dimension" />
-    <attr name="empty_refresh_text" format="reference|string" />
+    <attr name="empty_refresh_text" format="string|reference" />
     <attr name="empty_refresh_text_color" format="color" />
     <attr name="empty_refresh_text_size" format="dimension" />
     <attr name="empty_refresh_width" format="dimension" />
-    <attr name="empty_text" format="reference|string" />
+    <attr name="empty_text" format="string|reference" />
     <attr name="empty_text_color" format="color" />
     <attr name="empty_text_margin_bottom" format="dimension" />
     <attr name="empty_text_margin_top" format="dimension" />
@@ -1191,23 +1191,23 @@
     <attr name="errorShown" format="boolean" />
     <attr name="errorTextAppearance" format="reference" />
     <attr name="errorTextColor" format="color" />
-    <attr name="et_clear_ic" format="reference|color" />
+    <attr name="et_clear_ic" format="color|reference" />
     <attr name="et_close_withoutfocus" format="boolean" />
     <attr name="exitAnim" format="reference" />
     <attr name="expandActivityOverflowButtonDrawable" format="reference" />
     <attr name="expanded" format="boolean" />
     <attr name="expandedHintEnabled" format="boolean" />
     <attr name="expandedTitleGravity">
-        <flag name="top" value="0x00000030" />
-        <flag name="bottom" value="0x00000050" />
-        <flag name="left" value="0x00000003" />
-        <flag name="right" value="0x00000005" />
-        <flag name="center_vertical" value="0x00000010" />
-        <flag name="fill_vertical" value="0x00000070" />
-        <flag name="center_horizontal" value="0x00000001" />
-        <flag name="center" value="0x00000011" />
-        <flag name="start" value="0x00800003" />
-        <flag name="end" value="0x00800005" />
+        <flag name="top" value="0x30" />
+        <flag name="bottom" value="0x50" />
+        <flag name="left" value="0x3" />
+        <flag name="right" value="0x5" />
+        <flag name="center_vertical" value="0x10" />
+        <flag name="fill_vertical" value="0x70" />
+        <flag name="center_horizontal" value="0x1" />
+        <flag name="center" value="0x11" />
+        <flag name="start" value="0x800003" />
+        <flag name="end" value="0x800005" />
     </attr>
     <attr name="expandedTitleMargin" format="dimension" />
     <attr name="expandedTitleMarginBottom" format="dimension" />
@@ -1215,7 +1215,7 @@
     <attr name="expandedTitleMarginStart" format="dimension" />
     <attr name="expandedTitleMarginTop" format="dimension" />
     <attr name="expandedTitleTextAppearance" format="reference" />
-    <attr name="expandedTitleTextColor" format="reference|color" />
+    <attr name="expandedTitleTextColor" format="color|reference" />
     <attr name="extendMotionSpec" format="reference" />
     <attr name="extendStrategy">
         <enum name="auto" value="0" />
@@ -1274,9 +1274,9 @@
     </attr>
     <attr name="flRowVerticalGravity">
         <enum name="auto" value="-65536" />
-        <enum name="top" value="48" />
-        <enum name="center" value="16" />
-        <enum name="bottom" value="80" />
+        <enum name="top" value="0x30" />
+        <enum name="center" value="0x10" />
+        <enum name="bottom" value="0x50" />
     </attr>
     <attr name="flRtl" format="boolean" />
     <attr name="flexDirection">
@@ -1403,12 +1403,12 @@
     <attr name="gradientTvEndColor" format="color" />
     <attr name="gradientTvStartColor" format="color" />
     <attr name="gradient_orientation">
-        <enum name="vertical" value="0" />
-        <enum name="horizontal" value="1" />
-        <enum name="top_left_bottom_right" value="2" />
-        <enum name="top_right_bottom_left" value="3" />
-        <enum name="bottom_left_top_right" value="4" />
-        <enum name="bottom_right_top_left" value="5" />
+        <enum name="vertical" value="0x0" />
+        <enum name="horizontal" value="0x1" />
+        <enum name="top_left_bottom_right" value="0x2" />
+        <enum name="top_right_bottom_left" value="0x3" />
+        <enum name="bottom_left_top_right" value="0x4" />
+        <enum name="bottom_right_top_left" value="0x5" />
     </attr>
     <attr name="graph" format="reference" />
     <attr name="guidelineUseRtl" format="boolean" />
@@ -1444,12 +1444,12 @@
     <attr name="icon" format="reference" />
     <attr name="iconEndPadding" format="dimension" />
     <attr name="iconGravity">
-        <flag name="start" value="0x00000001" />
-        <flag name="textStart" value="0x00000002" />
-        <flag name="end" value="0x00000003" />
-        <flag name="textEnd" value="0x00000004" />
-        <flag name="top" value="0x00000010" />
-        <flag name="textTop" value="0x00000020" />
+        <flag name="start" value="0x1" />
+        <flag name="textStart" value="0x2" />
+        <flag name="end" value="0x3" />
+        <flag name="textEnd" value="0x4" />
+        <flag name="top" value="0x10" />
+        <flag name="textTop" value="0x20" />
     </attr>
     <attr name="iconPadding" format="dimension" />
     <attr name="iconSize" format="dimension" />
@@ -1489,36 +1489,36 @@
     </attr>
     <attr name="indeterminateProgressStyle" format="reference" />
     <attr name="indicator">
-        <flag name="BallPulse" value="0x00000000" />
-        <flag name="BallGridPulse" value="0x00000001" />
-        <flag name="BallClipRotate" value="0x00000002" />
-        <flag name="BallClipRotatePulse" value="0x00000003" />
-        <flag name="SquareSpin" value="0x00000004" />
-        <flag name="BallClipRotateMultiple" value="0x00000005" />
-        <flag name="BallPulseRise" value="0x00000006" />
-        <flag name="BallRotate" value="0x00000007" />
-        <flag name="CubeTransition" value="0x00000008" />
-        <flag name="BallZigZag" value="0x00000009" />
-        <flag name="BallZigZagDeflect" value="0x0000000a" />
-        <flag name="BallTrianglePath" value="0x0000000b" />
-        <flag name="BallScale" value="0x0000000c" />
-        <flag name="LineScale" value="0x0000000d" />
-        <flag name="LineScaleParty" value="0x0000000e" />
-        <flag name="BallScaleMultiple" value="0x0000000f" />
-        <flag name="BallPulseSync" value="0x00000010" />
-        <flag name="BallBeat" value="0x00000011" />
-        <flag name="LineScalePulseOut" value="0x00000012" />
-        <flag name="LineScalePulseOutRapid" value="0x00000013" />
-        <flag name="BallScaleRipple" value="0x00000014" />
-        <flag name="BallScaleRippleMultiple" value="0x00000015" />
-        <flag name="BallSpinFadeLoader" value="0x00000016" />
-        <flag name="LineSpinFadeLoader" value="0x00000017" />
-        <flag name="TriangleSkewSpin" value="0x00000018" />
-        <flag name="Pacman" value="0x00000019" />
-        <flag name="BallGridBeat" value="0x0000001a" />
-        <flag name="SemiCircleSpin" value="0x0000001b" />
+        <flag name="BallPulse" value="0" />
+        <flag name="BallGridPulse" value="1" />
+        <flag name="BallClipRotate" value="2" />
+        <flag name="BallClipRotatePulse" value="3" />
+        <flag name="SquareSpin" value="4" />
+        <flag name="BallClipRotateMultiple" value="5" />
+        <flag name="BallPulseRise" value="6" />
+        <flag name="BallRotate" value="7" />
+        <flag name="CubeTransition" value="8" />
+        <flag name="BallZigZag" value="9" />
+        <flag name="BallZigZagDeflect" value="10" />
+        <flag name="BallTrianglePath" value="11" />
+        <flag name="BallScale" value="12" />
+        <flag name="LineScale" value="13" />
+        <flag name="LineScaleParty" value="14" />
+        <flag name="BallScaleMultiple" value="15" />
+        <flag name="BallPulseSync" value="16" />
+        <flag name="BallBeat" value="17" />
+        <flag name="LineScalePulseOut" value="18" />
+        <flag name="LineScalePulseOutRapid" value="19" />
+        <flag name="BallScaleRipple" value="20" />
+        <flag name="BallScaleRippleMultiple" value="21" />
+        <flag name="BallSpinFadeLoader" value="22" />
+        <flag name="LineSpinFadeLoader" value="23" />
+        <flag name="TriangleSkewSpin" value="24" />
+        <flag name="Pacman" value="25" />
+        <flag name="BallGridBeat" value="26" />
+        <flag name="SemiCircleSpin" value="27" />
     </attr>
-    <attr name="indicatorColor" format="reference|color" />
+    <attr name="indicatorColor" format="color|reference" />
     <attr name="indicatorDirectionCircular">
         <enum name="clockwise" value="0" />
         <enum name="counterclockwise" value="1" />
@@ -1535,7 +1535,7 @@
     <attr name="indicator_color" format="color" />
     <attr name="initialActivityCount" format="string" />
     <attr name="innerBackgroundColor" format="color" />
-    <attr name="insetForeground" format="reference|color" />
+    <attr name="insetForeground" format="color|reference" />
     <attr name="isBack" format="boolean" />
     <attr name="isChatting" format="boolean" />
     <attr name="isLightTheme" format="boolean" />
@@ -1545,10 +1545,10 @@
     <attr name="isOpenAnimator" format="boolean" />
     <attr name="isShowBack" format="boolean" />
     <attr name="isb_clear_default_padding" format="boolean" />
-    <attr name="isb_indicator_color" format="reference|color" />
+    <attr name="isb_indicator_color" format="color|reference" />
     <attr name="isb_indicator_content_layout" format="reference" />
-    <attr name="isb_indicator_text_color" format="reference|color" />
-    <attr name="isb_indicator_text_size" format="reference|dimension" />
+    <attr name="isb_indicator_text_color" format="color|reference" />
+    <attr name="isb_indicator_text_size" format="dimension|reference" />
     <attr name="isb_indicator_top_content_layout" format="reference" />
     <attr name="isb_max" format="float" />
     <attr name="isb_min" format="float" />
@@ -1573,18 +1573,18 @@
     </attr>
     <attr name="isb_show_tick_texts" format="boolean" />
     <attr name="isb_thumb_adjust_auto" format="boolean" />
-    <attr name="isb_thumb_color" format="reference|color" />
+    <attr name="isb_thumb_color" format="color|reference" />
     <attr name="isb_thumb_drawable" format="reference" />
-    <attr name="isb_thumb_size" format="reference|dimension" />
-    <attr name="isb_thumb_text_color" format="reference|color" />
-    <attr name="isb_tick_marks_color" format="reference|color" />
+    <attr name="isb_thumb_size" format="dimension|reference" />
+    <attr name="isb_thumb_text_color" format="color|reference" />
+    <attr name="isb_tick_marks_color" format="color|reference" />
     <attr name="isb_tick_marks_drawable" format="reference" />
     <attr name="isb_tick_marks_ends_hide" format="boolean" />
-    <attr name="isb_tick_marks_size" format="reference|dimension" />
+    <attr name="isb_tick_marks_size" format="dimension|reference" />
     <attr name="isb_tick_marks_swept_hide" format="boolean" />
     <attr name="isb_tick_texts_array" format="reference" />
-    <attr name="isb_tick_texts_color" format="reference|color" />
-    <attr name="isb_tick_texts_size" format="reference|dimension" />
+    <attr name="isb_tick_texts_color" format="color|reference" />
+    <attr name="isb_tick_texts_size" format="dimension|reference" />
     <attr name="isb_tick_texts_typeface">
         <enum name="normal" value="0" />
         <enum name="monospace" value="1" />
@@ -1592,10 +1592,10 @@
         <enum name="serif" value="3" />
     </attr>
     <attr name="isb_ticks_count" format="integer" />
-    <attr name="isb_track_background_color" format="reference|color" />
-    <attr name="isb_track_background_size" format="reference|dimension" />
-    <attr name="isb_track_progress_color" format="reference|color" />
-    <attr name="isb_track_progress_size" format="reference|dimension" />
+    <attr name="isb_track_background_color" format="color|reference" />
+    <attr name="isb_track_background_size" format="dimension|reference" />
+    <attr name="isb_track_progress_color" format="color|reference" />
+    <attr name="isb_track_progress_size" format="dimension|reference" />
     <attr name="isb_track_rounded_corners" format="boolean" />
     <attr name="isb_user_seekable" format="boolean" />
     <attr name="itemActiveIndicatorStyle" format="reference" />
@@ -1648,12 +1648,12 @@
         <enum name="text" value="1" />
     </attr>
     <attr name="jv_text_join_bg" format="color" />
-    <attr name="jv_text_join_text" format="reference|string" />
+    <attr name="jv_text_join_text" format="string|reference" />
     <attr name="jv_text_join_text_color" format="color" />
     <attr name="jv_text_joined_bg" format="color" />
     <attr name="jv_text_joined_icon" format="reference" />
     <attr name="jv_text_joined_icon_enable" format="boolean" />
-    <attr name="jv_text_joined_text" format="reference|string" />
+    <attr name="jv_text_joined_text" format="string|reference" />
     <attr name="jv_text_joined_text_color" format="color" />
     <attr name="jv_text_loading_bg" format="color" />
     <attr name="jv_text_loading_color" format="color" />
@@ -1707,20 +1707,20 @@
     </attr>
     <attr name="layout_anchor" format="reference" />
     <attr name="layout_anchorGravity">
-        <flag name="top" value="0x00000030" />
-        <flag name="bottom" value="0x00000050" />
-        <flag name="left" value="0x00000003" />
-        <flag name="right" value="0x00000005" />
-        <flag name="center_vertical" value="0x00000010" />
-        <flag name="fill_vertical" value="0x00000070" />
-        <flag name="center_horizontal" value="0x00000001" />
-        <flag name="fill_horizontal" value="0x00000007" />
-        <flag name="center" value="0x00000011" />
-        <flag name="fill" value="0x00000077" />
-        <flag name="clip_vertical" value="0x00000080" />
-        <flag name="clip_horizontal" value="0x00000008" />
-        <flag name="start" value="0x00800003" />
-        <flag name="end" value="0x00800005" />
+        <flag name="top" value="0x30" />
+        <flag name="bottom" value="0x50" />
+        <flag name="left" value="0x3" />
+        <flag name="right" value="0x5" />
+        <flag name="center_vertical" value="0x10" />
+        <flag name="fill_vertical" value="0x70" />
+        <flag name="center_horizontal" value="0x1" />
+        <flag name="fill_horizontal" value="0x7" />
+        <flag name="center" value="0x11" />
+        <flag name="fill" value="0x77" />
+        <flag name="clip_vertical" value="0x80" />
+        <flag name="clip_horizontal" value="0x8" />
+        <flag name="start" value="0x800003" />
+        <flag name="end" value="0x800005" />
     </attr>
     <attr name="layout_behavior" format="string" />
     <attr name="layout_collapseMode">
@@ -1840,14 +1840,14 @@
     </attr>
     <attr name="layout_constraintWidth_percent" format="float" />
     <attr name="layout_dodgeInsetEdges">
-        <flag name="none" value="0x00000000" />
-        <flag name="top" value="0x00000030" />
-        <flag name="bottom" value="0x00000050" />
-        <flag name="left" value="0x00000003" />
-        <flag name="right" value="0x00000005" />
-        <flag name="start" value="0x00800003" />
-        <flag name="end" value="0x00800005" />
-        <flag name="all" value="0x00000077" />
+        <flag name="none" value="0x0" />
+        <flag name="top" value="0x30" />
+        <flag name="bottom" value="0x50" />
+        <flag name="left" value="0x3" />
+        <flag name="right" value="0x5" />
+        <flag name="start" value="0x800003" />
+        <flag name="end" value="0x800005" />
+        <flag name="all" value="0x77" />
     </attr>
     <attr name="layout_editor_absoluteX" format="dimension" />
     <attr name="layout_editor_absoluteY" format="dimension" />
@@ -1864,13 +1864,13 @@
     <attr name="layout_goneMarginStart" format="dimension" />
     <attr name="layout_goneMarginTop" format="dimension" />
     <attr name="layout_insetEdge">
-        <enum name="none" value="0" />
-        <enum name="top" value="48" />
-        <enum name="bottom" value="80" />
-        <enum name="left" value="3" />
-        <enum name="right" value="5" />
-        <enum name="start" value="8388611" />
-        <enum name="end" value="8388613" />
+        <enum name="none" value="0x0" />
+        <enum name="top" value="0x30" />
+        <enum name="bottom" value="0x50" />
+        <enum name="left" value="0x3" />
+        <enum name="right" value="0x5" />
+        <enum name="start" value="0x800003" />
+        <enum name="end" value="0x800005" />
     </attr>
     <attr name="layout_keyline" format="integer" />
     <attr name="layout_marginBaseline" format="dimension" />
@@ -1879,20 +1879,20 @@
     <attr name="layout_minHeight" format="dimension" />
     <attr name="layout_minWidth" format="dimension" />
     <attr name="layout_optimizationLevel">
-        <flag name="none" value="0x00000000" />
-        <flag name="legacy" value="0x00000000" />
-        <flag name="standard" value="0x00000101" />
-        <flag name="direct" value="0x00000001" />
-        <flag name="barrier" value="0x00000002" />
-        <flag name="chains" value="0x00000004" />
-        <flag name="dimensions" value="0x00000008" />
-        <flag name="ratio" value="0x00000010" />
-        <flag name="groups" value="0x00000020" />
-        <flag name="graph" value="0x00000040" />
-        <flag name="graph_wrap" value="0x00000080" />
-        <flag name="cache_measures" value="0x00000100" />
-        <flag name="dependency_ordering" value="0x00000200" />
-        <flag name="grouping" value="0x00000400" />
+        <flag name="none" value="0" />
+        <flag name="legacy" value="0" />
+        <flag name="standard" value="257" />
+        <flag name="direct" value="1" />
+        <flag name="barrier" value="2" />
+        <flag name="chains" value="4" />
+        <flag name="dimensions" value="8" />
+        <flag name="ratio" value="16" />
+        <flag name="groups" value="32" />
+        <flag name="graph" value="64" />
+        <flag name="graph_wrap" value="128" />
+        <flag name="cache_measures" value="256" />
+        <flag name="dependency_ordering" value="512" />
+        <flag name="grouping" value="1024" />
     </attr>
     <attr name="layout_order" format="integer" />
     <attr name="layout_progress" format="reference" />
@@ -1901,13 +1901,13 @@
         <enum name="compress" value="1" />
     </attr>
     <attr name="layout_scrollFlags">
-        <flag name="noScroll" value="0x00000000" />
-        <flag name="scroll" value="0x00000001" />
-        <flag name="exitUntilCollapsed" value="0x00000002" />
-        <flag name="enterAlways" value="0x00000004" />
-        <flag name="enterAlwaysCollapsed" value="0x00000008" />
-        <flag name="snap" value="0x00000010" />
-        <flag name="snapMargins" value="0x00000020" />
+        <flag name="noScroll" value="0x0" />
+        <flag name="scroll" value="0x1" />
+        <flag name="exitUntilCollapsed" value="0x2" />
+        <flag name="enterAlways" value="0x4" />
+        <flag name="enterAlwaysCollapsed" value="0x8" />
+        <flag name="snap" value="0x10" />
+        <flag name="snapMargins" value="0x20" />
     </attr>
     <attr name="layout_scrollInterpolator" format="reference" />
     <attr name="layout_srlBackgroundColor" format="color" />
@@ -1925,7 +1925,7 @@
         <enum name="vertical_only" value="2" />
         <enum name="skipped" value="3" />
     </attr>
-    <attr name="left_text" format="reference|string" />
+    <attr name="left_text" format="string|reference" />
     <attr name="liftOnScroll" format="boolean" />
     <attr name="liftOnScrollColor" format="color" />
     <attr name="liftOnScrollTargetViewId" format="reference" />
@@ -2039,8 +2039,8 @@
     <attr name="materialCircleRadius" format="dimension" />
     <attr name="materialClockStyle" format="reference" />
     <attr name="materialDisplayDividerStyle" format="reference" />
-    <attr name="materialDividerHeavyStyle" format="reference|string|integer|boolean|color|float|dimension|fraction" />
-    <attr name="materialDividerStyle" format="reference|string|integer|boolean|color|float|dimension|fraction" />
+    <attr name="materialDividerHeavyStyle" />
+    <attr name="materialDividerStyle" />
     <attr name="materialIconButtonFilledStyle" format="reference" />
     <attr name="materialIconButtonFilledTonalStyle" format="reference" />
     <attr name="materialIconButtonOutlinedStyle" format="reference" />
@@ -2050,7 +2050,7 @@
     <attr name="materialSearchViewStyle" format="reference" />
     <attr name="materialSearchViewToolbarHeight" format="dimension" />
     <attr name="materialSearchViewToolbarStyle" format="reference" />
-    <attr name="materialSwitchStyle" format="reference|string|integer|boolean|color|float|dimension|fraction" />
+    <attr name="materialSwitchStyle" />
     <attr name="materialThemeOverlay" format="reference" />
     <attr name="materialTimePickerStyle" format="reference" />
     <attr name="materialTimePickerTheme" format="reference" />
@@ -2073,9 +2073,9 @@
     <attr name="mbridge_effect" format="string" />
     <attr name="mbridge_effect_strategy" format="string" />
     <attr name="mbridge_report">
-        <flag name="mbridgeAttached" value="0x00000001" />
-        <flag name="mbridgeDetached" value="0x00000002" />
-        <flag name="mbridgeClicked" value="0x00000003" />
+        <flag name="mbridgeAttached" value="1" />
+        <flag name="mbridgeDetached" value="2" />
+        <flag name="mbridgeClicked" value="3" />
     </attr>
     <attr name="mbridge_strategy" format="string" />
     <attr name="measureWithLargestChild" format="boolean" />
@@ -2099,15 +2099,15 @@
     <attr name="minWidth" format="dimension" />
     <attr name="mini_inputRegex" format="string" />
     <attr name="mini_regexType">
-        <enum name="mobile" value="1" />
-        <enum name="chinese" value="2" />
-        <enum name="english" value="3" />
-        <enum name="number" value="4" />
-        <enum name="count" value="5" />
-        <enum name="name" value="6" />
-        <enum name="nonnull" value="7" />
-        <enum name="account" value="8" />
-        <enum name="version" value="9" />
+        <enum name="mobile" value="0x1" />
+        <enum name="chinese" value="0x2" />
+        <enum name="english" value="0x3" />
+        <enum name="number" value="0x4" />
+        <enum name="count" value="0x5" />
+        <enum name="name" value="0x6" />
+        <enum name="nonnull" value="0x7" />
+        <enum name="account" value="0x8" />
+        <enum name="version" value="0x9" />
     </attr>
     <attr name="mock_diagonalsColor" format="color" />
     <attr name="mock_label" format="string" />
@@ -2163,7 +2163,7 @@
     <attr name="motionEffect_translationX" format="dimension" />
     <attr name="motionEffect_translationY" format="dimension" />
     <attr name="motionEffect_viewTransition" format="reference" />
-    <attr name="motionInterpolator" format="reference|string">
+    <attr name="motionInterpolator" format="string|reference">
         <enum name="easeInOut" value="0" />
         <enum name="easeIn" value="1" />
         <enum name="easeOut" value="2" />
@@ -2179,7 +2179,7 @@
     <attr name="motionPathRotate" format="float" />
     <attr name="motionProgress" format="float" />
     <attr name="motionStagger" format="float" />
-    <attr name="motionTarget" format="reference|string" />
+    <attr name="motionTarget" format="string|reference" />
     <attr name="motion_postLayoutCollision" format="boolean" />
     <attr name="motion_triggerOnCollision" format="reference" />
     <attr name="moveWhenScrollAtTop" format="boolean" />
@@ -2196,10 +2196,10 @@
     <attr name="navigationRailStyle" format="reference" />
     <attr name="navigationViewStyle" format="reference" />
     <attr name="nestedScrollFlags">
-        <flag name="none" value="0x00000000" />
-        <flag name="disablePostScroll" value="0x00000001" />
-        <flag name="disableScroll" value="0x00000002" />
-        <flag name="supportScrollUp" value="0x00000004" />
+        <flag name="none" value="0" />
+        <flag name="disablePostScroll" value="1" />
+        <flag name="disableScroll" value="2" />
+        <flag name="supportScrollUp" value="4" />
     </attr>
     <attr name="nestedScrollViewStyle" format="reference" />
     <attr name="nestedScrollable" format="boolean" />
@@ -2216,12 +2216,12 @@
     <attr name="nullable" format="boolean" />
     <attr name="number" format="integer" />
     <attr name="numericModifiers">
-        <flag name="META" value="0x00010000" />
-        <flag name="CTRL" value="0x00001000" />
-        <flag name="ALT" value="0x00000002" />
-        <flag name="SHIFT" value="0x00000001" />
-        <flag name="SYM" value="0x00000004" />
-        <flag name="FUNCTION" value="0x00000008" />
+        <flag name="META" value="0x10000" />
+        <flag name="CTRL" value="0x1000" />
+        <flag name="ALT" value="0x2" />
+        <flag name="SHIFT" value="0x1" />
+        <flag name="SYM" value="0x4" />
+        <flag name="FUNCTION" value="0x8" />
     </attr>
     <attr name="offsetAlignmentMode">
         <enum name="edge" value="0" />
@@ -2317,22 +2317,22 @@
         <enum name="shrink" value="0" />
         <enum name="expand" value="1" />
     </attr>
-    <attr name="pop_collapse_gap" format="reference|string" />
-    <attr name="pop_ellipsis" format="reference|string" />
-    <attr name="pop_expand_bg_Color" format="reference|color" />
-    <attr name="pop_expand_gap" format="reference|string" />
-    <attr name="pop_expand_hint" format="reference|string" />
-    <attr name="pop_expand_hint_color" format="reference|color" />
-    <attr name="pop_hash_tag_color" format="reference|color" />
+    <attr name="pop_collapse_gap" format="string|reference" />
+    <attr name="pop_ellipsis" format="string|reference" />
+    <attr name="pop_expand_bg_Color" format="color|reference" />
+    <attr name="pop_expand_gap" format="string|reference" />
+    <attr name="pop_expand_hint" format="string|reference" />
+    <attr name="pop_expand_hint_color" format="color|reference" />
+    <attr name="pop_hash_tag_color" format="color|reference" />
     <attr name="pop_hint_text_size" format="dimension" />
-    <attr name="pop_reverse_Lines" format="reference|integer" />
-    <attr name="pop_show_expand_hint" format="reference|boolean" />
+    <attr name="pop_reverse_Lines" format="integer|reference" />
+    <attr name="pop_show_expand_hint" format="boolean|reference" />
     <attr name="pop_show_hint_icon" format="boolean" />
-    <attr name="pop_show_shrink_hint" format="reference|boolean" />
-    <attr name="pop_shrink_bg_color" format="reference|color" />
-    <attr name="pop_shrink_hint" format="reference|string" />
-    <attr name="pop_shrink_hint_color" format="reference|color" />
-    <attr name="pop_toggle_enabled" format="reference|boolean" />
+    <attr name="pop_show_shrink_hint" format="boolean|reference" />
+    <attr name="pop_shrink_bg_color" format="color|reference" />
+    <attr name="pop_shrink_hint" format="string|reference" />
+    <attr name="pop_shrink_hint_color" format="color|reference" />
+    <attr name="pop_toggle_enabled" format="boolean|reference" />
     <attr name="popupMenuBackground" format="reference" />
     <attr name="popupMenuStyle" format="reference" />
     <attr name="popupTheme" format="reference" />
@@ -2361,7 +2361,7 @@
     <attr name="progressStrokesWidth" format="dimension" />
     <attr name="progressTextsColor" format="color" />
     <attr name="progress_textSize" format="dimension" />
-    <attr name="quantizeMotionInterpolator" format="reference|string">
+    <attr name="quantizeMotionInterpolator" format="string|reference">
         <enum name="easeInOut" value="0" />
         <enum name="easeIn" value="1" />
         <enum name="easeOut" value="2" />
@@ -2405,9 +2405,9 @@
     <attr name="repeat_off_icon" format="reference" />
     <attr name="repeat_one_icon" format="reference" />
     <attr name="repeat_toggle_modes">
-        <flag name="none" value="0x00000000" />
-        <flag name="one" value="0x00000001" />
-        <flag name="all" value="0x00000002" />
+        <flag name="none" value="0" />
+        <flag name="one" value="1" />
+        <flag name="all" value="2" />
     </attr>
     <attr name="resize_mode">
         <enum name="fit" value="0" />
@@ -2420,10 +2420,10 @@
     <attr name="reverse" format="boolean" />
     <attr name="reverseLayout" format="boolean" />
     <attr name="rewind_icon" format="reference" />
-    <attr name="rightValue" format="reference|string" />
+    <attr name="rightValue" format="string|reference" />
     <attr name="right_icon" format="reference" />
     <attr name="right_icon_status" format="boolean" />
-    <attr name="right_text" format="reference|string" />
+    <attr name="right_text" format="string|reference" />
     <attr name="ringBackgroungColor" format="color" />
     <attr name="ringColor" format="color" />
     <attr name="ringWidth" format="dimension" />
@@ -2454,10 +2454,10 @@
     </attr>
     <attr name="scanFrameHeight" format="dimension" />
     <attr name="scanFrameWidth" format="dimension" />
-    <attr name="scopeUris" format="reference|string" />
+    <attr name="scopeUris" format="string|reference" />
     <attr name="screen_type" format="integer" />
     <attr name="scrimAnimationDuration" format="integer" />
-    <attr name="scrimBackground" format="reference|color" />
+    <attr name="scrimBackground" format="color|reference" />
     <attr name="scrimVisibleHeightTrigger" format="dimension" />
     <attr name="scroll_maxHeight" format="dimension" />
     <attr name="scrubber_color" format="color" />
@@ -2576,36 +2576,36 @@
         <enum name="inward" value="2" />
     </attr>
     <attr name="showAsAction">
-        <flag name="never" value="0x00000000" />
-        <flag name="ifRoom" value="0x00000001" />
-        <flag name="always" value="0x00000002" />
-        <flag name="withText" value="0x00000004" />
-        <flag name="collapseActionView" value="0x00000008" />
+        <flag name="never" value="0" />
+        <flag name="ifRoom" value="1" />
+        <flag name="always" value="2" />
+        <flag name="withText" value="4" />
+        <flag name="collapseActionView" value="8" />
     </attr>
     <attr name="showDelay" format="integer" />
     <attr name="showDivider">
-        <flag name="none" value="0x00000000" />
-        <flag name="beginning" value="0x00000001" />
-        <flag name="middle" value="0x00000002" />
-        <flag name="end" value="0x00000004" />
+        <flag name="none" value="0" />
+        <flag name="beginning" value="1" />
+        <flag name="middle" value="2" />
+        <flag name="end" value="4" />
     </attr>
     <attr name="showDividerHorizontal">
-        <flag name="none" value="0x00000000" />
-        <flag name="beginning" value="0x00000001" />
-        <flag name="middle" value="0x00000002" />
-        <flag name="end" value="0x00000004" />
+        <flag name="none" value="0" />
+        <flag name="beginning" value="1" />
+        <flag name="middle" value="2" />
+        <flag name="end" value="4" />
     </attr>
     <attr name="showDividerVertical">
-        <flag name="none" value="0x00000000" />
-        <flag name="beginning" value="0x00000001" />
-        <flag name="middle" value="0x00000002" />
-        <flag name="end" value="0x00000004" />
+        <flag name="none" value="0" />
+        <flag name="beginning" value="1" />
+        <flag name="middle" value="2" />
+        <flag name="end" value="4" />
     </attr>
     <attr name="showDividers">
-        <flag name="none" value="0x00000000" />
-        <flag name="beginning" value="0x00000001" />
-        <flag name="middle" value="0x00000002" />
-        <flag name="end" value="0x00000004" />
+        <flag name="none" value="0" />
+        <flag name="beginning" value="1" />
+        <flag name="middle" value="2" />
+        <flag name="end" value="4" />
     </attr>
     <attr name="showEdit" format="boolean" />
     <attr name="showLine" format="boolean" />
@@ -2671,10 +2671,10 @@
     <attr name="splitRatio" format="float" />
     <attr name="splitTrack" format="boolean" />
     <attr name="springBoundary">
-        <flag name="overshoot" value="0x00000000" />
-        <flag name="bounceStart" value="0x00000001" />
-        <flag name="bounceEnd" value="0x00000002" />
-        <flag name="bounceBoth" value="0x00000003" />
+        <flag name="overshoot" value="0" />
+        <flag name="bounceStart" value="1" />
+        <flag name="bounceEnd" value="2" />
+        <flag name="bounceBoth" value="3" />
     </attr>
     <attr name="springDamping" format="float" />
     <attr name="springMass" format="float" />
@@ -2763,19 +2763,19 @@
     <attr name="ssb_bg_color" format="color" />
     <attr name="ssb_max" format="integer" />
     <attr name="ssb_progress" format="integer" />
-    <attr name="ssb_progress_size" format="reference|dimension" />
+    <attr name="ssb_progress_size" format="dimension|reference" />
     <attr name="ssb_secondaries_color" format="color" />
     <attr name="ssb_seek_enable" format="boolean" />
     <attr name="ssb_thumb_color" format="color" />
-    <attr name="ssb_thumb_corner_radius" format="reference|dimension" />
+    <attr name="ssb_thumb_corner_radius" format="dimension|reference" />
     <attr name="ssb_thumb_enlarge" format="float" />
-    <attr name="ssb_thumb_height" format="reference|dimension" />
+    <attr name="ssb_thumb_height" format="dimension|reference" />
     <attr name="ssb_thumb_shape">
         <enum name="circle" value="0" />
         <enum name="rounded_rect" value="1" />
     </attr>
-    <attr name="ssb_thumb_size" format="reference|dimension" />
-    <attr name="ssb_thumb_width" format="reference|dimension" />
+    <attr name="ssb_thumb_size" format="dimension|reference" />
+    <attr name="ssb_thumb_width" format="dimension|reference" />
     <attr name="sspScaleType">
         <enum name="matrix" value="0" />
         <enum name="fitXY" value="1" />
@@ -2821,7 +2821,7 @@
     <attr name="state_liftable" format="boolean" />
     <attr name="state_lifted" format="boolean" />
     <attr name="state_with_icon" format="boolean" />
-    <attr name="statusBarBackground" format="reference|color" />
+    <attr name="statusBarBackground" format="color|reference" />
     <attr name="statusBarForeground" format="color" />
     <attr name="statusBarScrim" format="color" />
     <attr name="storeTextColor" format="color" />
@@ -2830,7 +2830,7 @@
     <attr name="strokeWidth" format="dimension" />
     <attr name="strokesWidth" format="dimension" />
     <attr name="subMenuArrow" format="reference" />
-    <attr name="subheaderColor" format="reference|color" />
+    <attr name="subheaderColor" format="color|reference" />
     <attr name="subheaderInsetEnd" format="dimension" />
     <attr name="subheaderInsetStart" format="dimension" />
     <attr name="subheaderTextAppearance" format="reference" />
@@ -2938,7 +2938,7 @@
         <enum name="staticLayout" value="3" />
     </attr>
     <attr name="text" format="string" />
-    <attr name="textAllCaps" format="reference|boolean" />
+    <attr name="textAllCaps" format="boolean|reference" />
     <attr name="textAlpha" format="float" />
     <attr name="textAppearanceBody1" format="reference" />
     <attr name="textAppearanceBody2" format="reference" />
@@ -2982,8 +2982,8 @@
     <attr name="textBackgroundPanY" format="float" />
     <attr name="textBackgroundRotate" format="float" />
     <attr name="textBackgroundZoom" format="float" />
-    <attr name="textColorAlertDialogListItem" format="reference|color" />
-    <attr name="textColorSearchUrl" format="reference|color" />
+    <attr name="textColorAlertDialogListItem" format="color|reference" />
+    <attr name="textColorSearchUrl" format="color|reference" />
     <attr name="textEndPadding" format="dimension" />
     <attr name="textFillColor" format="color" />
     <attr name="textInputFilledDenseStyle" format="reference" />
@@ -3106,13 +3106,13 @@
     </attr>
     <attr name="titleTextSize" format="dimension" />
     <attr name="titleTextStyle" format="reference" />
-    <attr name="titleValue" format="reference|string" />
+    <attr name="titleValue" format="string|reference" />
     <attr name="toggleCheckedStateOnClick" format="boolean" />
     <attr name="toolbarId" format="reference" />
     <attr name="toolbarNavigationButtonStyle" format="reference" />
     <attr name="toolbarStyle" format="reference" />
     <attr name="toolbarSurfaceStyle" format="reference" />
-    <attr name="tooltipForegroundColor" format="reference|color" />
+    <attr name="tooltipForegroundColor" format="color|reference" />
     <attr name="tooltipFrameBackground" format="reference" />
     <attr name="tooltipStyle" format="reference" />
     <attr name="tooltipText" format="string" />
@@ -3176,10 +3176,10 @@
         <enum name="linear" value="3" />
     </attr>
     <attr name="transitionFlags">
-        <flag name="none" value="0x00000000" />
-        <flag name="beginOnFirstDraw" value="0x00000001" />
-        <flag name="disableIntraAutoTransition" value="0x00000002" />
-        <flag name="onInterceptTouchReturnSwipe" value="0x00000004" />
+        <flag name="none" value="0" />
+        <flag name="beginOnFirstDraw" value="1" />
+        <flag name="disableIntraAutoTransition" value="2" />
+        <flag name="onInterceptTouchReturnSwipe" value="4" />
     </attr>
     <attr name="transitionPathRotate" format="float" />
     <attr name="transitionShapeAppearance" format="reference" />
