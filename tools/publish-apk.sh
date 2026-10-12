@@ -101,9 +101,20 @@ along every APK ever built.
 |---|---|---|---|---|
 | \`$NAME\` | $SIZE | \`$(pkg_name)\` | \`$(pkg_code)\` (\`$(pkg_ver)\`) | \`$SHA256\` |
 
-**This is a debug build.** \`android:debuggable="true"\`, unshrunk - nothing renamed or
-removed - so a stack trace points at real class names. It is not a release APK, and
-this branch never publishes one.
+**This is a debug build.** \`android:debuggable="true"\`. The rebuild renames nothing and
+removes nothing, so a stack trace names the classes the app actually ships with - which
+are obfuscated by their authors, because that is how the original arrives here.
+
+Signed with GhostHand's stable key (\`keystore/damjay_debug.keystore\`,
+\`O=Photo Triage, CN=Photo Triage Stable Key\`), so a new build **installs straight over
+the previous one** - no uninstalling, no lost settings.
+
+It will \*not\* install over a copy of \`MovieBox_signed2.apk\`, and that is worth knowing
+before you try: the APK you were given is signed with the generic Android **debug** key
+(\`EMAILADDRESS=android@android.com, CN=Android, O=Android\`, SHA-1
+\`61:ED:37:7E…\`), i.e. it is itself a re-signed build, not a vendor release. Different
+signature, so Android will demand \`adb uninstall\` first. Your save data is then gone
+unless the app keeps it in shared storage.
 
 ## Install
 

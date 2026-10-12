@@ -40,7 +40,7 @@ Every tool was fetched or built into a throwaway directory outside this reposito
 | aapt2 | 2.19-7832930 | PyPI `aapt2`, via `setup.sh` (`dump badging` for the app metadata above) |
 | **Apktool** | **3.0.3** | `JohnOlowe/BuildTools` (`apktool_3.0.3.jar`); ships its own aapt2 |
 | **android.jar** | **API 35** | `JohnOlowe/BuildTools` (`android-35.jar`) - Apktool's framework, so `android:*` resolves |
-| **JADX** | **1.5.6** | `JohnOlowe/BuildTools` (`jadx-1.5.6.zip`); the tree above was still produced with 1.1.0 |
+| **JADX** | **1.5.6** | `JohnOlowe/BuildTools` (`jadx-1.5.6.zip`); the tree above is still 1.1.0 output - see the note below |
 | **apksigner** | 0.9 | bundled by `toolchain/setup.sh` |
 | JADX (fallback) | 1.1.0 | npm `@mishguru/jadx-node` 3.1.0 tarball, SHA-512 `sha512-Q3/hsNEE…` verified |
 | Apktool (fallback) | 2.4.1 | npm `apktool-jar`, SHA-512 verified by `setup.sh` |
@@ -170,6 +170,16 @@ Enjarify + CFR, ~2.5 min to decode + rebuild + sign the APK.
   here. It handled this APK's dex `035` fine and produced clean, readable Kotlin/Java,
   but the full run logged 125 code-generation errors, nearly all inside obfuscated
   `kotlinx.coroutines` bytecode. Those classes are in excluded packages anyway.
+* **JADX 1.5.6 cannot finish this APK in a 4 GB sandbox.** Three attempts, all on
+  the same box: `-j 2 -Xmx1800m` stopped early at 60%; `-j 1 -Xmx2400m` crawled (six
+  classes in three minutes at 190% CPU - GC thrash) and was stopped at 75%;
+  `-j 1 -Xmx3000m --no-res` was OOM-killed at 79% (`exit 137`). JADX 1.1.0
+  completes the same APK in about three minutes, which is why the committed tree is
+  its output - and why that tree still reports ~125 codegen errors where 1.5.6
+  reports 16. On a machine with more RAM:
+  `bash tools/decompile.sh MovieBox_signed2.apk decompiled --jadx-only`
+  (it picks 1.5.6 up automatically). The smali tree is the one to read a class
+  against anyway, since it is exactly what the app runs.
 * **CFR does not read dex.** Its view of the code is whatever Enjarify produced.
   Framework classes are not inside the APK, so `android.jar` (API 34) and the
   unfiltered jar were both put on CFR's classpath - with those, the final run reports
@@ -268,6 +278,13 @@ git fetch origin apk
 git show FETCH_HEAD:MovieBox-debug.apk > MovieBox-debug.apk
 adb install -r MovieBox-debug.apk
 ```
+
+**About the APK you were given.** `MovieBox_signed2.apk` is signed with the generic
+Android **debug** key (`EMAILADDRESS=android@android.com, CN=Android, O=Android`,
+SHA-1 `61:ED:37:7E…`) - so it is not a vendor release but a re-signed build, which is
+also why it is already `android:debuggable`. The published APK uses GhostHand's key
+instead, so Android treats it as a different app identity: installing over the
+original needs `adb uninstall` first.
 
 **Debug builds only.** The script refuses to publish anything whose manifest does
 not say `android:debuggable="true"`, or that does not verify - both checked against
