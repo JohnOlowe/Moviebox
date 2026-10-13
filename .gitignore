@@ -1,0 +1,19 @@
+# ---- Build outputs & APKs (APKs are never tracked in source commits) ----
+*.apk
+build/
+app/build/
+.gradle/
+
+# ---- IDE ----
+.idea/
+*.iml
+.vscode/
+local.properties
+
+# ---- OS ----
+.DS_Store
+Thumbs.db
+
+# ---- SDK-less toolchain cache ----
+toolchain/vendor/
+toolchain/tmp/

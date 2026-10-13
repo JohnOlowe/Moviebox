@@ -1,0 +1,217 @@
+#!/usr/bin/env bash
+# publish-apk.sh -- publish the built debug APK to the branch without tracking APK history.
+#
+#   bash publish-apk.sh [--debug-apk FILE] [--branch BRANCH] [--remote origin] [--orphan] [--no-push]
+#
+# By default, publishes to the current branch (arena/3f264a52-moviebox):
+#   - All project/source files remain tracked in Git as normal.
+#   - *.apk files are ignored in .gitignore and untracked in the local index/source commits.
+#   - The synthetic publish commit attaches MovieBox-debug.apk (no release APK) and README.md
+#     at the tip of the remote branch on top of the latest pure-source commit, replacing any
+#     prior [apk-publish] tip commit so APK binary blobs never accumulate in commit history.
+#   - Pass --orphan (or --branch apk) for a single-commit parentless branch containing only
+#     MovieBox-debug.apk and README.md.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$HERE"
+
+CURRENT_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo arena/3f264a52-moviebox)"
+BRANCH="$CURRENT_BRANCH"
+REMOTE="origin"
+DEBUG_APK="app/build/outputs/apk/debug/app-debug.apk"
+DEBUG_NAME="MovieBox-debug.apk"
+ORPHAN=0
+PUSH=1
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --debug-apk|--apk) DEBUG_APK="$2"; shift 2 ;;
+    --branch)
+      BRANCH="$2"
+      [ "$BRANCH" = "apk" ] && ORPHAN=1
+      shift 2
+      ;;
+    --orphan) ORPHAN=1; shift ;;
+    --remote) REMOTE="$2"; shift 2 ;;
+    --name) DEBUG_NAME="$2"; shift 2 ;;
+    --no-push) PUSH=0; shift ;;
+    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+    *) echo "unknown option: $1" >&2; exit 2 ;;
+  esac
+done
+
+[ -s "$DEBUG_APK" ] || {
+  echo "no debug APK at $DEBUG_APK -- build it first:" >&2
+  echo "  bash build.sh" >&2
+  exit 1
+}
+
+VENDOR="${ANDROID_VENDOR:-/tmp/ghosthand-tools/vendor}"
+JAVA=""
+[ -x "$VENDOR/jre/bin/java" ] && JAVA="$VENDOR/jre/bin/java"
+APKSIGNER="$VENDOR/apksigner.jar"
+AAPT2="$VENDOR/aapt2"
+
+# ---------------------------------------------------------------- sanity checks
+if ! AAPT2="$AAPT2" python3 "$HERE/toolchain/verify_apk.py" "$DEBUG_APK" \
+     --manifest "$HERE/app/src/main/AndroidManifest.xml" \
+     --allowlist "$HERE/app/packaging-allowlist.txt" \
+     --baseline "$HERE/toolchain/androidx-known-dangling.txt" \
+     --kind debug; then
+  echo "refusing to publish: $DEBUG_APK failed verify_apk.py" >&2
+  exit 1
+fi
+
+signer_cert() {
+  [ -n "$JAVA" ] && [ -s "$APKSIGNER" ] || return 0
+  "$JAVA" --enable-native-access=ALL-UNNAMED -jar "$APKSIGNER" verify --print-certs "$1" 2>/dev/null \
+    | sed -n 's/^Signer #1 certificate SHA-256 digest: //p'
+}
+signer_dn() {
+  [ -n "$JAVA" ] && [ -s "$APKSIGNER" ] || return 0
+  "$JAVA" --enable-native-access=ALL-UNNAMED -jar "$APKSIGNER" verify --print-certs "$1" 2>/dev/null \
+    | sed -n 's/^Signer #1 certificate DN: //p'
+}
+
+if [ -n "$JAVA" ] && [ -s "$APKSIGNER" ]; then
+  if ! "$JAVA" --enable-native-access=ALL-UNNAMED -jar "$APKSIGNER" verify "$DEBUG_APK" >/dev/null 2>&1; then
+    echo "refusing to publish: $DEBUG_APK is not a validly signed APK" >&2
+    exit 1
+  fi
+  SIGNER="$(signer_dn "$DEBUG_APK")"
+  CERT_SHA256="$(signer_cert "$DEBUG_APK")"
+else
+  SIGNER="(apksigner not installed - signature not re-checked)"
+  CERT_SHA256="unknown"
+fi
+
+badging()  { "$AAPT2" dump badging "$1" 2>/dev/null || true; }
+pkg_line() { badging "$1" | sed -n '1p'; }
+pkg_name() { pkg_line "$1" | sed -n "s/^package: name='\([^']*\)'.*/\1/p"; }
+pkg_code() { pkg_line "$1" | sed -n "s/^package: name='[^']*' versionCode='\([^']*\)'.*/\1/p"; }
+pkg_ver()  { pkg_line "$1" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p"; }
+min_sdk()  { badging "$1" | sed -n "s/^sdkVersion:'\([0-9]*\)'.*/\1/p"; }
+
+PKG_NAME="$(pkg_name "$DEBUG_APK")"
+PKG_CODE="$(pkg_code "$DEBUG_APK")"
+PKG_VER="$(pkg_ver "$DEBUG_APK")"
+MIN_SDK="$(min_sdk "$DEBUG_APK")"
+
+sha256_of() { sha256sum "$1" | awk '{print $1}'; }
+size_of()   { du -h "$1" | cut -f1; }
+
+DEBUG_SHA256="$(sha256_of "$DEBUG_APK")"
+DEBUG_SIZE="$(size_of "$DEBUG_APK")"
+
+# Peel back any prior [apk-publish] synthetic commit so APK blobs never accumulate in history.
+BASE_COMMIT="$(git rev-parse HEAD)"
+if git log -1 --pretty=%B "$BASE_COMMIT" 2>/dev/null | grep -q '\[apk-publish\]'; then
+  if git rev-parse --verify "${BASE_COMMIT}^" >/dev/null 2>&1; then
+    BASE_COMMIT="$(git rev-parse "${BASE_COMMIT}^")"
+  fi
+fi
+
+SOURCE_REV="$(git rev-parse --short "$BASE_COMMIT" 2>/dev/null || echo unknown)"
+SOURCE_DESC="$(git log -1 --pretty=%s "$BASE_COMMIT" 2>/dev/null || echo unknown)"
+STAMP="$(date -u '+%Y-%m-%d %H:%M UTC')"
+
+# ------------------------------------------------------------- build the commit
+# Store the ~58 MB APK blob in a temporary object directory in /tmp (linked to
+# the repo's object store via GIT_ALTERNATE_OBJECT_DIRECTORIES) so .git/objects
+# inside the working tree stays small and well within the 128 MB snapshot budget.
+REAL_OBJ_DIR="$(cd "$(git rev-parse --git-path objects)" && pwd)"
+TMP_OBJ_DIR="$(mktemp -d /tmp/moviebox-apk-objs.XXXXXX)"
+README_FILE="$(mktemp)"
+TREE_INPUT="$(mktemp)"
+trap 'rm -rf "$README_FILE" "$TREE_INPUT" "$TMP_OBJ_DIR"' EXIT
+export GIT_ALTERNATE_OBJECT_DIRECTORIES="$REAL_OBJ_DIR"
+export GIT_OBJECT_DIRECTORY="$TMP_OBJ_DIR"
+
+DEBUG_BLOB="$(git hash-object -w "$DEBUG_APK")"
+cat > "$README_FILE" <<EOF
+# MovieBox - debug build artifact & decompiled source
+
+This branch carries the decompiled & recompilable MovieBox source tree alongside the
+rebuilt debug APK (\`$DEBUG_NAME\`, no release APK).
+
+- **Source & build files** are tracked normally in Git commits.
+- **APK files (\`*.apk\`)** are ignored in \`.gitignore\` and never tracked in source commits;
+  \`publish-apk.sh\` attaches \`$DEBUG_NAME\` only to the replaceable tip publish commit so
+  binary APK blobs never accumulate in commit history.
+
+| File | Size | Package | Version | Runs on | What it is | SHA-256 |
+|---|---|---|---|---|---|---|
+| \`$DEBUG_NAME\` | $DEBUG_SIZE | \`$PKG_NAME\` | \`$PKG_VER\` (\`$PKG_CODE\`) | Android ${MIN_SDK}+ | **debug**, rebuilt from decompiled source, 10 dex files | \`$DEBUG_SHA256\` |
+
+## Install
+
+\`\`\`bash
+git fetch origin $BRANCH
+git show FETCH_HEAD:$DEBUG_NAME > $DEBUG_NAME
+
+adb install -r $DEBUG_NAME
+\`\`\`
+
+Every build is signed with the same key (\`keystore/damjay_debug.keystore\`, SHA-256
+\`$CERT_SHA256\`), so a new debug APK installs straight over the previous one without
+uninstalling or losing app data.
+
+## Build it yourself
+
+\`\`\`bash
+bash build.sh                  # compile 109 Java sources + run JUnit tests + build debug APK
+bash build.sh --publish        # build debug APK and publish to this branch
+\`\`\`
+
+| | |
+|---|---|
+| Built | $STAMP |
+| Source | \`$SOURCE_REV\` - $SOURCE_DESC |
+| Signer | $SIGNER |
+EOF
+README_BLOB="$(git hash-object -w "$README_FILE")"
+
+if [ "$ORPHAN" = "1" ]; then
+  printf '100644 blob %s\t%s\n100644 blob %s\tREADME.md\n' \
+    "$DEBUG_BLOB" "$DEBUG_NAME" "$README_BLOB" > "$TREE_INPUT"
+else
+  # Preserve all tracked non-APK files from BASE_COMMIT and inject MovieBox-debug.apk + README.md.
+  git ls-tree "$BASE_COMMIT" | awk -F'\t' '$2 !~ /\.apk$/ && $2 != "README.md" {print $0}' > "$TREE_INPUT"
+  printf '100644 blob %s\t%s\n100644 blob %s\tREADME.md\n' \
+    "$DEBUG_BLOB" "$DEBUG_NAME" "$README_BLOB" >> "$TREE_INPUT"
+fi
+
+TREE="$(git mktree < "$TREE_INPUT")"
+
+COMMIT_MSG="MovieBox $DEBUG_NAME @ $SOURCE_REV [apk-publish]
+
+debug:  $DEBUG_SIZE
+debug sha256: $DEBUG_SHA256
+signed: $SIGNER
+built:  $STAMP
+
+Synthetic APK publish commit: all source/project files are tracked in parent
+commits while *.apk files are untracked in source history and attached only at
+the replaceable tip commit. Only the debug APK is included (signed with
+keystore/damjay_debug.keystore)."
+
+if [ "$ORPHAN" = "1" ]; then
+  COMMIT="$(git commit-tree "$TREE" -m "$COMMIT_MSG")"
+else
+  COMMIT="$(git commit-tree "$TREE" -p "$BASE_COMMIT" -m "$COMMIT_MSG")"
+fi
+
+echo "debug  : $DEBUG_APK ($DEBUG_SIZE)"
+echo "sha256 : $DEBUG_SHA256"
+echo "base   : $BASE_COMMIT"
+echo "commit : $COMMIT"
+
+if [ "$PUSH" = "1" ]; then
+  echo "pushing -> $REMOTE $BRANCH (force: replaces any previous [apk-publish] tip commit)"
+  git push --force "$REMOTE" "$COMMIT:refs/heads/$BRANCH"
+  echo
+  echo "Published $DEBUG_NAME to $REMOTE/$BRANCH without tracking *.apk in local working tree."
+else
+  echo "(not pushed; --no-push was given)"
+fi

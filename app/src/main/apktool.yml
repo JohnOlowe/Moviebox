@@ -1,0 +1,680 @@
+!!brut.androlib.meta.MetaInfo
+apkFileName: MovieBox_signed2.apk
+compressionType: false
+doNotCompress:
+- resources.arsc
+- assets/mini_add_screen_default_logo.webp
+- assets/dexopt/baseline.prof
+- assets/dexopt/baseline.profm
+- assets/image/operating/165b9b02ef1077859684cc7e985f93c9.webp
+- assets/image/operating/22963f6d481ca51ed3c67bac9b8896bc.webp
+- assets/image/operating/2b8e5d6cc78c37b33bd80c3bf03eb616.webp
+- assets/image/operating/327f286fab2ce911b726969035482723.webp
+- assets/image/operating/357ab8bc6e7adf2bcd2a9f32b78cd558.webp
+- assets/image/operating/3baf7a97f16c0bfe35b6cf3f6a18567b.webp
+- assets/image/operating/3f64c67c9da243c84297138b1f9e8561.webp
+- assets/image/operating/4080a7e99947447caaca209e9bda651e.webp
+- assets/image/operating/4906ef286aba95b68cc6298fb9650eef.webp
+- assets/image/operating/50355cd81a9b721836ef111444a09829.webp
+- assets/image/operating/515b48885e6bc55b64b3e01cad699ffa.webp
+- assets/image/operating/58bd6ea742f9ff71418ff144a355f4e6.webp
+- assets/image/operating/5fdb83efa95cbf3f5b8945d3b10a2f9f.webp
+- assets/image/operating/6521df0ec2bfcc8b0b8b02893f5a6ddd.webp
+- assets/image/operating/66b5a399eb69ecff96099062f5280a1c.webp
+- assets/image/operating/6da9e60dfd50f7ad0e5e344ee94e4c7e.webp
+- assets/image/operating/7910ee37647d900cf20974e258608b98.webp
+- assets/image/operating/8f19fea37c3e4148d743831352c0a43e.webp
+- assets/image/operating/a3128debab163db5d87e0a978f84b9f4.webp
+- assets/image/operating/bc3256b25dc95b0c9cd1b5e2e093b0bd.webp
+- assets/image/operating/bd7b7f466173fb330677702057d0c359.webp
+- assets/image/operating/c09dccfb3541658bfcd48f9c6a2ea784.webp
+- assets/image/operating/ce5b981c0f19fdd92001027d88874007.webp
+- assets/image/operating/d59fdd819338556ea3cf2d7a26fe65ee.webp
+- assets/image/operating/dbc193fc0290727df0844d57f30fffe7.webp
+- assets/image/operating/e5f1f22319d9558b2b07d05ce2dd6496.webp
+- assets/image/posts/1e95928480953af1305a4bf236d25ade.webp
+- assets/image/posts/255ded4c496158677a291238c0ff0961.webp
+- assets/image/posts/32e118f473f9850fea55f8462991d830.webp
+- assets/image/posts/5a74a441d925d50476223000d61f8168.webp
+- assets/image/posts/788633af66aafcff6725af4a20379f1e.webp
+- assets/image/posts/794b02eea36e6945e808304814516b6a.webp
+- assets/image/posts/aa610774d2a950b52270fc03126feb99.webp
+- assets/image/posts/b2509e3c0840ce98a007751e4940f33c.webp
+- assets/image/posts/c05ba262aa124eb0ec829feb47811260.webp
+- assets/image/posts/c0b374698e69ff1ad57ef92257c6cd2d.webp
+- assets/image/posts/eb3768cb24dc50b7825075c1a62c06be.webp
+- assets/image/posts/f927f2415a9064016bf57a915b6d7320.webp
+- assets/image/rooms/17f6403bf1d909229c66a96d7561b0df.webp
+- assets/image/rooms/5740807d8a5bb809da6766f60ca58a1b.webp
+- assets/image/rooms/5a74a441d925d50476223000d61f8168.webp
+- assets/image/rooms/771b7da9f02b1ffaed7dd35904550664.webp
+- assets/image/rooms/be0def6c335f1d765f9b86fcd1e10d71.webp
+- jpeg
+- png
+- res/--E.webp
+- res/--a.webp
+- res/-7F.webp
+- res/-Ca.webp
+- res/-Cs.webp
+- res/-M9.webp
+- res/-ME.webp
+- res/-T6.webp
+- res/-cT.webp
+- res/-co.webp
+- res/-sb.webp
+- res/-tl.webp
+- res/-up.webp
+- res/0Qt.webp
+- res/0RL.webp
+- res/0TA.webp
+- res/0X2.webp
+- res/0hg.webp
+- res/0l4.webp
+- res/0mq.webp
+- res/0nE.webp
+- res/0qS.webp
+- res/0x6.webp
+- res/133.webp
+- res/13W.webp
+- res/16B.webp
+- res/1Do.webp
+- res/1EC.webp
+- res/1QW.webp
+- res/1We.webp
+- res/1hU.webp
+- res/1jn.webp
+- res/1mP.webp
+- res/1pY.webp
+- res/20e.webp
+- res/23p.webp
+- res/265.webp
+- res/2Jy.webp
+- res/2Xq.webp
+- res/2a6.webp
+- res/2bt.webp
+- res/2jQ.webp
+- res/2kT.webp
+- res/2ke.webp
+- res/2oF.webp
+- res/2qt.webp
+- res/3C2.webp
+- res/3Do.webp
+- res/3Fq.webp
+- res/3Hc.webp
+- res/3JE.webp
+- res/3Nq.webp
+- res/3Oy.webp
+- res/3jB.webp
+- res/3k3.webp
+- res/3tl.webp
+- res/3wR.webp
+- res/43_.webp
+- res/4IF.webp
+- res/4K5.webp
+- res/4TR.webp
+- res/4XW.webp
+- res/4k6.webp
+- res/4kp.webp
+- res/4kp1.webp
+- res/4pb.webp
+- res/52U.webp
+- res/55U.webp
+- res/5ZM.webp
+- res/5cm.webp
+- res/5jl.webp
+- res/5l0.webp
+- res/5m5.webp
+- res/5u1.webp
+- res/61S.webp
+- res/6My.webp
+- res/6oO.webp
+- res/6rS.webp
+- res/6wE.webp
+- res/72o.webp
+- res/739.webp
+- res/78K.webp
+- res/7AQ.webp
+- res/7Ae.webp
+- res/7Ex.webp
+- res/7M2.webp
+- res/7Zq.webp
+- res/7bH.webp
+- res/7dK.webp
+- res/7gW.webp
+- res/7mT.webp
+- res/7ss.webp
+- res/83w.webp
+- res/86i.webp
+- res/89A.webp
+- res/8KK.webp
+- res/8T-.webp
+- res/8T_.webp
+- res/8XR.webp
+- res/8xF.webp
+- res/925.webp
+- res/96z.webp
+- res/99u.webp
+- res/9Fg.webp
+- res/9Qo.webp
+- res/9hc.webp
+- res/A-t.webp
+- res/A84.webp
+- res/ALJ.webp
+- res/Ahj.webp
+- res/AtC.webp
+- res/Aym.webp
+- res/B2O.webp
+- res/B5-.webp
+- res/B7x.webp
+- res/BI5.webp
+- res/BMv.webp
+- res/BZn.webp
+- res/Bfo.webp
+- res/ByQ.webp
+- res/Bzf.webp
+- res/C25.webp
+- res/C59.webp
+- res/CEJ.webp
+- res/CGJ.webp
+- res/CGP.webp
+- res/CI9.webp
+- res/CK5.webp
+- res/CQA.webp
+- res/CrZ.webp
+- res/Crk.webp
+- res/D34.webp
+- res/DAL.webp
+- res/DRc.webp
+- res/Db_.webp
+- res/Dor.webp
+- res/DyT.webp
+- res/Dyx.webp
+- ogg
+- res/EDi.webp
+- res/EHl.webp
+- res/ETY.webp
+- res/EaY.webp
+- res/Em_.webp
+- res/Epp.webp
+- res/FDJ.webp
+- res/FQY.webp
+- res/FYo.webp
+- res/F_w.webp
+- res/FgK.webp
+- res/G1l.webp
+- res/G3F.webp
+- res/G4r.webp
+- res/G58.webp
+- res/GH_.webp
+- res/GIA.webp
+- res/GWe.webp
+- res/G_B.webp
+- res/GfZ.webp
+- res/Gr0.webp
+- res/GrZ.webp
+- res/H0G.webp
+- res/H9e.webp
+- res/HAH.webp
+- res/HFi.webp
+- res/HVy.webp
+- res/HbA.webp
+- res/HmU.webp
+- res/I0t.webp
+- res/IUO.webp
+- res/Ihm.webp
+- res/IrF.webp
+- res/IuS.webp
+- res/J-y.webp
+- res/J9s.webp
+- res/JEy.webp
+- res/JOP.webp
+- res/JQD.webp
+- res/JUP.webp
+- res/JqL.webp
+- res/Jxl.webp
+- res/K25.webp
+- res/K9M.webp
+- res/KFM.webp
+- res/KGl.webp
+- res/KPW.webp
+- res/KTb.webp
+- res/KW5.webp
+- res/KYV.webp
+- res/K_k.webp
+- res/Kor.webp
+- res/L2f.webp
+- res/L4a.webp
+- res/LS1.webp
+- res/LSa.webp
+- res/LVr.webp
+- jpg
+- res/Lhq.webp
+- res/Li6.webp
+- res/Lr8.webp
+- res/Lrq.webp
+- res/Lup.webp
+- res/LvI.webp
+- res/Lvu.webp
+- res/MN5.webp
+- res/MOv.webp
+- res/M_D.webp
+- res/Mdt.webp
+- res/Mpt.webp
+- res/N1g.webp
+- res/NK1.webp
+- res/NOx.webp
+- res/NWG.webp
+- res/NY1.webp
+- res/NlA.webp
+- res/Nm7.webp
+- res/NtV.webp
+- res/O0k.webp
+- res/OFL.webp
+- res/OLn.webp
+- res/ONA.webp
+- res/OSC.webp
+- res/OUp.webp
+- res/OXA.webp
+- res/OnR.webp
+- res/OqA.webp
+- res/P4L.webp
+- res/P5e.webp
+- res/P8j.webp
+- res/PLh.webp
+- res/PTJ.webp
+- res/PVt.webp
+- res/PWf.webp
+- res/PaF.webp
+- res/Pfe.webp
+- res/PhG.webp
+- res/Pm3.webp
+- res/PmG.webp
+- res/QEj.webp
+- res/QPa.webp
+- res/QcG.webp
+- res/Qyj.webp
+- res/R9Z.webp
+- res/R_F.webp
+- res/S0V.webp
+- res/S9s.webp
+- res/SIa.webp
+- res/SOi.webp
+- res/ST_.webp
+- res/SZ6.webp
+- res/S_X.webp
+- res/Sbo.webp
+- res/SnS.webp
+- res/Sqi.webp
+- res/Ss_.webp
+- res/StZ.webp
+- res/Swl.webp
+- res/SxY.webp
+- res/TNp.webp
+- res/Teu.webp
+- res/Tlp.webp
+- res/Tn-.webp
+- res/Tn4.webp
+- res/Tro.webp
+- res/Tsb.webp
+- res/U-y.webp
+- res/ULd.webp
+- res/UZ9.webp
+- res/UiH.webp
+- res/Up9.webp
+- res/Urx.webp
+- res/Utg.webp
+- res/Ux9.webp
+- res/VWv.webp
+- res/VZP.webp
+- res/ViN.webp
+- res/VjT.webp
+- res/Vst.webp
+- res/VxY.webp
+- res/VxY1.webp
+- res/Vxj.webp
+- res/W0x.webp
+- res/W7B.webp
+- res/WCI.webp
+- res/WFa.webp
+- res/WR5.webp
+- gif
+- res/WrE.webp
+- res/X4r.webp
+- res/XUp.webp
+- res/XkG.webp
+- res/XnL.webp
+- res/Xoo.webp
+- res/XrF.webp
+- res/Y1Y.webp
+- res/Y1y.webp
+- res/Yca.webp
+- res/YeL.webp
+- res/Yec.webp
+- res/YhA.webp
+- res/YkU.webp
+- res/Yka.webp
+- res/YvR.webp
+- res/Z8T.webp
+- res/ZOD.webp
+- res/ZTQ.webp
+- res/ZXq.webp
+- res/ZcW.webp
+- res/Zey.webp
+- res/Zim.webp
+- res/ZmA.webp
+- res/Zmj.webp
+- res/ZsF.webp
+- res/_7F.webp
+- res/_Vu.webp
+- res/_WY.webp
+- res/_Wz.webp
+- res/_mO.webp
+- res/_u3.webp
+- res/a-T.webp
+- res/a-j.webp
+- res/a34.webp
+- res/a4M.webp
+- res/a7f.webp
+- res/aLy.webp
+- res/aP_.webp
+- res/aTw.webp
+- res/abH.webp
+- res/ajh.webp
+- res/ask.webp
+- res/atm.webp
+- res/axd.webp
+- res/ayf.webp
+- res/b1i.webp
+- res/b8T.webp
+- res/bOi.webp
+- res/bao.webp
+- res/bg-.webp
+- res/btE.webp
+- res/buf.webp
+- res/cDf.webp
+- res/cPX.webp
+- res/cVS.webp
+- res/cu5.webp
+- res/d0S.webp
+- res/d2X.webp
+- res/d8c.webp
+- res/dDP.webp
+- res/dEG.webp
+- res/dHe.webp
+- res/dOH.webp
+- res/dhO.webp
+- res/dn_.webp
+- res/dtP.webp
+- res/e1O
+- res/e1n.webp
+- res/e4p.webp
+- res/eLN.webp
+- res/eag.webp
+- res/eji.webp
+- res/ejq.webp
+- res/erb.webp
+- res/etI.webp
+- res/f1t.webp
+- res/f3n.webp
+- res/fE9.webp
+- res/fOf.webp
+- res/fXS.webp
+- res/ftk.webp
+- res/fyG.webp
+- res/gJ1.webp
+- res/gSt.webp
+- res/gUa.webp
+- res/gZi.webp
+- res/gj_.webp
+- res/glp.webp
+- res/gnl.webp
+- res/h2i.webp
+- res/h8W.webp
+- res/hAj.webp
+- res/hPr.webp
+- res/hTj.webp
+- res/hXx.webp
+- res/hgo.webp
+- res/hpE.webp
+- res/i-s.webp
+- res/i6i.webp
+- res/i7T.webp
+- res/iE4.webp
+- res/iFg.webp
+- res/iKv.webp
+- res/iOm.webp
+- res/iUN.webp
+- res/iZ8.webp
+- res/igO.webp
+- res/ips.webp
+- res/it1.webp
+- res/j0M.webp
+- res/j0y.webp
+- res/j2o.webp
+- res/j8Z.webp
+- res/jBy.webp
+- res/jFT.webp
+- res/jGS.webp
+- res/jRZ.webp
+- res/jh3.webp
+- res/jm5.webp
+- res/jmf.webp
+- res/k3H.webp
+- res/k3_.webp
+- res/k4v.webp
+- res/k5v.webp
+- res/kC_.webp
+- res/kKX.webp
+- res/kLc.webp
+- res/kWm.webp
+- res/kvI.webp
+- res/kzy.webp
+- res/l56.webp
+- res/l6n.webp
+- res/l8Q.webp
+- res/lRt.webp
+- res/lbA.webp
+- res/lms.webp
+- res/m2d.webp
+- res/m8v.webp
+- res/mCO.binarypb
+- res/mPN.webp
+- res/mfe.webp
+- res/mjN.webp
+- res/mtw.webp
+- res/n1U.webp
+- res/n7l.webp
+- res/nMk.webp
+- res/nQ5.webp
+- res/nQH.webp
+- res/ng0.webp
+- res/nic.webp
+- res/nrE.webp
+- res/nsL.webp
+- res/nw5.webp
+- res/o1p.webp
+- res/o2P.webp
+- res/oDf.webp
+- res/oUe.webp
+- res/oxr.webp
+- res/ozx.webp
+- res/p-9.webp
+- res/p7S.webp
+- res/pOc.webp
+- res/q7r.webp
+- res/q8i.webp
+- res/qBg.webp
+- res/qHL.webp
+- res/qQw.webp
+- res/qYP.webp
+- res/qa4.webp
+- res/qh7.webp
+- res/qsd.webp
+- res/r09.webp
+- res/r3c.webp
+- res/r3t.webp
+- res/r6I.webp
+- res/rCh.webp
+- res/rbC.webp
+- res/rd6.webp
+- res/rrq.webp
+- res/rw3.webp
+- res/rx1.webp
+- res/ryO.webp
+- res/s0z.webp
+- res/s2B.webp
+- res/s40.webp
+- res/s5Y.webp
+- res/s7p.webp
+- res/s8v.webp
+- res/sBm.webp
+- res/sKa.webp
+- res/sQI.webp
+- res/sVQ.webp
+- res/saz.webp
+- res/scv.webp
+- res/sfa.webp
+- res/sjC.webp
+- res/spy.webp
+- res/t1H.webp
+- res/t6O.webp
+- res/tGb.webp
+- res/tUj.webp
+- res/t_U.webp
+- res/tfY.webp
+- res/tuD.webp
+- res/tvH.webp
+- res/tzT.webp
+- res/u2x.webp
+- res/u71.webp
+- res/uCn.webp
+- res/uEG.webp
+- res/uJB.webp
+- res/uSW.webp
+- res/uVK.webp
+- res/uZm.webp
+- res/ufm.webp
+- res/uyL.webp
+- res/v63.webp
+- res/vA0.webp
+- res/vDL.webp
+- res/vEb.webp
+- res/vKS.webp
+- res/vbp.webp
+- res/vgd.webp
+- res/vmN.webp
+- res/vqv.webp
+- res/w-Z.webp
+- res/w0X.webp
+- res/w1P.webp
+- res/w7E.webp
+- res/w9-.webp
+- res/wHk.webp
+- res/wIF.webp
+- res/wOP.webp
+- res/wU6.webp
+- res/wsu.webp
+- res/wzu.webp
+- res/x2i.webp
+- res/x4J.webp
+- res/xJb.webp
+- res/xQi.webp
+- res/x_N.webp
+- res/xpf.webp
+- res/xsM.webp
+- res/xv2.webp
+- res/yKb.webp
+- res/yMp.webp
+- res/yRF.webp
+- res/yR_.webp
+- res/ySp.webp
+- res/yvf.webp
+- res/z2m.webp
+- res/z2u.webp
+- res/z9K.webp
+- res/zBD.webp
+- res/zMe.webp
+- res/zg5.webp
+- res/zkJ.webp
+- res/zoP.webp
+- res/ztJ.webp
+isFrameworkApk: false
+packageInfo:
+  forcedPackageId: '127'
+  renameManifestPackage: null
+sdkInfo:
+  minSdkVersion: '23'
+  targetSdkVersion: '35'
+sharedLibrary: false
+sparseResources: false
+unknownFiles:
+  DebugProbesKt.bin: '8'
+  app-update-ktx.properties: '8'
+  app-update.properties: '8'
+  billing-ktx.properties: '8'
+  billing.properties: '8'
+  build.properties: '8'
+  client_analytics.proto: '8'
+  core-common.properties: '8'
+  firebase-analytics.properties: '8'
+  firebase-encoders-proto.properties: '8'
+  firebase-encoders.properties: '8'
+  firebase-iid-interop.properties: '8'
+  firebase-measurement-connector.properties: '8'
+  kotlin-tooling-metadata.json: '8'
+  messaging_event.proto: '8'
+  messaging_event_extension.proto: '8'
+  places.properties: '8'
+  play-services-ads-identifier.properties: '8'
+  play-services-auth-api-phone.properties: '8'
+  play-services-auth-base.properties: '8'
+  play-services-auth.properties: '8'
+  play-services-base.properties: '8'
+  play-services-basement.properties: '8'
+  play-services-cloud-messaging.properties: '8'
+  play-services-cronet.properties: '8'
+  play-services-fido.properties: '8'
+  play-services-gcm.properties: '8'
+  play-services-iid.properties: '8'
+  play-services-location.properties: '8'
+  play-services-maps.properties: '8'
+  play-services-measurement-api.properties: '8'
+  play-services-measurement-base.properties: '8'
+  play-services-measurement-impl.properties: '8'
+  play-services-measurement-sdk-api.properties: '8'
+  play-services-measurement-sdk.properties: '8'
+  play-services-measurement.properties: '8'
+  play-services-stats.properties: '8'
+  play-services-tasks.properties: '8'
+  protolite-well-known-types.properties: '8'
+  fabric/com.amazonaws.aws-android-sdk-core.properties: '8'
+  firebase/perf/v1/perf_metric.proto: '8'
+  google/protobuf/any.proto: '8'
+  google/protobuf/api.proto: '8'
+  google/protobuf/duration.proto: '8'
+  google/protobuf/empty.proto: '8'
+  google/protobuf/field_mask.proto: '8'
+  google/protobuf/source_context.proto: '8'
+  google/protobuf/struct.proto: '8'
+  google/protobuf/timestamp.proto: '8'
+  google/protobuf/type.proto: '8'
+  google/protobuf/wrappers.proto: '8'
+  images/ant_logo_large.gif: '0'
+  okhttp3/internal/publicsuffix/NOTICE: '8'
+  okhttp3/internal/publicsuffix/publicsuffixes.gz: '8'
+  org/apache/tools/ant/defaultManifest.mf: '8'
+  org/apache/tools/ant/version.txt: '8'
+  org/apache/tools/ant/listener/defaults.properties: '8'
+  org/apache/tools/ant/taskdefs/defaults.properties: '8'
+  org/apache/tools/ant/types/defaults.properties: '8'
+  org/apache/tools/ant/types/conditions/antlib.xml: '8'
+  org/apache/tools/ant/types/resources/comparators/antlib.xml: '8'
+  org/apache/tools/ant/types/resources/selectors/antlib.xml: '8'
+usesFramework:
+  ids:
+  - 1
+  tag: null
+version: 2.4.1
+versionInfo:
+  versionCode: '50020121'
+  versionName: 4.0.20.0813.05

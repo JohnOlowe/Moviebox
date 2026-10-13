@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Ensure APK files are never tracked in source commits while all other files are tracked.
+set -euo pipefail
+git rm --cached --quiet --ignore-unmatch -- '*.apk' || true

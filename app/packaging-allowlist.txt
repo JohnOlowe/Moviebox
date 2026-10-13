@@ -1,0 +1,18 @@
+# packaging-allowlist.txt -- compile-only annotations, OEM runtime extensions,
+# and optional reflection-guarded SDK classes referenced by MovieBox's DEX files.
+
+androidx/annotation/RecentlyNonNull                   both  Play Services compile-only nullability annotation
+androidx/annotation/RecentlyNullable                  both  Play Services compile-only nullability annotation
+androidx/media3/datasource/rtmp/**                    both  Optional Media3 RTMP extension (loaded reflectively)
+androidx/renderscript/**                              both  Optional RenderScript support library (fallback guarded)
+androidx/webkit/**                                    both  Optional AndroidX WebKit feature compat classes
+androidx/window/extensions/**                         both  OEM device-provided WindowManager Jetpack extensions
+androidx/window/sidecar/**                            both  OEM device-provided legacy WindowManager sidecar
+com/google/android/apps/common/proguard/**            both  Compile-only ProGuard annotations
+com/google/android/exoplayer2/**                      both  Legacy ExoPlayer2 compat references
+com/google/android/gms/appset/**                      both  Optional Play Services AppSet ID client
+com/google/android/gms/common/util/VisibleForTesting  both  Compile-only testing annotation
+com/google/common/flogger/**                          both  Optional Flogger backend platform classes
+com/google/errorprone/annotations/**                  both  Compile-only ErrorProne annotations
+com/google/android/gms/ads/AdActivity                 both  Stripped AdMob activity entry from merged library manifest
+com/mbridge/msdk/newreward/player/MBRewardVideoActivity both  Legacy MBridge newreward activity (uses reward.player.MBRewardVideoActivity)

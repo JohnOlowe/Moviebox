@@ -1,0 +1,413 @@
+package com.community.oneroon;
+
+import com.transsion.member.MemberProvider;
+import com.transsion.member.premium.PremiumProvider;
+import com.transsion.memberapi.MemberDetail;
+import com.transsion.memberapi.MemberInfo;
+import com.transsion.subroom.R$id;
+import com.transsion.subroom.R$layout;
+import com.transsion.subroom.R$string;
+import com.transsion.subroom.R$styleable;
+import com.transsion.subroom.deeplink.ILaunchApi;
+import com.transsion.subroom.deeplink.b;
+import com.transsion.subroom.guide.GuideStepEnum;
+import com.transsion.version.update.RemoteVersionInfo;
+import com.transsnet.loginapi.bean.UserInfo;
+import hx.AppPatch;
+import hx.CloudFrontPlayInfoClient;
+import hx.DashServer;
+import hx.DownloadPathInputView;
+import hx.FileNameHelper;
+import org.junit.Test;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
+
+public class MovieBoxDecompileTest {
+
+    @Test
+    public void testUserInfoBelovedAutoLogin() {
+        UserInfo user = new UserInfo();
+        assertEquals("Beloved", user.getNickname());
+        assertEquals("Beloved", user.getUsername());
+        assertEquals(1, user.getUserType());
+
+        user.setToken("server-jwt-token");
+        user.setUserId("10001");
+        assertEquals("server-jwt-token", user.getToken());
+        assertEquals("10001", user.getUserId());
+
+        user.setNickname("");
+        user.setUsername(null);
+        user.setUserType(0);
+        assertEquals("Beloved", user.getNickname());
+        assertEquals("Beloved", user.getUsername());
+        assertEquals(1, user.getUserType());
+    }
+
+    @Test
+    public void testMemberInfoPremiumOverrides() {
+        MemberInfo info = new MemberInfo(
+                false,
+                1,
+                30,
+                true,
+                "2099-12-31",
+                "2099-12-31",
+                Integer.valueOf(365),
+                Integer.valueOf(5),
+                1000,
+                0
+        );
+        assertTrue(info.isActive());
+        assertEquals(2, info.getVipLevel());
+        assertEquals(2, info.getMemberType());
+        assertEquals(30, info.getDurationType());
+        assertFalse(info.isAutoRenew());
+        assertEquals("2099-12-31", info.getExpiryDate());
+        assertEquals("2099-12-31", info.getNextRenewDate());
+        assertEquals(Integer.valueOf(365), info.getDaysLeft());
+        assertEquals(Integer.valueOf(5), info.getDeviceCount());
+        assertEquals(1000, info.getPoint());
+        assertTrue(info.toString().contains("MemberInfo("));
+
+        MemberInfo defaultInfo = new MemberInfo();
+        assertTrue(defaultInfo.isActive());
+        assertEquals(2, defaultInfo.getVipLevel());
+        assertEquals(2, defaultInfo.getMemberType());
+        assertEquals("2099-12-31", defaultInfo.getExpiryDate());
+        assertEquals(Integer.valueOf(26740), defaultInfo.getDaysLeft());
+        assertEquals(Integer.valueOf(5), defaultInfo.getDeviceCount());
+    }
+
+    @Test
+    public void testRemoteVersionInfoConstructorsAndGetters() {
+        RemoteVersionInfo info = new RemoteVersionInfo(
+                true,
+                true,
+                "https://example.com/patch.apk",
+                "patchmd5",
+                1024L,
+                "https://example.com/MovieBox.apk",
+                50020121L,
+                "deadbeef",
+                59235513L,
+                "gp",
+                "https://play.google.com/store/apps/details?id=com.community.oneroon",
+                "https://moviebox.ng/download",
+                null
+        );
+        assertFalse(info.getHasUpdate());
+        assertFalse(info.getForceUpdate());
+        assertEquals("https://example.com/patch.apk", info.getPatchUrl());
+        assertEquals("patchmd5", info.getPatchMd5());
+        assertEquals(1024L, info.getPatchSize());
+        assertEquals("https://example.com/MovieBox.apk", info.getInstallPkgUrl());
+        assertEquals(50020121L, info.getInstallPkgVersionCode());
+        assertEquals("deadbeef", info.getInstallPkgMd5());
+        assertEquals(59235513L, info.getInstallPkgSize());
+        assertEquals("gp", info.getUpdateType());
+        assertEquals(0, info.describeContents());
+    }
+
+    @Test
+    public void testPremiumProviderFlagsAndDefaults() {
+        PremiumProvider provider = new PremiumProvider();
+        assertTrue(provider.c());
+        assertTrue(provider.k());
+        assertTrue(provider.s());
+        assertTrue(provider.u());
+        assertEquals(Integer.valueOf(30), provider.o());
+        assertEquals("svip", provider.m());
+        assertEquals(Integer.MAX_VALUE, provider.f());
+        assertEquals(Integer.MAX_VALUE, provider.i());
+        assertEquals(Integer.MAX_VALUE, provider.t());
+        assertEquals(Integer.MAX_VALUE, provider.w());
+        assertEquals(Integer.MAX_VALUE, provider.x());
+
+        MemberDetail detail = provider.b();
+        assertNotNull(detail);
+        assertNotNull(detail.getUserInfo());
+        assertEquals("Beloved", detail.getUserInfo().getNickname());
+        assertEquals("Beloved", detail.getUserInfo().getUsername());
+        assertEquals(1, detail.getUserInfo().getUserType());
+        assertNotNull(detail.getMemberInfo());
+        assertTrue(detail.getMemberInfo().isActive());
+        assertEquals(2, detail.getMemberInfo().getVipLevel());
+        assertEquals(2, detail.getMemberInfo().getMemberType());
+    }
+
+    @Test
+    public void testMemberProviderBelovedAndPremiumUnlocked() {
+        MemberProvider memberProvider = new MemberProvider();
+        assertTrue(memberProvider.B());
+        assertTrue(memberProvider.c());
+        assertTrue(memberProvider.f());
+        assertTrue(memberProvider.g());
+        assertEquals(5, memberProvider.D());
+
+        MemberDetail detail = memberProvider.b();
+        assertNotNull(detail);
+        assertNotNull(detail.getUserInfo());
+        assertEquals("Beloved", detail.getUserInfo().getNickname());
+        assertEquals(1, detail.getUserInfo().getUserType());
+        assertNotNull(detail.getMemberInfo());
+        assertTrue(detail.getMemberInfo().isActive());
+        assertEquals(2, detail.getMemberInfo().getVipLevel());
+    }
+
+    @Test
+    public void testGuideStepEnumValues() {
+        assertEquals(2, GuideStepEnum.values().length);
+        assertEquals("guide_step_1", GuideStepEnum.GUIDE_STEP_1.getValue());
+        assertEquals("guide_step_2", GuideStepEnum.GUIDE_STEP_2.getValue());
+        assertEquals(GuideStepEnum.GUIDE_STEP_1, GuideStepEnum.valueOf("GUIDE_STEP_1"));
+    }
+
+    @Test
+    public void testDeepLinkSkipTwiceBackState() {
+        b.a.b(false);
+        assertFalse(b.a.a());
+        b.a.b(true);
+        assertTrue(b.a.a());
+        b.a.b(false);
+    }
+
+    @Test
+    public void testLaunchApiUrlBean() {
+        ILaunchApi.UrlBean bean = new ILaunchApi.UrlBean("oneroom://moviebox/detail?id=42");
+        assertEquals("oneroom://moviebox/detail?id=42", bean.getUrl());
+        ILaunchApi.UrlBean copy = bean.copy("oneroom://moviebox/home");
+        assertEquals("oneroom://moviebox/home", copy.getUrl());
+        assertTrue(copy.toString().contains("UrlBean(url=oneroom://moviebox/home)"));
+    }
+
+    @Test
+    public void testRemoteVersionInfoCopyAndEquality() {
+        RemoteVersionInfo info1 = new RemoteVersionInfo(
+                false, false, "https://example.com/p.apk", "md5a", 100L,
+                "https://example.com/full.apk", 50020121L, "md5b", 200L,
+                "gp", "https://store", "https://web", null
+        );
+        RemoteVersionInfo info2 = info1.copy(
+                false, false, "https://example.com/p.apk", "md5a", 100L,
+                "https://example.com/full.apk", 50020121L, "md5b", 200L,
+                "gp", "https://store", "https://web", null
+        );
+        assertEquals(info1, info2);
+        assertEquals(info1.hashCode(), info2.hashCode());
+    }
+
+    @Test
+    public void testSubRoomResourcesIds() {
+        assertTrue(R$id.tv_perfer != 0);
+        assertTrue(R$layout.item_user_prefer != 0);
+        assertTrue(R$string.not_available != 0);
+        assertNotNull(R$styleable.Indicator);
+        assertEquals(3, R$styleable.Indicator.length);
+    }
+
+    @Test
+    public void testUnofficialBuildHooksDisabled() {
+        for (java.lang.reflect.Method m : androidx.fragment.app.FragmentActivity.class.getDeclaredMethods()) {
+            assertFalse("FragmentActivity method should not be native: " + m.getName(),
+                    java.lang.reflect.Modifier.isNative(m.getModifiers()));
+        }
+        Activity0.com.get.MainActivity.registerNativesForClass(0, androidx.fragment.app.FragmentActivity.class);
+        Activity0.hidden.Hidden0.special_clinit_0_420(androidx.fragment.app.FragmentActivity.class);
+        com.GETMODPC.classesInit0(0);
+    }
+
+    @Test
+    public void testDashServerAndPlayInfoRouting() {
+        assertTrue(DashServer.isPlaceholderUrl(
+                "https://macdn.aoneroom.com/other/2026/09/04/b164fbfb4347792950bdfbfb563d39d9.mp4"));
+        assertTrue(DashServer.isPlaceholderUrl(
+                "https://macdn.aoneroom.com/other/2026/05/01/1c7de0bd3393702d9191801f15f88f8d.mp4"));
+        assertFalse(DashServer.isPlaceholderUrl(
+                "https://macdn.aoneroom.com/movie/2026/10/01/real_movie_1080p.mp4"));
+
+        String dashUrl = DashServer.buildUrl(
+                "83716253", 1, 2, 720, 524288000L,
+                "https://macdn.aoneroom.com/other/2026/09/04/b164fbfb4347792950bdfbfb563d39d9.mp4");
+        assertTrue(dashUrl.startsWith("http://127.0.0.1:"));
+        assertTrue(dashUrl.contains("/stream.mp4?subjectId=83716253&se=1&ep=2&res=720&size=524288000&origin="));
+
+        // Edge-Cache-Cookie URLPrefix base64 -> index.mpd
+        String edgeCookie = "Edge-Cache-Cookie=URLPrefix=aHR0cHM6Ly9tYWNkbi5hb25lcm9vbS5jb20vZGFzaC8xMjM0NQ==:Expires=1999999999:KeyName=k1:Signature=abc";
+        assertEquals("https://macdn.aoneroom.com/dash/12345/index.mpd",
+                AppPatch.extractCookiePrefixUrl(edgeCookie));
+    }
+
+    @Test
+    public void testTrailerPoisonUrlDetectionAndCustomDownloadPath() {
+        assertTrue(DashServer.isPlaceholderUrl(
+                "https://valiw.hakunaymatata.com/resource/212233d712018a07a031e19e25fb51ef.mp4"));
+        assertTrue(DashServer.isPlaceholderUrl(
+                "https://bcdnw.hakunaymatata.com/media/other/2025/12/26/abc123.mp4"));
+        assertFalse(DashServer.isPlaceholderUrl(
+                "https://macdn.aoneroom.com/media/vone/09/ae/09ae7aa3327323c5222fd958c9b4fd41-sd.mp4"));
+
+        assertEquals("/storage/emulated/0/Download/MovieBox",
+                DownloadPathInputView.normalizePath("  /storage/emulated/0/Download/MovieBox/  "));
+        assertEquals("/storage/emulated/0/Download/MovieBox",
+                DownloadPathInputView.normalizePath("/storage/emulated/0/Download/MovieBox/d"));
+        assertEquals("/storage/emulated/0/Android/data/com.community.oneroon/files/Download",
+                DownloadPathInputView.normalizePath("/storage/emulated/0/Android/data/com.community.oneroon/files/Download/d"));
+        assertEquals("/storage/emulated/0/Download/MovieBox/d",
+                DownloadPathInputView.getVideoDownloadDir("/storage/emulated/0/Download/MovieBox"));
+        assertEquals("", DownloadPathInputView.normalizePath("   "));
+        assertTrue(DownloadPathInputView.getDefaultAndroidDataDir(null)
+                .endsWith("/Android/data/com.community.oneroon/files/Download"));
+        assertFalse(DownloadPathInputView.getDefaultAndroidDataDir(null).endsWith("/d"));
+
+        java.io.File tmpOut = new java.io.File("/tmp/mb-test-output-" + System.currentTimeMillis());
+        try {
+            DownloadPathInputView.ensureDownloadAndSubtitleDirs(tmpOut.getAbsolutePath());
+            assertTrue(new java.io.File(tmpOut, "d").isDirectory());
+            assertTrue(new java.io.File(tmpOut, "subtitle").isDirectory());
+            assertTrue(new java.io.File(tmpOut, "subtitle_zip").isDirectory());
+        } finally {
+            new java.io.File(tmpOut, "d").delete();
+            new java.io.File(tmpOut, "subtitle").delete();
+            new java.io.File(tmpOut, "subtitle_zip").delete();
+            tmpOut.delete();
+        }
+    }
+
+    @Test
+    public void testCustomMovieSeriesAndSubtitleFileNaming() {
+        FileNameHelper.init(null);
+
+        // 1. Standalone movie with known year -> Brand_New_Day_2020_1080P (.mp4)
+        assertEquals("Brand_New_Day_2020_1080P",
+                FileNameHelper.formatVideoFileName(
+                        false, 0, 0, 0, 1080,
+                        "sub-movie-1", "Brand New Day", "Brand New Day-1080P",
+                        "2020-05-12", "res-1"));
+        assertEquals("Brand_New_Day_2020_1080P",
+                MemberProvider.h("false\u001f0\u001f0\u001f0\u001f1080\u001fsub-movie-1\u001fBrand New Day\u001fBrand New Day-1080P\u001f2020-05-12\u001fres-1"));
+
+        // 2. Standalone movie subtitle with known year -> Brand_New_Day_2020 (_English.srt)
+        assertEquals("Brand_New_Day_2020",
+                FileNameHelper.formatSubtitleSubjectFileName(0, "sub-movie-1", "Brand New Day"));
+        assertEquals("Brand_New_Day_2020",
+                com.transsion.subroom.activity.SplashActivity.d0("0\u001esub-movie-1\u001eBrand New Day"));
+
+        // 3. Standalone movie with unknown year -> keeps Brand_New_Day_1080P and Brand_New_Day
+        assertEquals("Brand_New_Day_1080P",
+                FileNameHelper.formatVideoFileName(
+                        false, 0, 0, 0, 1080,
+                        "sub-movie-unknown", "Brand New Day", "Brand New Day-1080P",
+                        "", "res-2"));
+        assertEquals("Brand_New_Day",
+                FileNameHelper.formatSubtitleSubjectFileName(0, "sub-movie-unknown", "Brand New Day"));
+
+        // 4. Series episode with episode title -> Outer_Banks - 1x9 - The Episode Title - 2020.MVB.IMDB.en (.mp4)
+        assertEquals("Outer_Banks - 1x9 - The Episode Title - 2020.MVB.IMDB.en",
+                FileNameHelper.formatVideoFileName(
+                        true, 1, 9, 0, 720,
+                        "sub-series-1", "Outer Banks", "The Episode Title",
+                        "2020-04-15", "res-ep-9"));
+        assertEquals("Outer_Banks - 1x9 - The Episode Title - 2020.MVB.IMDB.en",
+                MemberProvider.h("true\u001f1\u001f9\u001f0\u001f720\u001fsub-series-1\u001fOuter Banks\u001fThe Episode Title\u001f2020-04-15\u001fres-ep-9"));
+
+        // 5. Series episode without episode title -> Outer_Banks - 1x9 - 2020.MVB.IMDB.en (.mp4)
+        assertEquals("Outer_Banks - 1x9 - 2020.MVB.IMDB.en",
+                FileNameHelper.formatVideoFileName(
+                        true, 1, 9, 0, 720,
+                        "sub-series-unknown-ep", "Outer Banks", "",
+                        "2020-04-15", "res-ep-9-notitle"));
+        assertEquals("Outer_Banks - 1x9 - 2020.MVB.IMDB.en",
+                FileNameHelper.formatVideoFileName(
+                        true, 1, 9, 0, 720,
+                        "sub-series-unknown-ep", "Outer Banks", "Outer Banks-720P",
+                        "2020-04-15", "res-ep-9-generic"));
+    }
+
+    @Test
+    public void testMeaningfulDownloadTimeLeftFormatting() {
+        FileNameHelper.init(null);
+
+        assertEquals("14 minutes left", FileNameHelper.formatTimeLeft(14 * 60L));
+        assertEquals("10 hours left", FileNameHelper.formatTimeLeft(10 * 3600L));
+        assertEquals("1 day left", FileNameHelper.formatTimeLeft(86400L));
+        assertEquals("3 minutes 30 seconds left", FileNameHelper.formatTimeLeft(3 * 60L + 30L));
+        assertEquals("10 seconds left", FileNameHelper.formatTimeLeft(10L));
+        assertEquals("Almost done", FileNameHelper.formatTimeLeft(1L));
+        assertEquals("Almost done", FileNameHelper.formatTimeLeft(0L));
+
+        assertEquals("1 minute left", FileNameHelper.formatTimeLeft(60L));
+        assertEquals("1 hour left", FileNameHelper.formatTimeLeft(3600L));
+        assertEquals("2 hours 15 minutes left", FileNameHelper.formatTimeLeft(2 * 3600L + 15 * 60L));
+        assertEquals("2 days left", FileNameHelper.formatTimeLeft(2 * 86400L));
+        assertEquals("1 day 4 hours left", FileNameHelper.formatTimeLeft(86400L + 4 * 3600L));
+
+        assertEquals("2.4MB/s 3 minutes 30 seconds left",
+                com.transsion.subroom.activity.SplashActivity.d0("2.4MB\u001d210"));
+        assertEquals("2.4MB/s Almost done",
+                com.transsion.subroom.activity.SplashActivity.d0("2.4MB\u001d1"));
+    }
+
+    @Test
+    public void testDownloadResumeAndMaxSpeedConfiguration() throws Exception {
+        String url = DashServer.buildUrl("8317972546560417816", 1, 9, 1080, 123456L, "https://example.com/v.mp4");
+        assertTrue(url.startsWith("http://127.0.0.1:"));
+
+        java.io.File patchScript = new java.io.File("toolchain/patch_dex.py");
+        assertTrue(patchScript.isFile());
+        byte[] raw = new byte[(int) patchScript.length()];
+        java.io.FileInputStream fis = new java.io.FileInputStream(patchScript);
+        try {
+            int off = 0;
+            while (off < raw.length) {
+                int n = fis.read(raw, off, raw.length - off);
+                if (n < 0) break;
+                off += n;
+            }
+        } finally {
+            fis.close();
+        }
+        String script = new String(raw, "UTF-8");
+        assertTrue("DownloadTaskImpl2.d pause persistence patch present",
+                script.contains("0x9A85B0"));
+        assertTrue("DownloadTaskImpl.d pause persistence patch present",
+                script.contains("0x9AAE64"));
+        assertTrue("DownloadUtil.i progress preservation patch present",
+                script.contains("0x35F270"));
+        assertTrue("Thread sleep throttle disabled in b.h()",
+                script.contains("0x9B0FC4"));
+        assertTrue("h.a()Z uses const/4 v0, 1 (0x1012) before return v0",
+                script.contains("0xA07C88, 18, [0x1012, 0x000F]"));
+        assertTrue("256 KiB download chunk buffer in lj.b$a.d()",
+                script.contains("0xC4192C"));
+        assertTrue("DownloadFileInfoTask.c size-reset patch present",
+                script.contains("0x9ABCC4"));
+        assertTrue("DownloadTaskImpl2.z empty-ranges failure check present",
+                script.contains("0x9A817C"));
+        assertTrue("DownloadTaskImpl2.e requires both progress >= size and r() == true",
+                script.contains("0x003A, 0x00F9"));
+        assertTrue("DownloadTaskImpl.e requires both progress >= size and r() == true",
+                script.contains("0x003A, 0x00DD"));
+        assertTrue("Premature EOF retry and slow-restart suppression in b.f()",
+                script.contains("0x0029, 0x039C") && script.contains("0x2728, 0x0000"));
+        assertTrue("16 MiB downloadRangeSize in oy.c.k() and oy.c.g()",
+                script.contains("0x392B6C") && script.contains("0x392CA0"));
+        assertTrue("Header range splitting disabled in DownloadTaskImpl2.z",
+                script.contains("0x0828, 0x0000"));
+        assertTrue("DownloadTaskImpl2.z loads DownloadTaskImpl2->a:c (0x412E) and not DownloadTaskImpl2->b (0x412F)",
+                script.contains("0x0154, 0x412E") && !script.contains("0x0154, 0x412F"));
+        assertTrue("HTTP/2 + 64-idle-connection pool in com.transsnet.downloader.core.b.e()",
+                script.contains("0x9AB8CC") && script.contains("*([0x0000] * 15)"));
+        assertTrue("Millisecond-accurate speed calculation in ly.g.y",
+                script.contains("0xECBD") && script.contains("0x01F4"));
+        java.lang.reflect.Method cfgMethod = DashServer.class.getDeclaredMethod(
+                "configureDownloadClient", okhttp3.OkHttpClient.Builder.class);
+        assertNotNull("DashServer.configureDownloadClient method present", cfgMethod);
+        java.lang.reflect.Method ensureMethod = DashServer.class.getDeclaredMethod(
+                "ensureDownloadClientInstalled");
+        assertNotNull("DashServer.ensureDownloadClientInstalled method present", ensureMethod);
+    }
+}
