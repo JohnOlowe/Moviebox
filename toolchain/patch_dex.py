@@ -190,6 +190,13 @@ def patch_classes2(path: str) -> None:
     assert struct.unpack_from("<2H", buf, 0x35F270 + 16 + 67 * 2) == (0x023D, 0x005D)
     struct.pack_into("<2H", buf, 0x35F270 + 16 + 67 * 2, 0x010F, 0x0000)
 
+    # 12. In DownloadEsHelper.A(Continuation) (code_off=0x351d64, 228 cu):
+    #     At cu[202] (0xca), jump to cu[0x94] (goto -54 = 0xca28) instead of cu[0x51]
+    #     (goto -121 = 0x4728) when the bean is already cached in DownloadEsHelper.a,
+    #     so ported download history series folders (status=10) are not flattened to status=5.
+    assert struct.unpack_from("<H", buf, 0x351D64 + 16 + 202 * 2)[0] == 0x4728
+    struct.pack_into("<H", buf, 0x351D64 + 16 + 202 * 2, 0xCA28)
+
     update_dex_headers(buf)
     with open(path, "wb") as f:
         f.write(buf)
@@ -766,6 +773,51 @@ def patch_classes8(path: str) -> None:
     assert struct.unpack_from("<2H", buf, core_b_e + 66 * 2) == (0x0162, 0x6F94)
     struct.pack_into("<H", buf, core_b_e + 37 * 2, 0x0040)
     struct.pack_into("<15H", buf, core_b_e + 66 * 2, *([0x0000] * 15))
+
+    # 17. Repurpose unused method_id 0x4449 (SplashActivity->X at 0xbe7d0) to proto 0x2ccd
+    #     ((Ljava/lang/Object;Ljava/lang/Object;Ljava/lang/Object;)V) -> hx.DownloadHistoryManager.dispatchHook:
+    assert struct.unpack_from("<H", buf, 0xBE7D0 + 2)[0] == 0x1AE4
+    struct.pack_into("<H", buf, 0xBE7D0 + 2, 0x2CCD)
+
+    # 18. Hook DownloadListBaseFragment.D0(List) (code_off=0x9bac78, 20 cu, regs=4, ins=2):
+    #     Route BaseQuickAdapter.n1(Collection) at cu[16..18] through SplashActivity.X(this, kVar, list)
+    #     so ported download history rows are enriched with matched metadata and RecyclerView
+    #     scroll position is preserved across list refreshes instead of snapping back to top.
+    dlbf_d0 = 0x9BAC78 + 16
+    assert struct.unpack_from("<3H", buf, dlbf_d0 + 16 * 2) == (0x206E, 0x0913, 0x0030)
+    struct.pack_into("<H", buf, 0x9BAC78 + 4, 3)  # outs = 3
+    struct.pack_into("<3H", buf, dlbf_d0 + 16 * 2, 0x3071, 0x4449, 0x0302)
+
+    # 19. Hook ly.f.A(BaseViewHolder, DownloadBean) (code_off=0xb17c3c, 583 cu, regs=23, ins=3):
+    #     At cu[256..259], invoke SplashActivity.X(this, baseViewHolder, downloadBean) and
+    #     jump to cu[356] (goto +97 = 0x6128), binding poster click & row long-press to
+    #     DownloadHistoryPortDialog (Pictures & Trailers) and always showing "Play".
+    ly_f_a = 0xB17C3C + 16
+    assert struct.unpack_from("<4H", buf, ly_f_a + 256 * 2) == (0x0438, 0x0064, 0x0071, 0x0893)
+    struct.pack_into("<4H", buf, ly_f_a + 256 * 2, 0x0377, 0x4449, 0x0014, 0x6128)
+
+    # 20. Fix Downloads History scroll-back-to-top bug across DownloadedBaseFragment,
+    #     LocalFileListFragment, and AllHistoricalPlayRecordFragment:
+    #     - DownloadedBaseFragment.c1 (0x9d5b7c) & d1 (0x9d5c24): disable auto-scroll-to-top on R() LiveData
+    patch_return_void_nop(buf, 0x9D5B7C)
+    patch_return_void_nop(buf, 0x9D5C24)
+    #     - LocalFileListFragment.t1 (0x9da49c): compare DownloadBean.getPath() (0x0bd8) instead of
+    #       getResourceId() (0x0be2) at cu[30] and cu[34] so null == null doesn't match index 0
+    lflf_t1 = 0x9DA49C + 16
+    assert struct.unpack_from("<H", buf, lflf_t1 + 30 * 2)[0] == 0x0BE2
+    assert struct.unpack_from("<H", buf, lflf_t1 + 34 * 2)[0] == 0x0BE2
+    struct.pack_into("<H", buf, lflf_t1 + 30 * 2, 0x0BD8)
+    struct.pack_into("<H", buf, lflf_t1 + 34 * 2, 0x0BD8)
+    #     - AllHistoricalPlayRecordFragment.initAd (0x9b7228): disable BiddingListManager ad scroll listener
+    patch_return_void_nop(buf, 0x9B7228)
+    #     - AllHistoricalPlayRecordFragment.R0 (0x9b6cf0, cu[88..90]) & S0 (0x9b6dd8, cu[99..101]):
+    #       route BaseQuickAdapter.n1 through SplashActivity.X to preserve scroll position
+    ahprf_r0 = 0x9B6CF0 + 16
+    assert struct.unpack_from("<3H", buf, ahprf_r0 + 88 * 2) == (0x206E, 0x0913, 0x0050)
+    struct.pack_into("<3H", buf, ahprf_r0 + 88 * 2, 0x3071, 0x4449, 0x0504)
+    ahprf_s0 = 0x9B6DD8 + 16
+    assert struct.unpack_from("<3H", buf, ahprf_s0 + 99 * 2) == (0x206E, 0x0913, 0x0070)
+    struct.pack_into("<3H", buf, ahprf_s0 + 99 * 2, 0x3071, 0x4449, 0x0706)
 
     update_dex_headers(buf)
     with open(path, "wb") as f:

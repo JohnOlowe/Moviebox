@@ -86,13 +86,31 @@ public final class CloudFrontPlayInfoClient {
         apiBaseUrl = baseUrl;
     }
 
+    public static String stripRankSuffix(String subjectId) {
+        if (subjectId == null) return null;
+        String clean = subjectId.trim();
+        int hash = clean.indexOf('#');
+        if (hash > 0) {
+            clean = clean.substring(0, hash);
+        }
+        if (clean.startsWith("ported_")) {
+            String resolved = DownloadHistoryManager.resolveOrAutoMatchSubjectId(clean);
+            if (resolved != null && !resolved.isEmpty()) {
+                return resolved;
+            }
+        }
+        return clean;
+    }
+
     public static void invalidateCache(String subjectId, int se, int ep) {
+        subjectId = stripRankSuffix(subjectId);
         String key = subjectId + ":" + se + ":" + ep;
         rawPlayInfoCache.remove(key);
         rawPlayInfoTime.remove(key);
     }
 
     public static PlayInfo fetch(String subjectId, int se, int ep, int targetResolution) {
+        subjectId = stripRankSuffix(subjectId);
         String key = subjectId + ":" + se + ":" + ep;
         String cachedRaw = getCachedRaw(key);
         if (cachedRaw != null) {
@@ -130,6 +148,7 @@ public final class CloudFrontPlayInfoClient {
     }
 
     public static String fetchRawV2(String subjectId, int se, int ep) {
+        subjectId = stripRankSuffix(subjectId);
         String key = subjectId + ":" + se + ":" + ep;
         String cached = getCachedRaw(key);
         if (cached != null) return cached;
@@ -168,6 +187,7 @@ public final class CloudFrontPlayInfoClient {
     }
 
     public static JSONObject fetchTrailerVideoAddress(String subjectId) {
+        subjectId = stripRankSuffix(subjectId);
         if (subjectId == null || subjectId.isEmpty()) return null;
         String cached = trailerCache.get(subjectId);
         if (cached != null) {
@@ -606,6 +626,234 @@ public final class CloudFrontPlayInfoClient {
         } catch (Throwable t) {
             return def;
         }
+    }
+
+    public static String searchSubjectsJson(String keyword, int subjectType, int page, int perPage) {
+        if (keyword == null || keyword.trim().isEmpty()) return null;
+        String cleanKeyword = keyword.trim();
+        String jsonBody;
+        try {
+            JSONObject reqJson = new JSONObject();
+            reqJson.put("keyword", cleanKeyword);
+            reqJson.put("page", page > 0 ? page : 1);
+            reqJson.put("perPage", perPage > 0 ? perPage : 24);
+            reqJson.put("subjectType", subjectType >= 0 ? subjectType : 0);
+            jsonBody = reqJson.toString();
+        } catch (Throwable t) {
+            return null;
+        }
+
+        // 1. Try app's active OkHttpClient against /wefeed-mobile-bff/subject-api/search
+        OkHttpClient client = httpClient;
+        HttpUrl base = apiBaseUrl;
+        if (client != null && base != null) {
+            try {
+                HttpUrl url = base.newBuilder()
+                        .encodedPath("/wefeed-mobile-bff/subject-api/search")
+                        .build();
+                okhttp3.RequestBody reqBody = okhttp3.RequestBody.create(
+                        okhttp3.MediaType.parse("application/json; charset=utf-8"), jsonBody);
+                Request req = new Request.Builder()
+                        .url(url)
+                        .header("Accept", "application/json")
+                        .post(reqBody)
+                        .build();
+                req = signIfAvailable(req);
+                Response resp = client.newCall(req).execute();
+                try {
+                    ResponseBody body = resp.body();
+                    if (resp.isSuccessful() && body != null) {
+                        String str = body.string();
+                        if (str != null && str.contains("items")) {
+                            return str;
+                        }
+                    }
+                } finally {
+                    resp.close();
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        // 2. Fallback to signed mobile BFF hosts
+        for (int i = 0; i < API_HOSTS.length; i++) {
+            String host = API_HOSTS[i];
+            String token = null;
+            try {
+                token = getVisitorToken(host);
+                String body = sendSignedRequest("POST", host, "/wefeed-mobile-bff/subject-api/search", jsonBody, token);
+                if (body != null && body.contains("items")) {
+                    return body;
+                }
+            } catch (Throwable e) {
+                if (token != null) hostTokens.remove(host);
+            }
+        }
+
+        // 3. Fallback to H5 search endpoint
+        for (int i = 0; i < H5_HOSTS.length; i++) {
+            String host = H5_HOSTS[i];
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL("https://" + host + "/wefeed-h5api-bff/subject/search");
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setConnectTimeout(5000);
+                conn.setReadTimeout(5000);
+                conn.setRequestMethod("POST");
+                conn.setRequestProperty("Accept", "application/json");
+                conn.setRequestProperty("Content-Type", "application/json");
+                conn.setRequestProperty("Referer", "https://fmoviesunblocked.net/");
+                conn.setRequestProperty("Origin", "https://fmoviesunblocked.net");
+                conn.setRequestProperty("X-Client-Info", "{\"timezone\":\"Africa/Lagos\"}");
+                conn.setRequestProperty("User-Agent",
+                        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36");
+                conn.setDoOutput(true);
+                OutputStream out = conn.getOutputStream();
+                try {
+                    out.write(jsonBody.getBytes(StandardCharsets.UTF_8));
+                } finally {
+                    out.close();
+                }
+                int code = conn.getResponseCode();
+                if (code >= 200 && code < 300) {
+                    InputStream in = conn.getInputStream();
+                    try {
+                        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                        byte[] buf = new byte[8192];
+                        int n;
+                        while ((n = in.read(buf)) > 0) {
+                            bytes.write(buf, 0, n);
+                        }
+                        String str = new String(bytes.toByteArray(), StandardCharsets.UTF_8);
+                        if (str.contains("items")) {
+                            return str;
+                        }
+                    } finally {
+                        in.close();
+                    }
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }
+        return null;
+    }
+
+    public static String fetchSubjectDetailJson(String subjectId) {
+        subjectId = stripRankSuffix(subjectId);
+        if (subjectId == null || subjectId.isEmpty()) return null;
+
+        // 1. Try H5 detail endpoint (includes full subject, stills, trailer, stars)
+        for (int i = 0; i < H5_HOSTS.length; i++) {
+            String host = H5_HOSTS[i];
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL("https://" + host + "/wefeed-h5api-bff/detail?subjectId=" + subjectId);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setConnectTimeout(5000);
+                conn.setReadTimeout(5000);
+                conn.setRequestMethod("GET");
+                conn.setRequestProperty("Accept", "application/json");
+                conn.setRequestProperty("Referer", "https://fmoviesunblocked.net/");
+                conn.setRequestProperty("Origin", "https://fmoviesunblocked.net");
+                conn.setRequestProperty("X-Client-Info", "{\"timezone\":\"Africa/Lagos\"}");
+                conn.setRequestProperty("User-Agent",
+                        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36");
+                int code = conn.getResponseCode();
+                if (code >= 200 && code < 300) {
+                    InputStream in = conn.getInputStream();
+                    try {
+                        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                        byte[] buf = new byte[8192];
+                        int n;
+                        while ((n = in.read(buf)) > 0) {
+                            bytes.write(buf, 0, n);
+                        }
+                        String body = new String(bytes.toByteArray(), StandardCharsets.UTF_8);
+                        FileNameHelper.inspectJson(body, subjectId);
+                        JSONObject va = extractCleanTrailerAddress(body);
+                        if (va != null) {
+                            trailerCache.put(subjectId, va.toString());
+                        }
+                        if (body.contains("subjectId")) {
+                            return body;
+                        }
+                    } finally {
+                        in.close();
+                    }
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        }
+
+        // 2. Fallback to signed mobile subject-api/get
+        String pathAndQuery = PATH_SUBJECT_GET + "?subjectId=" + subjectId;
+        for (int i = 0; i < API_HOSTS.length; i++) {
+            String host = API_HOSTS[i];
+            try {
+                String token = getVisitorToken(host);
+                String body = sendSignedRequest("GET", host, pathAndQuery, null, token);
+                FileNameHelper.inspectJson(body, subjectId);
+                JSONObject va = extractCleanTrailerAddress(body);
+                if (va != null) {
+                    trailerCache.put(subjectId, va.toString());
+                }
+                if (body != null && body.contains("subjectId")) {
+                    return body;
+                }
+            } catch (Throwable ignored) {}
+        }
+        return null;
+    }
+
+    public static String fetchSubjectResourceJson(String subjectId, int se, int ep) {
+        subjectId = stripRankSuffix(subjectId);
+        if (subjectId == null || subjectId.isEmpty()) return null;
+        String pathAndQuery = "/wefeed-mobile-bff/subject-api/resource?subjectId=" + subjectId
+                + "&se=" + se + "&ep=" + ep;
+        OkHttpClient client = httpClient;
+        HttpUrl base = apiBaseUrl;
+        if (client != null && base != null) {
+            try {
+                HttpUrl url = base.newBuilder()
+                        .encodedPath("/wefeed-mobile-bff/subject-api/resource")
+                        .addQueryParameter("subjectId", subjectId)
+                        .addQueryParameter("se", String.valueOf(se))
+                        .addQueryParameter("ep", String.valueOf(ep))
+                        .build();
+                Request req = new Request.Builder()
+                        .url(url)
+                        .header("Accept", "application/json")
+                        .get()
+                        .build();
+                req = signIfAvailable(req);
+                Response resp = client.newCall(req).execute();
+                try {
+                    ResponseBody body = resp.body();
+                    if (resp.isSuccessful() && body != null) {
+                        String str = body.string();
+                        if (str != null && str.contains("downloads")) {
+                            return str;
+                        }
+                    }
+                } finally {
+                    resp.close();
+                }
+            } catch (Throwable ignored) {}
+        }
+        for (int i = 0; i < API_HOSTS.length; i++) {
+            String host = API_HOSTS[i];
+            try {
+                String token = getVisitorToken(host);
+                String body = sendSignedRequest("GET", host, pathAndQuery, null, token);
+                if (body != null && body.contains("downloads")) {
+                    return body;
+                }
+            } catch (Throwable ignored) {}
+        }
+        return null;
     }
 
     private static void logE(String msg, Throwable t) {

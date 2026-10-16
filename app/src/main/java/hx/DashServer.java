@@ -199,13 +199,14 @@ public final class DashServer {
     private static Response interceptDirect(Interceptor.Chain chain, final Request req, HttpUrl url) {
         String rawQuery = url.encodedQuery();
         Map<String, String> q = parseQuery(rawQuery != null ? rawQuery : "");
-        String subjectId = q.get("subjectId");
+        String subjectId = CloudFrontPlayInfoClient.stripRankSuffix(q.get("subjectId"));
         int se = parseIntOr(q.get("se"), 0);
         int ep = parseIntOr(q.get("ep"), 0);
         int res = parseIntOr(q.get("res"), 0);
+        if (res <= 0) res = 720;
         long originSize = parseLongOr(q.get("size"), 0);
         String origin = q.get("origin");
-        if (subjectId == null || subjectId.isEmpty() || res <= 0) {
+        if (subjectId == null || subjectId.isEmpty()) {
             return createEmptyResponse(req, 400, "Bad Request", 0L);
         }
 
@@ -419,13 +420,14 @@ public final class DashServer {
             }
             int qIdx = rawTarget.indexOf('?');
             Map<String, String> q = parseQuery(rawTarget.substring(qIdx + 1));
-            String subjectId = q.get("subjectId");
+            String subjectId = CloudFrontPlayInfoClient.stripRankSuffix(q.get("subjectId"));
             int se = parseIntOr(q.get("se"), 0);
             int ep = parseIntOr(q.get("ep"), 0);
             int res = parseIntOr(q.get("res"), 0);
+            if (res <= 0) res = 720;
             long originSize = parseLongOr(q.get("size"), 0);
             String origin = q.get("origin");
-            if (subjectId == null || subjectId.isEmpty() || res <= 0) {
+            if (subjectId == null || subjectId.isEmpty()) {
                 sendStatus(out, 400, "Bad Request");
                 return;
             }

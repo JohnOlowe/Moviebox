@@ -186,6 +186,9 @@ rm -rf "$STAGE"
 cp "$ROOT/app/src/main/AndroidManifest.xml" "$STAGE/AndroidManifest.xml"
 cp "$ROOT/app/src/main/apktool.yml" "$STAGE/apktool.yml"
 cp -r "$ROOT/app/src/main/res/." "$STAGE/res/"
+if [ -d "$ROOT/app/src/main/assets" ]; then
+    cp -r "$ROOT/app/src/main/assets/." "$STAGE/assets/"
+fi
 cp "$DEX1_DIR/classes.dex" "$STAGE/classes.dex"
 cp "$DEX10_DIR/classes.dex" "$STAGE/classes10.dex"
 python3 "$ROOT/toolchain/patch_dex.py" "$STAGE"

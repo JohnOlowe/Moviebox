@@ -38,6 +38,7 @@ public final class AppPatch {
     public static void install(ClassLoader cl) {
         FileNameHelper.install();
         DashServer.ensureStarted();
+        DownloadHistoryManager.ensureInitializedAsync();
         if (cl == null) {
             cl = AppPatch.class.getClassLoader();
         }
@@ -153,8 +154,19 @@ public final class AppPatch {
     private static Response intercept(Interceptor.Chain chain) {
         try {
             Request req = chain.request();
+            HttpUrl origUrl = req.url();
+            String rawSid = origUrl != null ? origUrl.queryParameter("subjectId") : null;
             Request.Builder reqBuilder = req.newBuilder()
                     .header("X-Client-Build", CloudFrontPlayInfoClient.CLIENT_BUILD);
+            if (rawSid != null && (rawSid.indexOf('#') >= 0 || rawSid.startsWith("ported_"))) {
+                String cleanSid = CloudFrontPlayInfoClient.stripRankSuffix(rawSid);
+                if (cleanSid != null && !cleanSid.isEmpty() && !cleanSid.equals(rawSid)) {
+                    HttpUrl newUrl = origUrl.newBuilder()
+                            .setQueryParameter("subjectId", cleanSid)
+                            .build();
+                    reqBuilder.url(newUrl);
+                }
+            }
             req = reqBuilder.build();
             String path = req.url().encodedPath();
             boolean isPlayInfo = path.contains("/subject-api/play-info");

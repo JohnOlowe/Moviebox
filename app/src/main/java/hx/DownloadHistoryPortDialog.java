@@ -1,0 +1,1343 @@
+package hx;
+
+import android.app.Activity;
+import android.app.Dialog;
+import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.DialogInterface;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.media.MediaPlayer;
+import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.Editable;
+import android.text.TextUtils;
+import android.text.TextWatcher;
+import android.util.DisplayMetrics;
+import android.util.LruCache;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.TextView;
+import android.widget.Toast;
+import android.widget.VideoView;
+
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Interactive Search, Picture Gallery & Trailer/Stream Preview Matcher Dialog
+ * for the 485 ported download history entries.
+ */
+public final class DownloadHistoryPortDialog {
+
+    private static final int FILTER_ALL = 0;
+    private static final int FILTER_SAME_NAME = 1;
+    private static final int FILTER_PREVIEWS = 2;
+    private static final int FILTER_UNVERIFIED = 3;
+    private static final int FILTER_VERIFIED = 4;
+    private static final int FILTER_SERIES = 5;
+
+    private static volatile Handler mainHandler;
+    private static final ExecutorService IO_POOL = Executors.newFixedThreadPool(4);
+    private static final Map<String, Bitmap> BITMAP_CACHE = new ConcurrentHashMap<String, Bitmap>();
+
+    private static Handler getMainHandler() {
+        Handler h = mainHandler;
+        if (h == null) {
+            h = new Handler(Looper.getMainLooper());
+            mainHandler = h;
+        }
+        return h;
+    }
+
+    private DownloadHistoryPortDialog() {}
+
+    public static void showBrowser(Context context) {
+        showInternal(context, 1, true);
+    }
+
+    public static void showForRank(Context context, int rank) {
+        showInternal(context, rank > 0 ? rank : 1, false);
+    }
+
+    private static Activity unwrapActivity(Context context) {
+        Context c = context;
+        while (c instanceof ContextWrapper) {
+            if (c instanceof Activity) return (Activity) c;
+            c = ((ContextWrapper) c).getBaseContext();
+        }
+        return null;
+    }
+
+    private static void showInternal(Context context, final int initialRank, final boolean startWithDrawerOpen) {
+        final Activity activity = unwrapActivity(context);
+        final Context dialogCtx = activity != null ? activity : context;
+        if (dialogCtx == null) return;
+
+        DownloadHistoryManager.ensureLoaded(dialogCtx);
+        final List<DownloadHistoryManager.HistoryEntry> allEntries =
+                DownloadHistoryManager.getEntries(dialogCtx);
+        if (allEntries.isEmpty()) {
+            Toast.makeText(dialogCtx, "Loading 485 download history entries...", Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        final Dialog dialog = new Dialog(dialogCtx);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        LinearLayout root = new LinearLayout(dialogCtx);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(Color.parseColor("#121318"));
+        root.setPadding(dp(dialogCtx, 12), dp(dialogCtx, 10), dp(dialogCtx, 12), dp(dialogCtx, 10));
+
+        // --- 1. TOP HEADER BAR ---
+        LinearLayout topBar = new LinearLayout(dialogCtx);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+
+        final TextView tvHeaderTitle = new TextView(dialogCtx);
+        tvHeaderTitle.setText("History Matcher (485)");
+        tvHeaderTitle.setTextColor(Color.WHITE);
+        tvHeaderTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        tvHeaderTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f);
+        topBar.addView(tvHeaderTitle, titleLp);
+
+        final TextView btnToggleBrowser = createPillButton(dialogCtx,
+                startWithDrawerOpen ? "Hide List ▲" : "Browse 485 ▼", "#2A2D3A", "#FFFFFF");
+        LinearLayout.LayoutParams toggleLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(dialogCtx, 30));
+        toggleLp.rightMargin = dp(dialogCtx, 6);
+        topBar.addView(btnToggleBrowser, toggleLp);
+
+        TextView btnReseed = createPillButton(dialogCtx, "Restore 485", "#1E3A2F", "#6BFFB8");
+        LinearLayout.LayoutParams reseedLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(dialogCtx, 30));
+        reseedLp.rightMargin = dp(dialogCtx, 6);
+        topBar.addView(btnReseed, reseedLp);
+
+        TextView btnClose = createPillButton(dialogCtx, "✕", "#2A2D3A", "#FF8A8A");
+        LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(
+                dp(dialogCtx, 32), dp(dialogCtx, 30));
+        topBar.addView(btnClose, closeLp);
+
+        root.addView(topBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // --- 2. COLLAPSIBLE 485-ENTRY BROWSER DRAWER ---
+        final LinearLayout browserDrawer = new LinearLayout(dialogCtx);
+        browserDrawer.setOrientation(LinearLayout.VERTICAL);
+        browserDrawer.setBackground(roundRect("#1A1C24", dp(dialogCtx, 8), "#2C3040"));
+        browserDrawer.setPadding(dp(dialogCtx, 8), dp(dialogCtx, 8), dp(dialogCtx, 8), dp(dialogCtx, 8));
+        browserDrawer.setVisibility(startWithDrawerOpen ? View.VISIBLE : View.GONE);
+        LinearLayout.LayoutParams drawerLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        drawerLp.topMargin = dp(dialogCtx, 8);
+
+        final EditText etFilterHistory = new EditText(dialogCtx);
+        etFilterHistory.setHint("Filter 485 items by name or #rank (e.g. Mean Girls, Superman, #84)...");
+        etFilterHistory.setHintTextColor(Color.parseColor("#77888898"));
+        etFilterHistory.setTextColor(Color.WHITE);
+        etFilterHistory.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        etFilterHistory.setSingleLine(true);
+        etFilterHistory.setBackground(roundRect("#101218", dp(dialogCtx, 6), "#33384A"));
+        etFilterHistory.setPadding(dp(dialogCtx, 10), dp(dialogCtx, 6), dp(dialogCtx, 10), dp(dialogCtx, 6));
+        browserDrawer.addView(etFilterHistory, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(dialogCtx, 34)));
+
+        HorizontalScrollView chipScroll = new HorizontalScrollView(dialogCtx);
+        chipScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout chipRow = new LinearLayout(dialogCtx);
+        chipRow.setOrientation(LinearLayout.HORIZONTAL);
+        chipRow.setPadding(0, dp(dialogCtx, 6), 0, dp(dialogCtx, 6));
+
+        final int[] activeFilterMode = new int[]{FILTER_ALL};
+        final String[] filterLabels = new String[]{
+                "All (485)",
+                "Same Name / Multi",
+                "Previews (<65MB)",
+                "Unverified",
+                "Verified ✓",
+                "TV Series (50)"
+        };
+        final TextView[] filterChips = new TextView[filterLabels.length];
+        for (int i = 0; i < filterLabels.length; i++) {
+            final int mode = i;
+            TextView chip = createPillButton(dialogCtx, filterLabels[i],
+                    i == 0 ? "#00C88C" : "#252836", i == 0 ? "#000000" : "#D0D4E0");
+            LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, dp(dialogCtx, 26));
+            cp.rightMargin = dp(dialogCtx, 6);
+            chipRow.addView(chip, cp);
+            filterChips[i] = chip;
+        }
+        chipScroll.addView(chipRow);
+        browserDrawer.addView(chipScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        ScrollView historyListScroll = new ScrollView(dialogCtx);
+        final LinearLayout historyListContainer = new LinearLayout(dialogCtx);
+        historyListContainer.setOrientation(LinearLayout.VERTICAL);
+        historyListScroll.addView(historyListContainer, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        browserDrawer.addView(historyListScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(dialogCtx, 155)));
+
+        root.addView(browserDrawer, drawerLp);
+
+        // --- 3. SELECTED HISTORY ENTRY CARD + PREV/NEXT NAVIGATION ---
+        LinearLayout entryCard = new LinearLayout(dialogCtx);
+        entryCard.setOrientation(LinearLayout.VERTICAL);
+        entryCard.setBackground(roundRect("#1B1E28", dp(dialogCtx, 8), "#32374A"));
+        entryCard.setPadding(dp(dialogCtx, 10), dp(dialogCtx, 8), dp(dialogCtx, 10), dp(dialogCtx, 8));
+        LinearLayout.LayoutParams entryCardLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        entryCardLp.topMargin = dp(dialogCtx, 8);
+
+        LinearLayout navRow = new LinearLayout(dialogCtx);
+        navRow.setOrientation(LinearLayout.HORIZONTAL);
+        navRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView btnPrevRank = createPillButton(dialogCtx, "◀ Prev", "#272B3A", "#FFFFFF");
+        navRow.addView(btnPrevRank, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(dialogCtx, 28)));
+
+        final TextView tvEntryRankTitle = new TextView(dialogCtx);
+        tvEntryRankTitle.setTextColor(Color.parseColor("#6BFFB8"));
+        tvEntryRankTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        tvEntryRankTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        tvEntryRankTitle.setGravity(Gravity.CENTER);
+        tvEntryRankTitle.setPadding(dp(dialogCtx, 8), 0, dp(dialogCtx, 8), 0);
+        navRow.addView(tvEntryRankTitle, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
+
+        TextView btnNextRank = createPillButton(dialogCtx, "Next ▶", "#272B3A", "#FFFFFF");
+        navRow.addView(btnNextRank, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(dialogCtx, 28)));
+
+        entryCard.addView(navRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final TextView tvEntryMeta = new TextView(dialogCtx);
+        tvEntryMeta.setTextColor(Color.parseColor("#D0D4E0"));
+        tvEntryMeta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        tvEntryMeta.setPadding(0, dp(dialogCtx, 4), 0, dp(dialogCtx, 2));
+        entryCard.addView(tvEntryMeta);
+
+        LinearLayout statusRow = new LinearLayout(dialogCtx);
+        statusRow.setOrientation(LinearLayout.HORIZONTAL);
+        statusRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        final TextView tvEntryMatchStatus = new TextView(dialogCtx);
+        tvEntryMatchStatus.setTextColor(Color.parseColor("#FFD166"));
+        tvEntryMatchStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        statusRow.addView(tvEntryMatchStatus, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
+
+        TextView btnMarkRemoved = createPillButton(dialogCtx, "Mark Removed", "#3A2226", "#FF9E9E");
+        statusRow.addView(btnMarkRemoved, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(dialogCtx, 24)));
+
+        entryCard.addView(statusRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        root.addView(entryCard, entryCardLp);
+
+        // --- 4. EXACT NAME SEARCH BAR ---
+        LinearLayout searchBar = new LinearLayout(dialogCtx);
+        searchBar.setOrientation(LinearLayout.HORIZONTAL);
+        searchBar.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams searchBarLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        searchBarLp.topMargin = dp(dialogCtx, 8);
+
+        final EditText etSearchCatalog = new EditText(dialogCtx);
+        etSearchCatalog.setHint("Exact movie/series name to search...");
+        etSearchCatalog.setHintTextColor(Color.parseColor("#77888898"));
+        etSearchCatalog.setTextColor(Color.WHITE);
+        etSearchCatalog.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        etSearchCatalog.setSingleLine(true);
+        etSearchCatalog.setBackground(roundRect("#1B1E28", dp(dialogCtx, 6), "#3A4058"));
+        etSearchCatalog.setPadding(dp(dialogCtx, 10), dp(dialogCtx, 6), dp(dialogCtx, 10), dp(dialogCtx, 6));
+        LinearLayout.LayoutParams searchInputLp = new LinearLayout.LayoutParams(
+                0, dp(dialogCtx, 36), 1.0f);
+        searchInputLp.rightMargin = dp(dialogCtx, 6);
+        searchBar.addView(etSearchCatalog, searchInputLp);
+
+        TextView btnSearchCatalog = createPillButton(dialogCtx, "Search Exact", "#00C88C", "#000000");
+        searchBar.addView(btnSearchCatalog, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(dialogCtx, 36)));
+
+        root.addView(searchBar, searchBarLp);
+
+        // --- 5. BUILT-IN TRAILER & STREAM PREVIEW VIDEO PLAYER ---
+        final LinearLayout videoPlayerBox = new LinearLayout(dialogCtx);
+        videoPlayerBox.setOrientation(LinearLayout.VERTICAL);
+        videoPlayerBox.setBackground(roundRect("#0B0C10", dp(dialogCtx, 8), "#00C88C"));
+        videoPlayerBox.setPadding(dp(dialogCtx, 8), dp(dialogCtx, 6), dp(dialogCtx, 8), dp(dialogCtx, 8));
+        videoPlayerBox.setVisibility(View.GONE);
+        LinearLayout.LayoutParams playerBoxLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        playerBoxLp.topMargin = dp(dialogCtx, 8);
+
+        LinearLayout playerHeader = new LinearLayout(dialogCtx);
+        playerHeader.setOrientation(LinearLayout.HORIZONTAL);
+        playerHeader.setGravity(Gravity.CENTER_VERTICAL);
+
+        final TextView tvPlayerStatus = new TextView(dialogCtx);
+        tvPlayerStatus.setTextColor(Color.parseColor("#6BFFB8"));
+        tvPlayerStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        tvPlayerStatus.setTypeface(Typeface.DEFAULT_BOLD);
+        playerHeader.addView(tvPlayerStatus, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
+
+        TextView btnClosePlayer = createPillButton(dialogCtx, "Stop Player ✕", "#2A2D3A", "#FF8A8A");
+        playerHeader.addView(btnClosePlayer, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(dialogCtx, 24)));
+        videoPlayerBox.addView(playerHeader);
+
+        FrameLayout videoFrame = new FrameLayout(dialogCtx);
+        videoFrame.setBackgroundColor(Color.BLACK);
+        LinearLayout.LayoutParams vfLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(dialogCtx, 195));
+        vfLp.topMargin = dp(dialogCtx, 4);
+
+        final VideoView videoView = new VideoView(dialogCtx);
+        FrameLayout.LayoutParams vvLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER);
+        videoFrame.addView(videoView, vvLp);
+        videoPlayerBox.addView(videoFrame, vfLp);
+
+        LinearLayout playerControls = new LinearLayout(dialogCtx);
+        playerControls.setOrientation(LinearLayout.HORIZONTAL);
+        playerControls.setGravity(Gravity.CENTER_VERTICAL);
+        playerControls.setPadding(0, dp(dialogCtx, 6), 0, 0);
+
+        final TextView btnPlayPause = createPillButton(dialogCtx, "Pause", "#272B3A", "#FFFFFF");
+        playerControls.addView(btnPlayPause, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(dialogCtx, 28)));
+
+        TextView btnRew = createPillButton(dialogCtx, "-15s", "#272B3A", "#D0D4E0");
+        LinearLayout.LayoutParams rewLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(dialogCtx, 28));
+        rewLp.leftMargin = dp(dialogCtx, 6);
+        playerControls.addView(btnRew, rewLp);
+
+        TextView btnFf = createPillButton(dialogCtx, "+30s", "#272B3A", "#D0D4E0");
+        LinearLayout.LayoutParams ffLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(dialogCtx, 28));
+        ffLp.leftMargin = dp(dialogCtx, 6);
+        playerControls.addView(btnFf, ffLp);
+
+        final SeekBar seekBar = new SeekBar(dialogCtx);
+        LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f);
+        sbLp.leftMargin = dp(dialogCtx, 6);
+        playerControls.addView(seekBar, sbLp);
+
+        final TextView tvTimePos = new TextView(dialogCtx);
+        tvTimePos.setTextColor(Color.parseColor("#B0B4C0"));
+        tvTimePos.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        tvTimePos.setText("0:00");
+        playerControls.addView(tvTimePos);
+
+        videoPlayerBox.addView(playerControls);
+        root.addView(videoPlayerBox, playerBoxLp);
+
+        // --- 6. CANDIDATE RESULTS SCROLL AREA ---
+        final TextView tvResultsHeader = new TextView(dialogCtx);
+        tvResultsHeader.setTextColor(Color.parseColor("#A0A6B8"));
+        tvResultsHeader.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        tvResultsHeader.setPadding(0, dp(dialogCtx, 6), 0, dp(dialogCtx, 4));
+        root.addView(tvResultsHeader);
+
+        ScrollView candidatesScroll = new ScrollView(dialogCtx);
+        final LinearLayout candidatesContainer = new LinearLayout(dialogCtx);
+        candidatesContainer.setOrientation(LinearLayout.VERTICAL);
+        candidatesScroll.addView(candidatesContainer, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams candScrollLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f);
+        root.addView(candidatesScroll, candScrollLp);
+
+        // --- STATE & CALLBACKS ---
+        final int[] currentRank = new int[]{Math.max(1, Math.min(allEntries.size(), initialRank))};
+        final int[] searchSeq = new int[]{0};
+        final boolean[] playerTracking = new boolean[]{false};
+
+        final Runnable updateSeekLoop = new Runnable() {
+            @Override
+            public void run() {
+                if (!playerTracking[0]) return;
+                try {
+                    if (videoView.isPlaying()) {
+                        int pos = videoView.getCurrentPosition();
+                        int dur = videoView.getDuration();
+                        if (dur > 0) {
+                            seekBar.setMax(dur);
+                            seekBar.setProgress(pos);
+                            tvTimePos.setText(formatMs(pos) + "/" + formatMs(dur));
+                        }
+                    }
+                } catch (Throwable ignored) {}
+                getMainHandler().postDelayed(this, 500L);
+            }
+        };
+
+        final Runnable stopVideoPlayer = new Runnable() {
+            @Override
+            public void run() {
+                playerTracking[0] = false;
+                try {
+                    videoView.stopPlayback();
+                } catch (Throwable ignored) {}
+                videoPlayerBox.setVisibility(View.GONE);
+            }
+        };
+
+        btnClosePlayer.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                stopVideoPlayer.run();
+            }
+        });
+
+        btnPlayPause.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                try {
+                    if (videoView.isPlaying()) {
+                        videoView.pause();
+                        btnPlayPause.setText("Play");
+                    } else {
+                        videoView.start();
+                        btnPlayPause.setText("Pause");
+                    }
+                } catch (Throwable ignored) {}
+            }
+        });
+
+        btnRew.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                try {
+                    int pos = Math.max(0, videoView.getCurrentPosition() - 15000);
+                    videoView.seekTo(pos);
+                } catch (Throwable ignored) {}
+            }
+        });
+
+        btnFf.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                try {
+                    int dur = videoView.getDuration();
+                    int pos = videoView.getCurrentPosition() + 30000;
+                    if (dur > 0) pos = Math.min(dur - 1000, pos);
+                    videoView.seekTo(Math.max(0, pos));
+                } catch (Throwable ignored) {}
+            }
+        });
+
+        seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar sb, int progress, boolean fromUser) {
+                if (fromUser) {
+                    try {
+                        videoView.seekTo(progress);
+                        tvTimePos.setText(formatMs(progress));
+                    } catch (Throwable ignored) {}
+                }
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar sb) {}
+
+            @Override
+            public void onStopTrackingTouch(SeekBar sb) {}
+        });
+
+        final Runnable[] refreshEntryHeaderRef = new Runnable[1];
+        final Runnable[] runCatalogSearchRef = new Runnable[1];
+        final Runnable[] rebuildHistoryDrawerListRef = new Runnable[1];
+
+        refreshEntryHeaderRef[0] = new Runnable() {
+            @Override
+            public void run() {
+                DownloadHistoryManager.HistoryEntry entry =
+                        DownloadHistoryManager.getEntryByRank(currentRank[0]);
+                if (entry == null) return;
+                DownloadHistoryManager.MatchRecord match =
+                        DownloadHistoryManager.getMatchRecord(entry.rank);
+
+                tvHeaderTitle.setText("History Matcher (#" + entry.rank + " / " + allEntries.size() + ")");
+                tvEntryRankTitle.setText("#" + entry.rank + " · " + entry.uiTitle);
+
+                StringBuilder meta = new StringBuilder();
+                meta.append("Exact Name: ").append(entry.cleanTitle);
+                if (!entry.disambiguationNote.isEmpty()) {
+                    meta.append("  (").append(entry.disambiguationNote).append(")");
+                }
+                meta.append("\nType: ").append(entry.type);
+                if (entry.resolution > 0) meta.append(" · ").append(entry.resolution).append("P");
+                if (entry.episodes > 1) meta.append(" · ").append(entry.episodes).append(" EPs");
+                meta.append(" · Size: ").append(entry.sizeText);
+                meta.append(" · Watch: ").append(entry.watchStatus);
+                if (entry.isPreviewCandidate) {
+                    meta.append(" · [SMALL SIZE / POSSIBLE PREVIEW]");
+                } else if (entry.isDuplicateName) {
+                    meta.append(" · [SAME-NAME / MULTI-ENTRY]");
+                }
+                tvEntryMeta.setText(meta.toString());
+
+                if (match != null && match.markedRemoved) {
+                    tvEntryMatchStatus.setText("Status: Marked as Removed from Catalog (Offline History Preserved)");
+                    tvEntryMatchStatus.setTextColor(Color.parseColor("#FF9E9E"));
+                } else if (match != null && !match.subjectId.isEmpty() && !match.subjectId.startsWith("ported_")) {
+                    String prefix = match.userConfirmed ? "✓ User Verified: " : "Auto-Matched: ";
+                    String yr = FileNameHelper.extractYear(match.releaseDate);
+                    tvEntryMatchStatus.setText(prefix + match.matchedTitle
+                            + (yr != null ? " (" + yr + ")" : "")
+                            + " [ID: " + CloudFrontPlayInfoClient.stripRankSuffix(match.subjectId) + "]"
+                            + (match.candidateCount > 1 ? " · " + match.candidateCount + " candidates" : ""));
+                    tvEntryMatchStatus.setTextColor(match.userConfirmed
+                            ? Color.parseColor("#6BFFB8")
+                            : Color.parseColor("#FFD166"));
+                } else {
+                    tvEntryMatchStatus.setText("Status: Unmatched — Select the right movie/series below");
+                    tvEntryMatchStatus.setTextColor(Color.parseColor("#FFB46B"));
+                }
+            }
+        };
+
+        runCatalogSearchRef[0] = new Runnable() {
+            @Override
+            public void run() {
+                final DownloadHistoryManager.HistoryEntry entry =
+                        DownloadHistoryManager.getEntryByRank(currentRank[0]);
+                if (entry == null) return;
+                final String query = etSearchCatalog.getText().toString().trim();
+                if (query.isEmpty()) return;
+
+                final int mySeq = ++searchSeq[0];
+                tvResultsHeader.setText("Searching MovieBox catalog for \"" + query + "\" (pictures & trailers)...");
+                candidatesContainer.removeAllViews();
+
+                ProgressBar spinner = new ProgressBar(dialogCtx);
+                LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(
+                        dp(dialogCtx, 36), dp(dialogCtx, 36));
+                spLp.gravity = Gravity.CENTER_HORIZONTAL;
+                spLp.topMargin = dp(dialogCtx, 20);
+                candidatesContainer.addView(spinner, spLp);
+
+                IO_POOL.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        final List<DownloadHistoryManager.CandidateSubject> candidates =
+                                DownloadHistoryManager.searchCatalog(query, 0, entry.altSearchTitle);
+                        // Enrich top 6 candidates immediately with stills gallery, trailer & file sizes
+                        int enrichCount = Math.min(6, candidates.size());
+                        for (int i = 0; i < enrichCount; i++) {
+                            if (searchSeq[0] != mySeq) return;
+                            DownloadHistoryManager.enrichCandidateDetails(candidates.get(i));
+                        }
+                        getMainHandler().post(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (searchSeq[0] != mySeq) return;
+                                candidatesContainer.removeAllViews();
+                                if (candidates.isEmpty()) {
+                                    tvResultsHeader.setText("No catalog matches found for \"" + query
+                                            + "\". Try editing the search name or mark as Removed.");
+                                    return;
+                                }
+                                tvResultsHeader.setText("Found " + candidates.size()
+                                        + " candidate(s) for \"" + query
+                                        + "\" — Compare pictures, file sizes & trailers:");
+
+                                DownloadHistoryManager.MatchRecord currentMatch =
+                                        DownloadHistoryManager.getMatchRecord(entry.rank);
+                                String activeSid = currentMatch != null
+                                        ? CloudFrontPlayInfoClient.stripRankSuffix(currentMatch.subjectId)
+                                        : "";
+
+                                for (int i = 0; i < candidates.size(); i++) {
+                                    final DownloadHistoryManager.CandidateSubject cand = candidates.get(i);
+                                    boolean isSelected = activeSid != null && activeSid.equals(cand.subjectId);
+                                    View card = buildCandidateCard(
+                                            dialogCtx,
+                                            entry,
+                                            cand,
+                                            candidates.size(),
+                                            isSelected,
+                                            videoPlayerBox,
+                                            tvPlayerStatus,
+                                            videoView,
+                                            btnPlayPause,
+                                            playerTracking,
+                                            updateSeekLoop,
+                                            refreshEntryHeaderRef[0],
+                                            rebuildHistoryDrawerListRef[0],
+                                            runCatalogSearchRef[0]);
+                                    candidatesContainer.addView(card);
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+        };
+
+        final Runnable selectRankAction = new Runnable() {
+            @Override
+            public void run() {
+                stopVideoPlayer.run();
+                refreshEntryHeaderRef[0].run();
+                DownloadHistoryManager.HistoryEntry entry =
+                        DownloadHistoryManager.getEntryByRank(currentRank[0]);
+                if (entry != null) {
+                    etSearchCatalog.setText(entry.cleanTitle);
+                    etSearchCatalog.setSelection(entry.cleanTitle.length());
+                    runCatalogSearchRef[0].run();
+                }
+            }
+        };
+
+        rebuildHistoryDrawerListRef[0] = new Runnable() {
+            @Override
+            public void run() {
+                historyListContainer.removeAllViews();
+                String q = etFilterHistory.getText().toString().trim().toLowerCase(Locale.US);
+                int mode = activeFilterMode[0];
+                int shown = 0;
+
+                for (int i = 0; i < allEntries.size(); i++) {
+                    final DownloadHistoryManager.HistoryEntry e = allEntries.get(i);
+                    DownloadHistoryManager.MatchRecord m = DownloadHistoryManager.getMatchRecord(e.rank);
+                    boolean isVerified = m != null && m.userConfirmed;
+                    boolean isMulti = e.isDuplicateName || (m != null && m.candidateCount > 1);
+
+                    if (mode == FILTER_SAME_NAME && !isMulti) continue;
+                    if (mode == FILTER_PREVIEWS && !e.isPreviewCandidate) continue;
+                    if (mode == FILTER_UNVERIFIED && isVerified) continue;
+                    if (mode == FILTER_VERIFIED && !isVerified) continue;
+                    if (mode == FILTER_SERIES && !e.isSeriesType()) continue;
+
+                    if (!q.isEmpty()) {
+                        String rankStr = "#" + e.rank;
+                        boolean matchRank = rankStr.equals(q) || String.valueOf(e.rank).equals(q);
+                        boolean matchTitle = e.uiTitle.toLowerCase(Locale.US).contains(q)
+                                || e.rawTitle.toLowerCase(Locale.US).contains(q)
+                                || e.cleanTitle.toLowerCase(Locale.US).contains(q);
+                        if (!matchRank && !matchTitle) continue;
+                    }
+
+                    TextView row = new TextView(dialogCtx);
+                    boolean isCurrent = e.rank == currentRank[0];
+                    String badge;
+                    if (m != null && m.markedRemoved) {
+                        badge = " [Removed]";
+                    } else if (isVerified) {
+                        badge = " [✓ Verified]";
+                    } else if (e.isPreviewCandidate) {
+                        badge = " [⚠ Preview? " + e.sizeText + "]";
+                    } else if (isMulti) {
+                        badge = " [⚠ Same-Name]";
+                    } else if (m != null && !m.subjectId.isEmpty()) {
+                        badge = " [Auto]";
+                    } else {
+                        badge = " [Unmatched]";
+                    }
+                    row.setText("#" + e.rank + " · " + e.uiTitle + " (" + e.sizeText + " · " + e.watchStatus + ")" + badge);
+                    row.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                    row.setTextColor(isCurrent ? Color.parseColor("#000000")
+                            : (isVerified ? Color.parseColor("#6BFFB8") : Color.parseColor("#E0E4F0")));
+                    row.setBackground(roundRect(isCurrent ? "#00C88C" : "#14161E", dp(dialogCtx, 5),
+                            isCurrent ? "#00C88C" : "#242836"));
+                    row.setPadding(dp(dialogCtx, 8), dp(dialogCtx, 6), dp(dialogCtx, 8), dp(dialogCtx, 6));
+                    LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    rLp.bottomMargin = dp(dialogCtx, 4);
+                    row.setOnClickListener(new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            currentRank[0] = e.rank;
+                            rebuildHistoryDrawerListRef[0].run();
+                            selectRankAction.run();
+                        }
+                    });
+                    historyListContainer.addView(row, rLp);
+                    shown++;
+                }
+            }
+        };
+
+        for (int i = 0; i < filterChips.length; i++) {
+            final int mode = i;
+            filterChips[i].setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    activeFilterMode[0] = mode;
+                    for (int k = 0; k < filterChips.length; k++) {
+                        boolean sel = (k == mode);
+                        filterChips[k].setBackground(roundRect(
+                                sel ? "#00C88C" : "#252836", dp(dialogCtx, 14), sel ? "#00C88C" : "#353A4C"));
+                        filterChips[k].setTextColor(sel ? Color.BLACK : Color.parseColor("#D0D4E0"));
+                    }
+                    rebuildHistoryDrawerListRef[0].run();
+                }
+            });
+        }
+
+        etFilterHistory.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                rebuildHistoryDrawerListRef[0].run();
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {}
+        });
+
+        btnToggleBrowser.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (browserDrawer.getVisibility() == View.VISIBLE) {
+                    browserDrawer.setVisibility(View.GONE);
+                    btnToggleBrowser.setText("Browse 485 ▼");
+                } else {
+                    browserDrawer.setVisibility(View.VISIBLE);
+                    btnToggleBrowser.setText("Hide List ▲");
+                    rebuildHistoryDrawerListRef[0].run();
+                }
+            }
+        });
+
+        btnReseed.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Toast.makeText(dialogCtx, "Restoring all 485 entries into Download History...", Toast.LENGTH_SHORT).show();
+                IO_POOL.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        DownloadHistoryManager.ensureSeeded(dialogCtx, true);
+                        getMainHandler().post(new Runnable() {
+                            @Override
+                            public void run() {
+                                Toast.makeText(dialogCtx, "All 485 history entries restored!", Toast.LENGTH_SHORT).show();
+                            }
+                        });
+                    }
+                });
+            }
+        });
+
+        btnClose.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                stopVideoPlayer.run();
+                dialog.dismiss();
+            }
+        });
+
+        btnPrevRank.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (currentRank[0] > 1) {
+                    currentRank[0]--;
+                } else {
+                    currentRank[0] = allEntries.size();
+                }
+                if (browserDrawer.getVisibility() == View.VISIBLE) {
+                    rebuildHistoryDrawerListRef[0].run();
+                }
+                selectRankAction.run();
+            }
+        });
+
+        btnNextRank.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (currentRank[0] < allEntries.size()) {
+                    currentRank[0]++;
+                } else {
+                    currentRank[0] = 1;
+                }
+                if (browserDrawer.getVisibility() == View.VISIBLE) {
+                    rebuildHistoryDrawerListRef[0].run();
+                }
+                selectRankAction.run();
+            }
+        });
+
+        btnMarkRemoved.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                DownloadHistoryManager.markEntryAsRemoved(dialogCtx, currentRank[0]);
+                refreshEntryHeaderRef[0].run();
+                if (browserDrawer.getVisibility() == View.VISIBLE) {
+                    rebuildHistoryDrawerListRef[0].run();
+                }
+                Toast.makeText(dialogCtx,
+                        "Marked #" + currentRank[0] + " as Removed (Offline History Preserved)",
+                        Toast.LENGTH_SHORT).show();
+            }
+        });
+
+        btnSearchCatalog.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                runCatalogSearchRef[0].run();
+            }
+        });
+
+        dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override
+            public void onDismiss(DialogInterface d) {
+                stopVideoPlayer.run();
+            }
+        });
+
+        dialog.setContentView(root);
+        Window win = dialog.getWindow();
+        if (win != null) {
+            DisplayMetrics dm = dialogCtx.getResources().getDisplayMetrics();
+            WindowManager.LayoutParams wlp = win.getAttributes();
+            wlp.width = (int) (dm.widthPixels * 0.96f);
+            wlp.height = (int) (dm.heightPixels * 0.92f);
+            win.setAttributes(wlp);
+            win.setBackgroundDrawable(roundRect("#121318", dp(dialogCtx, 12), "#2C3040"));
+        }
+
+        rebuildHistoryDrawerListRef[0].run();
+        selectRankAction.run();
+        dialog.show();
+    }
+
+    private static View buildCandidateCard(
+            final Context ctx,
+            final DownloadHistoryManager.HistoryEntry entry,
+            final DownloadHistoryManager.CandidateSubject cand,
+            final int totalCandidates,
+            final boolean isCurrentlyLinked,
+            final LinearLayout videoPlayerBox,
+            final TextView tvPlayerStatus,
+            final VideoView videoView,
+            final TextView btnPlayPause,
+            final boolean[] playerTracking,
+            final Runnable updateSeekLoop,
+            final Runnable refreshHeader,
+            final Runnable rebuildDrawer,
+            final Runnable rerunSearch) {
+
+        LinearLayout card = new LinearLayout(ctx);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(roundRect(
+                isCurrentlyLinked ? "#162922" : "#1A1D26",
+                dp(ctx, 8),
+                isCurrentlyLinked ? "#00C88C" : "#2E3346"));
+        card.setPadding(dp(ctx, 10), dp(ctx, 8), dp(ctx, 10), dp(ctx, 10));
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        cardLp.bottomMargin = dp(ctx, 10);
+        card.setLayoutParams(cardLp);
+
+        // 1. Title + Type Badge + Exact Match Badge
+        LinearLayout titleRow = new LinearLayout(ctx);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView tvBadge = new TextView(ctx);
+        boolean isExactName = cand.title.equalsIgnoreCase(entry.cleanTitle)
+                || (!entry.altSearchTitle.isEmpty() && cand.title.equalsIgnoreCase(entry.altSearchTitle));
+        tvBadge.setText(cand.getTypeBadge() + (isExactName ? " · EXACT NAME" : ""));
+        tvBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        tvBadge.setTypeface(Typeface.DEFAULT_BOLD);
+        tvBadge.setTextColor(Color.BLACK);
+        tvBadge.setBackground(roundRect(isExactName ? "#6BFFB8" : "#FFD166", dp(ctx, 4), "#00000000"));
+        tvBadge.setPadding(dp(ctx, 6), dp(ctx, 2), dp(ctx, 6), dp(ctx, 2));
+        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        badgeLp.rightMargin = dp(ctx, 6);
+        titleRow.addView(tvBadge, badgeLp);
+
+        TextView tvTitle = new TextView(ctx);
+        String yr = cand.getYear();
+        tvTitle.setText(cand.title + (!yr.isEmpty() ? " (" + yr + ")" : "")
+                + (isCurrentlyLinked ? "  ✓ LINKED" : ""));
+        tvTitle.setTextColor(Color.WHITE);
+        tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        titleRow.addView(tvTitle, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
+
+        card.addView(titleRow);
+
+        // 2. Metadata Row (Release Date, Rating, Duration, Episodes, Genre, Country)
+        final TextView tvSubMeta = new TextView(ctx);
+        tvSubMeta.setTextColor(Color.parseColor("#B8C0D4"));
+        tvSubMeta.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        tvSubMeta.setPadding(0, dp(ctx, 4), 0, dp(ctx, 2));
+        updateCandidateMetaText(tvSubMeta, entry, cand);
+        card.addView(tvSubMeta);
+
+        // 3. Horizontal Scrollable Pictures Strip (Cover Poster + Stills Gallery)
+        HorizontalScrollView picScroll = new HorizontalScrollView(ctx);
+        picScroll.setHorizontalScrollBarEnabled(true);
+        final LinearLayout picStrip = new LinearLayout(ctx);
+        picStrip.setOrientation(LinearLayout.HORIZONTAL);
+        picStrip.setPadding(0, dp(ctx, 6), 0, dp(ctx, 6));
+        picScroll.addView(picStrip);
+        card.addView(picScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        populatePicturesStrip(ctx, picStrip, cand);
+
+        // 4. Synopsis / Description
+        final TextView tvDesc = new TextView(ctx);
+        tvDesc.setTextColor(Color.parseColor("#949CB0"));
+        tvDesc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        tvDesc.setMaxLines(3);
+        tvDesc.setEllipsize(TextUtils.TruncateAt.END);
+        if (!cand.description.isEmpty()) {
+            tvDesc.setText(cand.description);
+        } else {
+            tvDesc.setText("Tap 'Load More Pictures & Sizes' or 'Watch Trailer' to inspect full details.");
+        }
+        card.addView(tvDesc);
+
+        // 5. Action Buttons Row 1: Watch Trailer / Preview Stream / Load Stills & Sizes
+        LinearLayout mediaRow = new LinearLayout(ctx);
+        mediaRow.setOrientation(LinearLayout.HORIZONTAL);
+        mediaRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams mediaRowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        mediaRowLp.topMargin = dp(ctx, 6);
+
+        TextView btnWatchTrailer = createPillButton(ctx, "▶ Watch Trailer", "#243B55", "#7CC6FF");
+        LinearLayout.LayoutParams wtLp = new LinearLayout.LayoutParams(
+                0, dp(ctx, 30), 1.0f);
+        wtLp.rightMargin = dp(ctx, 6);
+        mediaRow.addView(btnWatchTrailer, wtLp);
+
+        TextView btnPreviewStream = createPillButton(ctx, "▶ Preview Stream", "#2D264C", "#D4B2FF");
+        LinearLayout.LayoutParams psLp = new LinearLayout.LayoutParams(
+                0, dp(ctx, 30), 1.0f);
+        psLp.rightMargin = dp(ctx, 6);
+        mediaRow.addView(btnPreviewStream, psLp);
+
+        TextView btnLoadDetails = createPillButton(ctx, "Pictures & Sizes", "#272B3A", "#D0D4E0");
+        mediaRow.addView(btnLoadDetails, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 30)));
+
+        card.addView(mediaRow, mediaRowLp);
+
+        // 6. Action Buttons Row 2: Select Match (Keep Deleted History) / Select & Re-download
+        LinearLayout selectRow = new LinearLayout(ctx);
+        selectRow.setOrientation(LinearLayout.HORIZONTAL);
+        selectRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams selectRowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        selectRowLp.topMargin = dp(ctx, 6);
+
+        TextView btnSelectKeep = createPillButton(ctx,
+                isCurrentlyLinked ? "✓ Selected Match (Verified)" : "✓ Select This Match",
+                "#00C88C", "#000000");
+        LinearLayout.LayoutParams skLp = new LinearLayout.LayoutParams(
+                0, dp(ctx, 32), 1.0f);
+        skLp.rightMargin = dp(ctx, 6);
+        selectRow.addView(btnSelectKeep, skLp);
+
+        TextView btnSelectRedownload = createPillButton(ctx,
+                "⬇ Select & Re-download", "#FF8C42", "#000000");
+        selectRow.addView(btnSelectRedownload, new LinearLayout.LayoutParams(
+                0, dp(ctx, 32), 1.0f));
+
+        card.addView(selectRow, selectRowLp);
+
+        // Button Listeners
+        btnLoadDetails.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Toast.makeText(ctx, "Loading full pictures, trailer & file sizes...", Toast.LENGTH_SHORT).show();
+                IO_POOL.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        DownloadHistoryManager.enrichCandidateDetails(cand);
+                        getMainHandler().post(new Runnable() {
+                            @Override
+                            public void run() {
+                                updateCandidateMetaText(tvSubMeta, entry, cand);
+                                if (!cand.description.isEmpty()) {
+                                    tvDesc.setText(cand.description);
+                                }
+                                populatePicturesStrip(ctx, picStrip, cand);
+                            }
+                        });
+                    }
+                });
+            }
+        });
+
+        btnWatchTrailer.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                videoPlayerBox.setVisibility(View.VISIBLE);
+                tvPlayerStatus.setText("Loading trailer for " + cand.title + "...");
+                IO_POOL.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        String tUrl = cand.trailerUrl;
+                        if (tUrl == null || tUrl.isEmpty()) {
+                            JSONObject va = CloudFrontPlayInfoClient.fetchTrailerVideoAddress(cand.subjectId);
+                            if (va != null) {
+                                tUrl = va.optString("url", "");
+                                cand.trailerUrl = tUrl;
+                            }
+                        }
+                        final String finalTrailerUrl = tUrl;
+                        getMainHandler().post(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (finalTrailerUrl != null && !finalTrailerUrl.isEmpty()) {
+                                    startVideoPlayback(
+                                            ctx,
+                                            videoView,
+                                            tvPlayerStatus,
+                                            btnPlayPause,
+                                            playerTracking,
+                                            updateSeekLoop,
+                                            "Trailer: " + cand.title + " (" + cand.getYear() + ")",
+                                            finalTrailerUrl);
+                                } else {
+                                    // Fallback to stream preview via DashServer if catalog item has no separate trailer
+                                    int se = cand.subjectType == 2 ? 1 : 0;
+                                    int ep = cand.subjectType == 2 ? 1 : 0;
+                                    String streamUrl = DashServer.buildUrl(cand.subjectId, se, ep, 480, 0L, "");
+                                    startVideoPlayback(
+                                            ctx,
+                                            videoView,
+                                            tvPlayerStatus,
+                                            btnPlayPause,
+                                            playerTracking,
+                                            updateSeekLoop,
+                                            "No separate trailer — Playing Stream Preview: " + cand.title,
+                                            streamUrl);
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+        });
+
+        btnPreviewStream.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                videoPlayerBox.setVisibility(View.VISIBLE);
+                int se = cand.subjectType == 2 ? 1 : 0;
+                int ep = cand.subjectType == 2 ? 1 : 0;
+                int res = entry.resolution > 0 ? Math.min(entry.resolution, 720) : 480;
+                String streamUrl = DashServer.buildUrl(cand.subjectId, se, ep, res, 0L, "");
+                startVideoPlayback(
+                        ctx,
+                        videoView,
+                        tvPlayerStatus,
+                        btnPlayPause,
+                        playerTracking,
+                        updateSeekLoop,
+                        "Stream Preview (" + res + "P): " + cand.title + " (" + cand.getYear() + ")",
+                        streamUrl);
+            }
+        });
+
+        btnSelectKeep.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                DownloadHistoryManager.applyMatchToEntry(ctx, entry.rank, cand, totalCandidates, true);
+                refreshHeader.run();
+                rebuildDrawer.run();
+                rerunSearch.run();
+                Toast.makeText(ctx,
+                        "Linked #" + entry.rank + " to " + cand.title + " (" + cand.getYear() + ")!",
+                        Toast.LENGTH_SHORT).show();
+            }
+        });
+
+        btnSelectRedownload.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                DownloadHistoryManager.applyMatchToEntry(ctx, entry.rank, cand, totalCandidates, true);
+                boolean started = DownloadHistoryManager.triggerRedownload(ctx, entry.rank);
+                refreshHeader.run();
+                rebuildDrawer.run();
+                Toast.makeText(ctx,
+                        started
+                                ? ("Started downloading " + cand.title + " (" + (entry.resolution > 0 ? entry.resolution + "P" : "720P") + ")!")
+                                : ("Linked #" + entry.rank + " to " + cand.title),
+                        Toast.LENGTH_SHORT).show();
+            }
+        });
+
+        return card;
+    }
+
+    private static void updateCandidateMetaText(
+            TextView tvSubMeta,
+            DownloadHistoryManager.HistoryEntry entry,
+            DownloadHistoryManager.CandidateSubject cand) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("Release: ").append(cand.releaseDate.isEmpty() ? "Unknown" : cand.releaseDate);
+        if (!cand.imdbRate.isEmpty()) sb.append(" · ★ ").append(cand.imdbRate);
+        if (cand.durationSeconds > 0) {
+            int mins = cand.durationSeconds / 60;
+            sb.append(" · ").append(mins).append(" min");
+        }
+        if (cand.totalEpisodes > 0 && cand.subjectType == 2) {
+            sb.append(" · ").append(cand.totalEpisodes).append(" EPs");
+        }
+        if (!cand.countryName.isEmpty()) sb.append(" · ").append(cand.countryName);
+        if (!cand.genre.isEmpty()) sb.append(" · ").append(cand.genre);
+        sb.append("\nHistory Size: ").append(entry.sizeText);
+        if (entry.resolution > 0) sb.append(" (").append(entry.resolution).append("P)");
+        if (!cand.resolutionSummary.isEmpty()) {
+            sb.append("  |  Catalog Sizes: ").append(cand.resolutionSummary);
+        }
+        tvSubMeta.setText(sb.toString());
+    }
+
+    private static void populatePicturesStrip(
+            final Context ctx,
+            LinearLayout picStrip,
+            final DownloadHistoryManager.CandidateSubject cand) {
+        picStrip.removeAllViews();
+        if (cand.pictureUrls.isEmpty() && !cand.coverUrl.isEmpty()) {
+            cand.pictureUrls.add(cand.coverUrl);
+        }
+        for (int i = 0; i < cand.pictureUrls.size(); i++) {
+            final String imgUrl = cand.pictureUrls.get(i);
+            final ImageView iv = new ImageView(ctx);
+            int w = (i == 0) ? dp(ctx, 82) : dp(ctx, 130);
+            int h = dp(ctx, 110);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(w, h);
+            lp.rightMargin = dp(ctx, 6);
+            iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            iv.setBackground(roundRect("#101218", dp(ctx, 4), "#2C3040"));
+            iv.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showFullScreenImageDialog(ctx, cand.title + " (" + cand.getYear() + ")", imgUrl);
+                }
+            });
+            picStrip.addView(iv, lp);
+            loadImageAsync(imgUrl, iv);
+        }
+    }
+
+    private static void showFullScreenImageDialog(Context ctx, String title, String imageUrl) {
+        final Dialog d = new Dialog(ctx);
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = new LinearLayout(ctx);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundColor(Color.parseColor("#0D0E12"));
+        box.setPadding(dp(ctx, 10), dp(ctx, 10), dp(ctx, 10), dp(ctx, 10));
+
+        LinearLayout header = new LinearLayout(ctx);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView tv = new TextView(ctx);
+        tv.setText(title);
+        tv.setTextColor(Color.WHITE);
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        header.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
+
+        TextView close = createPillButton(ctx, "Close ✕", "#2A2D3A", "#FF8A8A");
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                d.dismiss();
+            }
+        });
+        header.addView(close, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 28)));
+        box.addView(header);
+
+        ImageView fullIv = new ImageView(ctx);
+        fullIv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        LinearLayout.LayoutParams ivLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 420));
+        ivLp.topMargin = dp(ctx, 8);
+        box.addView(fullIv, ivLp);
+        loadImageAsync(imageUrl, fullIv);
+
+        d.setContentView(box);
+        Window win = d.getWindow();
+        if (win != null) {
+            DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+            WindowManager.LayoutParams wlp = win.getAttributes();
+            wlp.width = (int) (dm.widthPixels * 0.94f);
+            wlp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+            win.setAttributes(wlp);
+        }
+        d.show();
+    }
+
+    private static void startVideoPlayback(
+            final Context ctx,
+            final VideoView videoView,
+            final TextView tvPlayerStatus,
+            final TextView btnPlayPause,
+            final boolean[] playerTracking,
+            final Runnable updateSeekLoop,
+            final String label,
+            final String url) {
+        try {
+            playerTracking[0] = false;
+            videoView.stopPlayback();
+            tvPlayerStatus.setText("Buffering " + label + "...");
+            btnPlayPause.setText("Pause");
+            videoView.setVideoURI(Uri.parse(url));
+            videoView.setOnPreparedListener(new MediaPlayer.OnPreparedListener() {
+                @Override
+                public void onPrepared(MediaPlayer mp) {
+                    tvPlayerStatus.setText("Playing " + label);
+                    videoView.start();
+                    playerTracking[0] = true;
+                    getMainHandler().post(updateSeekLoop);
+                }
+            });
+            videoView.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+                @Override
+                public boolean onError(MediaPlayer mp, int what, int extra) {
+                    tvPlayerStatus.setText("Preview playback error (" + what + ") for " + label);
+                    return true;
+                }
+            });
+            videoView.requestFocus();
+        } catch (Throwable t) {
+            tvPlayerStatus.setText("Unable to start preview: " + t.getMessage());
+        }
+    }
+
+    private static void loadImageAsync(final String url, final ImageView target) {
+        if (url == null || url.isEmpty() || target == null) return;
+        target.setTag(url);
+        Bitmap cached = BITMAP_CACHE.get(url);
+        if (cached != null && !cached.isRecycled()) {
+            target.setImageBitmap(cached);
+            return;
+        }
+        IO_POOL.execute(new Runnable() {
+            @Override
+            public void run() {
+                HttpURLConnection conn = null;
+                try {
+                    conn = (HttpURLConnection) new URL(url).openConnection();
+                    conn.setConnectTimeout(5000);
+                    conn.setReadTimeout(5000);
+                    conn.setRequestProperty("User-Agent", "Mozilla/5.0");
+                    int code = conn.getResponseCode();
+                    if (code >= 200 && code < 300) {
+                        InputStream in = conn.getInputStream();
+                        try {
+                            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                            byte[] buf = new byte[8192];
+                            int n;
+                            while ((n = in.read(buf)) > 0) {
+                                bos.write(buf, 0, n);
+                            }
+                            byte[] bytes = bos.toByteArray();
+                            BitmapFactory.Options opts = new BitmapFactory.Options();
+                            opts.inPreferredConfig = Bitmap.Config.RGB_565;
+                            final Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+                            if (bmp != null) {
+                                BITMAP_CACHE.put(url, bmp);
+                                getMainHandler().post(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        if (url.equals(target.getTag())) {
+                                            target.setImageBitmap(bmp);
+                                        }
+                                    }
+                                });
+                            }
+                        } finally {
+                            in.close();
+                        }
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+            }
+        });
+    }
+
+    private static TextView createPillButton(Context ctx, String text, String bgHex, String fgHex) {
+        TextView tv = new TextView(ctx);
+        tv.setText(text);
+        tv.setTextColor(Color.parseColor(fgHex));
+        tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setGravity(Gravity.CENTER);
+        tv.setPadding(dp(ctx, 10), dp(ctx, 4), dp(ctx, 10), dp(ctx, 4));
+        tv.setBackground(roundRect(bgHex, dp(ctx, 6), "#383E52"));
+        return tv;
+    }
+
+    private static GradientDrawable roundRect(String fillHex, int radiusPx, String strokeHex) {
+        GradientDrawable gd = new GradientDrawable();
+        gd.setColor(Color.parseColor(fillHex));
+        gd.setCornerRadius(radiusPx);
+        if (strokeHex != null && !strokeHex.isEmpty()) {
+            gd.setStroke(2, Color.parseColor(strokeHex));
+        }
+        return gd;
+    }
+
+    private static String formatMs(int ms) {
+        int totalSec = Math.max(0, ms / 1000);
+        int mins = totalSec / 60;
+        int secs = totalSec % 60;
+        return String.format(Locale.US, "%d:%02d", Integer.valueOf(mins), Integer.valueOf(secs));
+    }
+
+    private static int dp(Context context, int dp) {
+        return (int) TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, dp, context.getResources().getDisplayMetrics());
+    }
+}

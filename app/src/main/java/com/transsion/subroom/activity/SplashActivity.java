@@ -58,6 +58,10 @@ public final class SplashActivity extends AppCompatActivity {
         return hx.FileNameHelper.dispatch(query);
     }
 
+    public static final void X(Object a, Object b, Object c) {
+        hx.DownloadHistoryManager.dispatchHook(a, b, c);
+    }
+
     public void onBackPressed() {
     }
 

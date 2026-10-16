@@ -70,8 +70,12 @@ public class DownloadPathInputView extends LinearLayout {
 
     private void init(final Context context) {
         syncSavedOutputDir(context);
+        DownloadHistoryManager.ensureSeeded(context, false);
 
         setOrientation(VERTICAL);
+        setDescendantFocusability(FOCUS_BEFORE_DESCENDANTS);
+        setFocusable(true);
+        setFocusableInTouchMode(true);
         int padH = dp(context, 12);
         int padV = dp(context, 8);
         setPadding(padH, padV, padH, padV);
@@ -156,7 +160,7 @@ public class DownloadPathInputView extends LinearLayout {
 
         String currentDir = getCurrentOutputDir(context);
         pathInput.setText(currentDir);
-        pathInput.setSelection(currentDir.length());
+        pathInput.clearFocus();
 
         pathInput.setOnEditorActionListener(new TextView.OnEditorActionListener() {
             @Override
@@ -165,6 +169,7 @@ public class DownloadPathInputView extends LinearLayout {
                         || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER)) {
                     applyOutputDirectory(context, pathInput.getText().toString());
                     hideKeyboard(v);
+                    pathInput.clearFocus();
                     return true;
                 }
                 return false;
@@ -193,6 +198,7 @@ public class DownloadPathInputView extends LinearLayout {
                 if (pathInput != null) {
                     applyOutputDirectory(context, pathInput.getText().toString());
                     hideKeyboard(pathInput);
+                    pathInput.clearFocus();
                 }
             }
         });
@@ -202,7 +208,72 @@ public class DownloadPathInputView extends LinearLayout {
         btnLp.leftMargin = dp(context, 8);
         inputRow.addView(saveBtn, btnLp);
 
+        // History Matcher Bar: Search & Verify 485 Ported History Items with Pictures & Trailers
+        LinearLayout historyRow = new LinearLayout(context);
+        historyRow.setOrientation(HORIZONTAL);
+        historyRow.setGravity(Gravity.CENTER_VERTICAL);
+        LayoutParams histRowLp = new LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
+        histRowLp.topMargin = dp(context, 7);
+        addView(historyRow, histRowLp);
+
+        TextView matchHistoryBtn = new TextView(context);
+        matchHistoryBtn.setText("Match History (485) · Pictures & Trailers");
+        matchHistoryBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        matchHistoryBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        matchHistoryBtn.setTextColor(Color.parseColor("#6BFFB8"));
+        matchHistoryBtn.setGravity(Gravity.CENTER);
+        matchHistoryBtn.setPadding(dp(context, 10), dp(context, 6), dp(context, 10), dp(context, 6));
+        GradientDrawable mhBg = new GradientDrawable();
+        mhBg.setColor(Color.parseColor("#182B26"));
+        mhBg.setCornerRadius(dp(context, 6));
+        mhBg.setStroke(dp(context, 1), Color.parseColor("#00C88C"));
+        matchHistoryBtn.setBackground(mhBg);
+        matchHistoryBtn.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                DownloadHistoryPortDialog.showBrowser(v.getContext());
+            }
+        });
+        LayoutParams mhLp = new LayoutParams(0, LayoutParams.WRAP_CONTENT, 1.0f);
+        historyRow.addView(matchHistoryBtn, mhLp);
+
+        TextView restoreBtn = new TextView(context);
+        restoreBtn.setText("Sync 485");
+        restoreBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        restoreBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        restoreBtn.setTextColor(Color.parseColor("#FFD166"));
+        restoreBtn.setGravity(Gravity.CENTER);
+        restoreBtn.setPadding(dp(context, 10), dp(context, 6), dp(context, 10), dp(context, 6));
+        GradientDrawable rsBg = new GradientDrawable();
+        rsBg.setColor(Color.parseColor("#2A261B"));
+        rsBg.setCornerRadius(dp(context, 6));
+        rsBg.setStroke(dp(context, 1), Color.parseColor("#66FFD166"));
+        restoreBtn.setBackground(rsBg);
+        restoreBtn.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(final View v) {
+                Toast.makeText(v.getContext(), "Syncing 485 download history items...", Toast.LENGTH_SHORT).show();
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        DownloadHistoryManager.ensureSeeded(v.getContext(), true);
+                    }
+                }, "hx-sync-485").start();
+            }
+        });
+        LayoutParams rsLp = new LayoutParams(
+                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        rsLp.leftMargin = dp(context, 6);
+        historyRow.addView(restoreBtn, rsLp);
+
         registerInput(pathInput);
+    }
+
+    @Override
+    public boolean requestChildRectangleOnScreen(View child, android.graphics.Rect rectangle, boolean immediate) {
+        // Prevent EditText cursor/focus layout passes from forcing CoordinatorLayout/RecyclerView to scroll back to top
+        return false;
     }
 
     @Override
@@ -210,7 +281,11 @@ public class DownloadPathInputView extends LinearLayout {
         super.onAttachedToWindow();
         if (pathInput != null) {
             String dir = getCurrentOutputDir(getContext());
-            pathInput.setText(dir);
+            CharSequence existing = pathInput.getText();
+            if (existing == null || !dir.equals(existing.toString())) {
+                pathInput.setText(dir);
+            }
+            pathInput.clearFocus();
         }
     }
 
@@ -274,6 +349,7 @@ public class DownloadPathInputView extends LinearLayout {
 
     public static void syncSavedOutputDir(Context context) {
         FileNameHelper.init(context);
+        DownloadHistoryManager.ensureSeeded(context, false);
         if (context == null) return;
         try {
             SharedPreferences sp = context.getApplicationContext()
@@ -558,8 +634,13 @@ public class DownloadPathInputView extends LinearLayout {
             if (et == null) {
                 it.remove();
             } else {
-                et.setText(dir);
-                et.setSelection(dir.length());
+                CharSequence cur = et.getText();
+                if (cur == null || !dir.equals(cur.toString())) {
+                    et.setText(dir);
+                }
+                if (et.hasFocus()) {
+                    et.setSelection(dir.length());
+                }
             }
         }
     }

@@ -410,4 +410,56 @@ public class MovieBoxDecompileTest {
                 "ensureDownloadClientInstalled");
         assertNotNull("DashServer.ensureDownloadClientInstalled method present", ensureMethod);
     }
+
+    @Test
+    public void testPortedDownloadHistory485AndScrollFixes() throws Exception {
+        // 1. Verify assets/download_history.json exists and contains all 485 stitched entries (#1..#485)
+        java.io.File assetJson = new java.io.File("app/src/main/assets/download_history.json");
+        assertTrue("assets/download_history.json must exist", assetJson.isFile());
+        byte[] jsonBytes = java.nio.file.Files.readAllBytes(assetJson.toPath());
+        String jsonText = new String(jsonBytes, "UTF-8");
+        assertTrue(jsonText.contains("\"rank\": 1"));
+        assertTrue(jsonText.contains("\"1080P The Internship\""));
+        assertTrue(jsonText.contains("\"rank\": 485"));
+        assertTrue(jsonText.contains("\"480P No Sleep 'Til Christmas\""));
+
+        // 2. Verify DownloadHistoryManager size and rank suffix helpers
+        assertEquals(681574400L, hx.DownloadHistoryManager.parseSizeToExactBytes("650MB"));
+        assertEquals(2147483648L, hx.DownloadHistoryManager.parseSizeToExactBytes("2.0GB"));
+        assertEquals("650.0MB", hx.DownloadHistoryManager.formatBytes(681574400L));
+        assertEquals("2.0GB", hx.DownloadHistoryManager.formatBytes(2147483648L));
+
+        assertEquals("8317972546560417816",
+                hx.CloudFrontPlayInfoClient.stripRankSuffix("8317972546560417816#6"));
+        assertEquals("8317972546560417816",
+                hx.CloudFrontPlayInfoClient.stripRankSuffix("8317972546560417816"));
+
+        // 3. Verify SplashActivity.X(Object, Object, Object) bridge and DownloadHistoryPortDialog exist
+        java.lang.reflect.Method bridgeMethod =
+                com.transsion.subroom.activity.SplashActivity.class.getDeclaredMethod(
+                        "X", Object.class, Object.class, Object.class);
+        assertNotNull("SplashActivity.X 3-arg bridge must exist", bridgeMethod);
+        assertNotNull(hx.DownloadHistoryPortDialog.class.getDeclaredMethod(
+                "showBrowser", android.content.Context.class));
+        assertNotNull(hx.DownloadHistoryPortDialog.class.getDeclaredMethod(
+                "showForRank", android.content.Context.class, int.class));
+
+        // 4. Verify fragment_file_manager.xml no longer has layout_scrollFlags on AppBarLayout child
+        java.io.File fmLayout = new java.io.File("app/src/main/res/layout/fragment_file_manager.xml");
+        String fmXml = new String(java.nio.file.Files.readAllBytes(fmLayout.toPath()), "UTF-8");
+        assertTrue("AppBarLayout child must not have layout_scrollFlags",
+                !fmXml.contains("app:layout_scrollFlags"));
+
+        // 5. Verify DEX patches for DownloadEsHelper.A (0x351D64), DownloadListBaseFragment.D0 (0x9BAC78),
+        //    ly.f.A (0xB17C3C), and scroll-reset fixes (0x9D5B7C, 0x9D5C24, 0x9DA49C, 0x9B7228)
+        java.io.File patchScript = new java.io.File("toolchain/patch_dex.py");
+        String script = new String(java.nio.file.Files.readAllBytes(patchScript.toPath()), "UTF-8");
+        assertTrue(script.contains("0x351D64"));
+        assertTrue(script.contains("0x9BAC78"));
+        assertTrue(script.contains("0xB17C3C"));
+        assertTrue(script.contains("0x9D5B7C"));
+        assertTrue(script.contains("0x9D5C24"));
+        assertTrue(script.contains("0x9DA49C"));
+        assertTrue(script.contains("0x9B7228"));
+    }
 }
