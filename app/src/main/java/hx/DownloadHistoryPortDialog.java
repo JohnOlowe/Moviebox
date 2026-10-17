@@ -557,9 +557,20 @@ public final class DownloadHistoryPortDialog {
             }
         };
 
+        final boolean[] suppressAutoSearch = new boolean[]{false};
+        final Runnable debouncedSearchRunnable = new Runnable() {
+            @Override
+            public void run() {
+                if (runCatalogSearchRef[0] != null) {
+                    runCatalogSearchRef[0].run();
+                }
+            }
+        };
+
         runCatalogSearchRef[0] = new Runnable() {
             @Override
             public void run() {
+                getMainHandler().removeCallbacks(debouncedSearchRunnable);
                 final DownloadHistoryManager.HistoryEntry entry =
                         DownloadHistoryManager.getEntryByRank(currentRank[0]);
                 if (entry == null) return;
@@ -580,8 +591,11 @@ public final class DownloadHistoryPortDialog {
                 IO_POOL.execute(new Runnable() {
                     @Override
                     public void run() {
+                        String fallbackQuery = query.equalsIgnoreCase(entry.cleanTitle)
+                                ? entry.altSearchTitle
+                                : "";
                         final List<DownloadHistoryManager.CandidateSubject> candidates =
-                                DownloadHistoryManager.searchCatalog(query, 0, entry.altSearchTitle);
+                                DownloadHistoryManager.searchCatalog(query, 0, fallbackQuery);
                         // Enrich top 6 candidates immediately with stills gallery, trailer & file sizes
                         int enrichCount = Math.min(6, candidates.size());
                         for (int i = 0; i < enrichCount; i++) {
@@ -635,6 +649,37 @@ public final class DownloadHistoryPortDialog {
             }
         };
 
+        etSearchCatalog.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        etSearchCatalog.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+            @Override
+            public boolean onEditorAction(TextView v, int actionId, android.view.KeyEvent event) {
+                if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+                        || actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+                        || (event != null && event.getKeyCode() == android.view.KeyEvent.KEYCODE_ENTER
+                                && event.getAction() == android.view.KeyEvent.ACTION_DOWN)) {
+                    runCatalogSearchRef[0].run();
+                    return true;
+                }
+                return false;
+            }
+        });
+        etSearchCatalog.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                if (suppressAutoSearch[0]) return;
+                getMainHandler().removeCallbacks(debouncedSearchRunnable);
+                if (s != null && s.toString().trim().length() >= 2) {
+                    getMainHandler().postDelayed(debouncedSearchRunnable, 450L);
+                }
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {}
+        });
+
         final Runnable selectRankAction = new Runnable() {
             @Override
             public void run() {
@@ -643,8 +688,13 @@ public final class DownloadHistoryPortDialog {
                 DownloadHistoryManager.HistoryEntry entry =
                         DownloadHistoryManager.getEntryByRank(currentRank[0]);
                 if (entry != null) {
-                    etSearchCatalog.setText(entry.cleanTitle);
-                    etSearchCatalog.setSelection(entry.cleanTitle.length());
+                    suppressAutoSearch[0] = true;
+                    try {
+                        etSearchCatalog.setText(entry.cleanTitle);
+                        etSearchCatalog.setSelection(entry.cleanTitle.length());
+                    } finally {
+                        suppressAutoSearch[0] = false;
+                    }
                     runCatalogSearchRef[0].run();
                 }
             }

@@ -478,4 +478,55 @@ public class MovieBoxDecompileTest {
 
         assertEquals(0L, hx.DashServer.probeExactLength("ported_1", 0, 0, 1080));
     }
+
+    @Test
+    public void testSearchResponseParsingV2AndV1AndSuggestAndUgc() {
+        String v2Json = "{\"code\":0,\"message\":\"ok\",\"data\":{\"results\":["
+                + "{\"topicType\":\"subject\",\"title\":\"Movies & TV\",\"subjects\":["
+                + "{\"subjectId\":\"111\",\"title\":\"Mean Girls\",\"subjectType\":1,\"releaseDate\":\"2004-04-30\",\"cover\":{\"url\":\"https://img/mg2004.jpg\"}},"
+                + "{\"subjectId\":\"222\",\"title\":\"Mean Girls\",\"subjectType\":1,\"releaseDate\":\"2024-01-12\",\"cover\":{\"url\":\"https://img/mg2024.jpg\"}}"
+                + "]}]}}";
+        String v1Json = "{\"code\":0,\"message\":\"ok\",\"data\":{"
+                + "\"accurateSubject\":{\"subject\":{\"subjectId\":\"333\",\"title\":\"The Internship\",\"subjectType\":1,\"releaseDate\":\"2013-06-07\"}},"
+                + "\"items\":[{\"subjectId\":\"111\",\"title\":\"Mean Girls\",\"subjectType\":1},"
+                + "{\"subjectId\":\"444\",\"title\":\"Gen V\",\"subjectType\":2,\"totalEpisode\":8}]}}";
+        String suggestJson = "{\"code\":0,\"message\":\"ok\",\"data\":{\"items\":["
+                + "{\"type\":1,\"word\":\"Superman\",\"subject\":{\"subjectId\":\"555\",\"title\":\"Superman & Lois\",\"subjectType\":2}}"
+                + "]}}";
+        String ugcJson = "{\"code\":0,\"message\":\"ok\",\"data\":{\"_items\":["
+                + "{\"topicType\":\"rank\",\"verticalRank\":{\"subjects\":[{\"subjectId\":\"666\",\"title\":\"Soorarai Pottru\",\"subjectType\":1}]}}"
+                + "]}}";
+
+        assertTrue(hx.CloudFrontPlayInfoClient.hasSearchSubjectsInJson(v2Json));
+        assertTrue(hx.CloudFrontPlayInfoClient.hasSearchSubjectsInJson(v1Json));
+        assertTrue(hx.CloudFrontPlayInfoClient.hasSearchSubjectsInJson(suggestJson));
+        assertTrue(hx.CloudFrontPlayInfoClient.hasSearchSubjectsInJson(ugcJson));
+        assertTrue(!hx.CloudFrontPlayInfoClient.hasSearchSubjectsInJson("{\"code\":0,\"data\":{\"items\":[]}}"));
+        assertEquals("api6.aoneroom.com", hx.CloudFrontPlayInfoClient.getActiveHost());
+
+        java.util.List<hx.DownloadHistoryManager.CandidateSubject> out =
+                new java.util.ArrayList<hx.DownloadHistoryManager.CandidateSubject>();
+        java.util.Set<String> seen = new java.util.HashSet<String>();
+        hx.DownloadHistoryManager.parseSearchResponseInto(v2Json, out, seen);
+        hx.DownloadHistoryManager.parseSearchResponseInto(v1Json, out, seen);
+        hx.DownloadHistoryManager.parseSearchResponseInto(suggestJson, out, seen);
+        hx.DownloadHistoryManager.parseSearchResponseInto(ugcJson, out, seen);
+
+        assertEquals(6, out.size());
+        assertEquals("111", out.get(0).subjectId);
+        assertEquals("2004", out.get(0).getYear());
+        assertEquals("222", out.get(1).subjectId);
+        assertEquals("2024", out.get(1).getYear());
+        assertEquals("333", out.get(2).subjectId);
+        assertEquals("The Internship", out.get(2).title);
+        assertEquals("444", out.get(3).subjectId);
+        assertEquals(2, out.get(3).subjectType);
+        assertEquals("555", out.get(4).subjectId);
+        assertEquals("666", out.get(5).subjectId);
+
+        assertEquals("Soorarai Pottru",
+                hx.DownloadHistoryManager.simplifySearchQuery("Soorarai Pottru (Hindi)"));
+        assertEquals("The Office",
+                hx.DownloadHistoryManager.simplifySearchQuery("The Office S2"));
+    }
 }

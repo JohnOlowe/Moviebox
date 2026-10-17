@@ -1931,7 +1931,26 @@ public final class DownloadHistoryManager {
         if (fallbackQuery != null && !fallbackQuery.isEmpty() && !fallbackQuery.equalsIgnoreCase(query)) {
             searchCatalogInto(fallbackQuery, subjectType, out, seenIds);
         }
+        if (out.isEmpty() && query != null) {
+            String simplified = simplifySearchQuery(query);
+            if (!simplified.isEmpty() && !simplified.equalsIgnoreCase(query)
+                    && (fallbackQuery == null || !simplified.equalsIgnoreCase(fallbackQuery))) {
+                searchCatalogInto(simplified, subjectType, out, seenIds);
+            }
+        }
         return out;
+    }
+
+    public static String simplifySearchQuery(String query) {
+        if (query == null) return "";
+        String s = query.trim();
+        // Strip parenthetical or bracketed suffixes like "(Hindi)", "(2024)", "[1080P]"
+        s = s.replaceAll("\\s*[\\(\\[][^\\)\\]]*[\\)\\]]\\s*", " ").trim();
+        // Strip trailing Season/Episode markers like "S1", "Season 2", "- 1x01"
+        s = s.replaceAll("(?i)\\s+(?:season\\s*\\d+|s\\d+(?:e\\d+)?|\\d+x\\d+)\\b.*$", "").trim();
+        // Replace punctuation separators with spaces
+        s = s.replace(':', ' ').replace('-', ' ').replace('_', ' ').replaceAll("\\s+", " ").trim();
+        return s;
     }
 
     private static void searchCatalogInto(
@@ -1940,28 +1959,309 @@ public final class DownloadHistoryManager {
             List<CandidateSubject> out,
             Set<String> seenIds) {
         if (query == null || query.trim().isEmpty()) return;
-        String raw = CloudFrontPlayInfoClient.searchSubjectsJson(query.trim(), subjectType, 1, 24);
-        if (raw == null || raw.isEmpty()) return;
+        String q = query.trim();
+
+        // 1. Primary normal search endpoint: POST /wefeed-mobile-bff/subject-api/search/v2
+        String rawV2 = CloudFrontPlayInfoClient.searchSubjectsV2Json(q, subjectType, 1, 24);
+        if (rawV2 != null && !rawV2.isEmpty()) {
+            parseSearchResponseInto(rawV2, out, seenIds);
+        }
+        if (subjectType > 0 && out.isEmpty()) {
+            String rawV2All = CloudFrontPlayInfoClient.searchSubjectsV2Json(q, 0, 1, 24);
+            if (rawV2All != null && !rawV2All.isEmpty()) {
+                parseSearchResponseInto(rawV2All, out, seenIds);
+            }
+        }
+
+        // 2. Work search endpoint: POST /wefeed-mobile-bff/subject-api/search (resultMode=1, includes accurateSubject + items)
+        String rawV1 = CloudFrontPlayInfoClient.searchSubjectsV1Json(q, subjectType, 1, 24);
+        if (rawV1 != null && !rawV1.isEmpty()) {
+            parseSearchResponseInto(rawV1, out, seenIds);
+        }
+
+        // 3. Search-suggest endpoint: GET /wefeed-mobile-bff/subject-api/search-suggest
+        if (out.isEmpty()) {
+            String rawSug = CloudFrontPlayInfoClient.searchSuggestJson(q, 24);
+            if (rawSug != null && !rawSug.isEmpty()) {
+                parseSearchResponseInto(rawSug, out, seenIds);
+            }
+        }
+
+        // 4. UGC search endpoint: POST /wefeed-mobile-bff/ugc/search/result
+        if (out.isEmpty()) {
+            String rawUgc = CloudFrontPlayInfoClient.searchUgcJson(q, 1, 24);
+            if (rawUgc != null && !rawUgc.isEmpty()) {
+                parseSearchResponseInto(rawUgc, out, seenIds);
+            }
+        }
+
+        // 5. Signed API_HOSTS + H5_HOSTS fallbacks
+        if (out.isEmpty()) {
+            String rawFb = CloudFrontPlayInfoClient.searchFallbackJson(q, subjectType, 1, 24);
+            if (rawFb != null && !rawFb.isEmpty()) {
+                parseSearchResponseInto(rawFb, out, seenIds);
+            }
+        }
+    }
+
+    public static void parseSearchResponseInto(
+            String raw,
+            List<CandidateSubject> out,
+            Set<String> seenIds) {
+        if (raw == null || raw.isEmpty() || out == null) return;
+        if (seenIds == null) seenIds = new HashSet<String>();
         try {
             JSONObject root = new JSONObject(raw);
             JSONObject data = root.optJSONObject("data");
             if (data == null) data = root;
-            JSONArray items = data.optJSONArray("items");
-            if (items == null) items = data.optJSONArray("subjects");
-            if (items == null) return;
 
-            for (int i = 0; i < items.length(); i++) {
-                JSONObject item = items.optJSONObject(i);
-                if (item == null) continue;
-                JSONObject subj = item.optJSONObject("subject");
-                if (subj == null) subj = item;
-                CandidateSubject c = parseCandidateFromSubjectJson(subj);
-                if (c != null && !c.subjectId.isEmpty() && seenIds.add(c.subjectId)) {
+            // 1. accurateSubject (from /subject-api/search)
+            JSONObject accObj = data.optJSONObject("accurateSubject");
+            if (accObj != null) {
+                extractCandidatesFromNode(accObj, out, seenIds);
+            }
+            JSONArray accArr = data.optJSONArray("accurateSubject");
+            if (accArr != null) {
+                for (int i = 0; i < accArr.length(); i++) {
+                    extractCandidatesFromNode(accArr.optJSONObject(i), out, seenIds);
+                }
+            }
+
+            // 2. results[] (from /subject-api/search/v2 -> SearchResultEntity.results -> SearchList.subjects)
+            JSONArray results = data.optJSONArray("results");
+            if (results != null) {
+                for (int i = 0; i < results.length(); i++) {
+                    extractCandidatesFromNode(results.optJSONObject(i), out, seenIds);
+                }
+            }
+
+            // 3. items[] (from /subject-api/search, /subject-api/search-suggest, /web/subject/search)
+            JSONArray items = data.optJSONArray("items");
+            if (items != null) {
+                for (int i = 0; i < items.length(); i++) {
+                    extractCandidatesFromNode(items.optJSONObject(i), out, seenIds);
+                }
+            }
+
+            // 4. subjects[]
+            JSONArray subjects = data.optJSONArray("subjects");
+            if (subjects != null) {
+                for (int i = 0; i < subjects.length(); i++) {
+                    extractCandidatesFromNode(subjects.optJSONObject(i), out, seenIds);
+                }
+            }
+
+            // 5. verticalRanks[]
+            JSONArray vRanks = data.optJSONArray("verticalRanks");
+            if (vRanks != null) {
+                for (int i = 0; i < vRanks.length(); i++) {
+                    extractCandidatesFromNode(vRanks.optJSONObject(i), out, seenIds);
+                }
+            }
+
+            // 6. _items[] (from /ugc/search/result -> UGCSearchResultData._items)
+            JSONArray ugcItems = data.optJSONArray("_items");
+            if (ugcItems != null) {
+                for (int i = 0; i < ugcItems.length(); i++) {
+                    extractCandidatesFromNode(ugcItems.optJSONObject(i), out, seenIds);
+                }
+            }
+
+            // 7. convertData[]
+            JSONArray convertData = data.optJSONArray("convertData");
+            if (convertData != null) {
+                for (int i = 0; i < convertData.length(); i++) {
+                    extractCandidatesFromNode(convertData.optJSONObject(i), out, seenIds);
+                }
+            }
+
+            // 8. Direct subject object
+            extractCandidatesFromNode(data.optJSONObject("subject"), out, seenIds);
+            if (!data.optString("subjectId", "").trim().isEmpty()) {
+                addCandidateIfValid(data, data.optJSONArray("seasons"), out, seenIds);
+            }
+        } catch (Throwable t) {
+            if (t.getMessage() != null && t.getMessage().contains("Stub")) {
+                parseSearchResponseGsonFallback(raw, out, seenIds);
+            } else {
+                Log.e(TAG, "parseSearchResponseInto error", t);
+            }
+        }
+    }
+
+    private static void parseSearchResponseGsonFallback(
+            String raw,
+            List<CandidateSubject> out,
+            Set<String> seenIds) {
+        int idx = 0;
+        while (idx < raw.length()) {
+            int sidKey = raw.indexOf("\"subjectId\"", idx);
+            if (sidKey < 0) break;
+            int objStart = raw.lastIndexOf('{', sidKey);
+            int objEnd = findMatchingBrace(raw, objStart);
+            if (objStart >= 0 && objEnd > sidKey) {
+                String slice = raw.substring(objStart, objEnd + 1);
+                String sid = extractJsonStringField(slice, "subjectId");
+                String title = extractJsonStringField(slice, "title");
+                if (title.isEmpty()) title = extractJsonStringField(slice, "postTitle");
+                if (title.isEmpty()) title = extractJsonStringField(slice, "name");
+                if (!sid.isEmpty() && !title.isEmpty() && seenIds.add(sid)) {
+                    CandidateSubject c = new CandidateSubject();
+                    c.subjectId = sid;
+                    c.title = title;
+                    c.subjectType = extractJsonIntField(slice, "subjectType", 1);
+                    c.releaseDate = extractJsonStringField(slice, "releaseDate");
+                    c.countryName = extractJsonStringField(slice, "countryName");
+                    c.genre = extractJsonStringField(slice, "genre");
+                    c.imdbRate = extractJsonStringField(slice, "imdbRate");
+                    if (c.imdbRate.isEmpty()) c.imdbRate = extractJsonStringField(slice, "imdbRatingValue");
+                    c.description = extractJsonStringField(slice, "description");
+                    c.totalEpisodes = extractJsonIntField(slice, "totalEpisode", 0);
+                    String url = extractJsonStringField(slice, "url");
+                    if (!url.isEmpty()) {
+                        c.coverUrl = url;
+                        c.thumbnailUrl = url;
+                        c.pictureUrls.add(url);
+                    }
                     out.add(c);
                 }
             }
-        } catch (Throwable t) {
-            Log.e(TAG, "searchCatalogInto parse error", t);
+            idx = sidKey + 11;
+        }
+    }
+
+    private static int findMatchingBrace(String s, int openIdx) {
+        if (openIdx < 0 || openIdx >= s.length() || s.charAt(openIdx) != '{') return -1;
+        int depth = 0;
+        boolean inQuotes = false;
+        for (int i = openIdx; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if (ch == '"' && (i == 0 || s.charAt(i - 1) != '\\')) {
+                inQuotes = !inQuotes;
+            } else if (!inQuotes) {
+                if (ch == '{') depth++;
+                else if (ch == '}') {
+                    depth--;
+                    if (depth == 0) return i;
+                }
+            }
+        }
+        return -1;
+    }
+
+    private static String extractJsonStringField(String json, String key) {
+        String token = "\"" + key + "\"";
+        int k = json.indexOf(token);
+        if (k < 0) return "";
+        int colon = json.indexOf(':', k + token.length());
+        if (colon < 0) return "";
+        int q1 = json.indexOf('"', colon + 1);
+        if (q1 < 0) return "";
+        int q2 = json.indexOf('"', q1 + 1);
+        if (q2 < 0) return "";
+        return json.substring(q1 + 1, q2).trim();
+    }
+
+    private static int extractJsonIntField(String json, String key, int def) {
+        String token = "\"" + key + "\"";
+        int k = json.indexOf(token);
+        if (k < 0) return def;
+        int colon = json.indexOf(':', k + token.length());
+        if (colon < 0) return def;
+        int i = colon + 1;
+        while (i < json.length() && Character.isWhitespace(json.charAt(i))) i++;
+        int start = i;
+        while (i < json.length() && (Character.isDigit(json.charAt(i)) || json.charAt(i) == '-')) i++;
+        if (i > start) {
+            return parseIntSafe(json.substring(start, i), def);
+        }
+        return def;
+    }
+
+    private static void extractCandidatesFromNode(
+            JSONObject node,
+            List<CandidateSubject> out,
+            Set<String> seenIds) {
+        if (node == null) return;
+        JSONArray nodeSeasons = node.optJSONArray("seasons");
+
+        // Direct Subject or SearchSubject
+        if (!node.optString("subjectId", "").trim().isEmpty()
+                && !node.optString("title", node.optString("postTitle", node.optString("name", ""))).trim().isEmpty()) {
+            addCandidateIfValid(node, nodeSeasons, out, seenIds);
+        }
+
+        // Nested "subject" (e.g., SuggestEntity.subject, AccurateSubject.subject)
+        JSONObject nestedSubj = node.optJSONObject("subject");
+        if (nestedSubj != null) {
+            addCandidateIfValid(nestedSubj, nodeSeasons, out, seenIds);
+        }
+
+        // Nested "subjects" array (e.g., SearchList.subjects, VerticalRank.subjects)
+        JSONArray nestedSubjects = node.optJSONArray("subjects");
+        if (nestedSubjects != null) {
+            for (int i = 0; i < nestedSubjects.length(); i++) {
+                extractCandidatesFromNode(nestedSubjects.optJSONObject(i), out, seenIds);
+            }
+        }
+
+        // Nested "items" array
+        JSONArray nestedItems = node.optJSONArray("items");
+        if (nestedItems != null) {
+            for (int i = 0; i < nestedItems.length(); i++) {
+                extractCandidatesFromNode(nestedItems.optJSONObject(i), out, seenIds);
+            }
+        }
+
+        // Nested "verticalRank" object
+        JSONObject vr = node.optJSONObject("verticalRank");
+        if (vr != null) {
+            extractCandidatesFromNode(vr, out, seenIds);
+        }
+
+        // Nested "verticalRanks" array
+        JSONArray vrs = node.optJSONArray("verticalRanks");
+        if (vrs != null) {
+            for (int i = 0; i < vrs.length(); i++) {
+                extractCandidatesFromNode(vrs.optJSONObject(i), out, seenIds);
+            }
+        }
+
+        // Nested "video" / "videos" (e.g., UGCSearchResultData)
+        JSONObject video = node.optJSONObject("video");
+        if (video != null && !video.optString("subjectId", "").trim().isEmpty()) {
+            addCandidateIfValid(video, null, out, seenIds);
+        }
+        JSONArray videos = node.optJSONArray("videos");
+        if (videos != null) {
+            for (int i = 0; i < videos.length(); i++) {
+                JSONObject v = videos.optJSONObject(i);
+                if (v != null && !v.optString("subjectId", "").trim().isEmpty()) {
+                    addCandidateIfValid(v, null, out, seenIds);
+                }
+            }
+        }
+    }
+
+    private static void addCandidateIfValid(
+            JSONObject subj,
+            JSONArray seasons,
+            List<CandidateSubject> out,
+            Set<String> seenIds) {
+        CandidateSubject c = parseCandidateFromSubjectJson(subj);
+        if (c == null || c.subjectId.isEmpty()) return;
+        if (c.totalEpisodes <= 0 && seasons != null && seasons.length() > 0) {
+            int epSum = 0;
+            for (int i = 0; i < seasons.length(); i++) {
+                JSONObject sObj = seasons.optJSONObject(i);
+                if (sObj != null) {
+                    epSum += Math.max(0, sObj.optInt("maxEp", sObj.optInt("totalEpisode", 0)));
+                }
+            }
+            if (epSum > 0) c.totalEpisodes = epSum;
+        }
+        if (seenIds.add(c.subjectId)) {
+            out.add(c);
         }
     }
 
@@ -1969,16 +2269,24 @@ public final class DownloadHistoryManager {
         if (subj == null) return null;
         String sid = subj.optString("subjectId", "").trim();
         if (sid.isEmpty()) return null;
+        String title = subj.optString("title", "").trim();
+        if (title.isEmpty()) title = subj.optString("postTitle", subj.optString("name", "")).trim();
+        if (title.isEmpty()) return null;
+
         CandidateSubject c = new CandidateSubject();
         c.subjectId = sid;
-        c.title = subj.optString("title", "").trim();
-        c.subjectType = subj.optInt("subjectType", 1);
+        c.title = title;
+        int defaultType = subj.optBoolean("series", false) ? 2 : 1;
+        c.subjectType = subj.optInt("subjectType", defaultType);
+        if (c.subjectType <= 0) c.subjectType = defaultType;
         c.releaseDate = subj.optString("releaseDate", "").trim();
         c.countryName = subj.optString("countryName", "").trim();
         c.genre = subj.optString("genre", "").trim();
-        c.imdbRate = subj.optString("imdbRate", "").trim();
+        c.imdbRate = subj.optString("imdbRate", subj.optString("imdbRatingValue", "")).trim();
         c.description = subj.optString("description", "").trim();
-        c.durationSeconds = subj.optInt("duration", subj.optInt("durationSeconds", 0));
+        int durSec = subj.optInt("durationSeconds", 0);
+        if (durSec <= 0) durSec = subj.optInt("duration", 0);
+        c.durationSeconds = durSec;
         c.totalEpisodes = subj.optInt("totalEpisode", subj.optInt("seNum", 0));
 
         JSONObject cover = subj.optJSONObject("cover");
@@ -1988,6 +2296,13 @@ public final class DownloadHistoryManager {
             if (!c.coverUrl.isEmpty()) {
                 c.pictureUrls.add(c.coverUrl);
             }
+        } else {
+            String coverStr = subj.optString("cover", "").trim();
+            if (coverStr.startsWith("http")) {
+                c.coverUrl = coverStr;
+                c.thumbnailUrl = coverStr;
+                c.pictureUrls.add(coverStr);
+            }
         }
         JSONObject image = subj.optJSONObject("image");
         if (image != null) {
@@ -1995,6 +2310,14 @@ public final class DownloadHistoryManager {
             if (!imgUrl.isEmpty() && !c.pictureUrls.contains(imgUrl)) {
                 c.pictureUrls.add(imgUrl);
                 if (c.coverUrl.isEmpty()) c.coverUrl = imgUrl;
+            }
+        }
+        JSONObject stillsObj = subj.optJSONObject("stills");
+        if (stillsObj != null) {
+            String stUrl = stillsObj.optString("url", "").trim();
+            if (!stUrl.isEmpty() && !c.pictureUrls.contains(stUrl)) {
+                c.pictureUrls.add(stUrl);
+                if (c.coverUrl.isEmpty()) c.coverUrl = stUrl;
             }
         }
         JSONArray stills = subj.optJSONArray("stills");

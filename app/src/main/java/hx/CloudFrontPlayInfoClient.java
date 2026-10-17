@@ -82,8 +82,84 @@ public final class CloudFrontPlayInfoClient {
     private CloudFrontPlayInfoClient() {}
 
     public static void init(OkHttpClient client, HttpUrl baseUrl) {
-        httpClient = client;
-        apiBaseUrl = baseUrl;
+        if (client != null) httpClient = client;
+        if (baseUrl != null) apiBaseUrl = baseUrl;
+    }
+
+    public static OkHttpClient getOrResolveHttpClient() {
+        OkHttpClient c = httpClient;
+        if (c != null) return c;
+        try {
+            AppPatch.install(CloudFrontPlayInfoClient.class.getClassLoader());
+            c = httpClient;
+            if (c != null) return c;
+        } catch (Throwable ignored) {}
+        try {
+            Class<?> zgClass = Class.forName("zg.c");
+            Field fField = zgClass.getDeclaredField("f");
+            fField.setAccessible(true);
+            Object lazy = fField.get(null);
+            Method getVal = lazy.getClass().getMethod("getValue");
+            getVal.setAccessible(true);
+            Object netMgr = getVal.invoke(lazy);
+            Field bField = zgClass.getDeclaredField("b");
+            bField.setAccessible(true);
+            Object ok = bField.get(netMgr);
+            if (ok instanceof OkHttpClient) {
+                httpClient = (OkHttpClient) ok;
+                return httpClient;
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    public static HttpUrl getOrResolveBaseUrl() {
+        HttpUrl b = apiBaseUrl;
+        if (b != null) return b;
+        try {
+            Class<?> poolClass = Class.forName("com.tn.lib.net.dns.or.CacheIpPool");
+            Field aField = poolClass.getDeclaredField("a");
+            aField.setAccessible(true);
+            Object pool = aField.get(null);
+            Method gMethod = poolClass.getDeclaredMethod("g");
+            gMethod.setAccessible(true);
+            Object urlStr = gMethod.invoke(pool);
+            if (urlStr instanceof String && !((String) urlStr).isEmpty()) {
+                HttpUrl parsed = HttpUrl.parse((String) urlStr);
+                if (parsed != null) {
+                    apiBaseUrl = parsed;
+                    return parsed;
+                }
+            }
+        } catch (Throwable ignored) {}
+        try {
+            HttpUrl fallback = HttpUrl.parse("https://api6.aoneroom.com/");
+            if (fallback != null) {
+                apiBaseUrl = fallback;
+                return fallback;
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
+    public static String getActiveHost() {
+        try {
+            Class<?> poolClass = Class.forName("com.tn.lib.net.dns.or.CacheIpPool");
+            Field aField = poolClass.getDeclaredField("a");
+            aField.setAccessible(true);
+            Object pool = aField.get(null);
+            Method lMethod = poolClass.getDeclaredMethod("l");
+            lMethod.setAccessible(true);
+            Object hostStr = lMethod.invoke(pool);
+            if (hostStr instanceof String && !((String) hostStr).isEmpty()) {
+                return (String) hostStr;
+            }
+        } catch (Throwable ignored) {}
+        HttpUrl base = getOrResolveBaseUrl();
+        if (base != null && base.host() != null && !base.host().isEmpty()) {
+            return base.host();
+        }
+        return "api6.aoneroom.com";
     }
 
     public static String stripRankSuffix(String subjectId) {
@@ -347,8 +423,8 @@ public final class CloudFrontPlayInfoClient {
     }
 
     private static String executeGet(String path, String subjectId, int se, int ep) {
-        OkHttpClient client = httpClient;
-        HttpUrl base = apiBaseUrl;
+        OkHttpClient client = getOrResolveHttpClient();
+        HttpUrl base = getOrResolveBaseUrl();
         if (client == null || base == null || subjectId == null || subjectId.isEmpty()) {
             return null;
         }
@@ -364,6 +440,7 @@ public final class CloudFrontPlayInfoClient {
             Request req = new Request.Builder()
                     .url(url)
                     .header("Accept", "application/json")
+                    .header("X-Client-Build", CLIENT_BUILD)
                     .get()
                     .build();
             req = signIfAvailable(req);
@@ -422,16 +499,32 @@ public final class CloudFrontPlayInfoClient {
 
     private static String sendSignedRequest(
             String method, String host, String pathAndQuery, String body, String token) throws IOException {
+        if (body != null && "POST".equalsIgnoreCase(method) && !VISITOR_LOGIN.equals(pathAndQuery)) {
+            try {
+                return sendSignedRequestInternal(method, host, pathAndQuery, body, token, true);
+            } catch (Throwable ignored) {}
+        }
+        return sendSignedRequestInternal(method, host, pathAndQuery, body, token, false);
+    }
+
+    private static String sendSignedRequestInternal(
+            String method, String host, String pathAndQuery, String body, String token, boolean gzipBody)
+            throws IOException {
         long timestamp = System.currentTimeMillis();
         HttpURLConnection conn = (HttpURLConnection) new URL("https://" + host + pathAndQuery).openConnection();
         conn.setConnectTimeout(5000);
         conn.setReadTimeout(5000);
         conn.setRequestMethod(method);
+        String contentType = gzipBody ? "application/json; charset=utf-8" : "application/json";
         conn.setRequestProperty("Accept", "application/json");
-        conn.setRequestProperty("Content-Type", "application/json");
+        conn.setRequestProperty("Content-Type", contentType);
+        if (gzipBody) {
+            conn.setRequestProperty("Content-Encoding", "gzip");
+        }
         String revTs = new StringBuilder(String.valueOf(timestamp)).reverse().toString();
         conn.setRequestProperty("x-client-token", timestamp + "," + md5Hex(revTs.getBytes(StandardCharsets.UTF_8)));
-        conn.setRequestProperty("x-tr-signature", createSignature(method, pathAndQuery, body, timestamp));
+        conn.setRequestProperty("x-tr-signature",
+                createSignatureWithContentType(method, pathAndQuery, body, timestamp, contentType));
         conn.setRequestProperty("x-client-info", getClientInfo());
         conn.setRequestProperty("x-client-build", CLIENT_BUILD);
         conn.setRequestProperty("x-forwarded-for", "unknown");
@@ -440,10 +533,19 @@ public final class CloudFrontPlayInfoClient {
         }
         try {
             if (body != null) {
+                byte[] rawBytes = body.getBytes(StandardCharsets.UTF_8);
+                byte[] wireBytes = rawBytes;
+                if (gzipBody) {
+                    ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                    java.util.zip.GZIPOutputStream gos = new java.util.zip.GZIPOutputStream(bos);
+                    gos.write(rawBytes);
+                    gos.close();
+                    wireBytes = bos.toByteArray();
+                }
                 conn.setDoOutput(true);
                 OutputStream out = conn.getOutputStream();
                 try {
-                    out.write(body.getBytes(StandardCharsets.UTF_8));
+                    out.write(wireBytes);
                 } finally {
                     out.close();
                 }
@@ -492,14 +594,31 @@ public final class CloudFrontPlayInfoClient {
 
     private static String createSignature(String method, String pathAndQuery, String body, long timestamp)
             throws IOException {
+        return createSignatureWithContentType(method, pathAndQuery, body, timestamp, "application/json");
+    }
+
+    private static String createSignatureWithContentType(
+            String method, String pathAndQuery, String body, long timestamp, String contentType)
+            throws IOException {
         byte[] bodyBytes = body == null ? null : body.getBytes(StandardCharsets.UTF_8);
-        String canonical = method + "\napplication/json\napplication/json\n"
+        String ct = (contentType == null || contentType.isEmpty()) ? "application/json" : contentType;
+        String canonical = method + "\napplication/json\n" + ct + "\n"
                 + (bodyBytes == null ? "" : String.valueOf(bodyBytes.length)) + "\n"
                 + timestamp + "\n"
                 + (bodyBytes == null ? "" : md5Hex(bodyBytes)) + "\n"
                 + canonicalPath(pathAndQuery);
         try {
-            byte[] keyBytes = Base64.decode(FALLBACK_SIGNING_KEY, Base64.DEFAULT);
+            String secret = FALLBACK_SIGNING_KEY;
+            try {
+                Class<?> gwClass = Class.forName("com.transsion.api.gateway.GateWaySdk");
+                Method getSecret = gwClass.getDeclaredMethod("getSecret");
+                getSecret.setAccessible(true);
+                Object s = getSecret.invoke(null);
+                if (s instanceof String && !((String) s).isEmpty()) {
+                    secret = (String) s;
+                }
+            } catch (Throwable ignored) {}
+            byte[] keyBytes = Base64.decode(secret, Base64.DEFAULT);
             Mac mac = Mac.getInstance("HmacMD5");
             mac.init(new SecretKeySpec(keyBytes, "HmacMD5"));
             byte[] digest = mac.doFinal(canonical.getBytes(StandardCharsets.UTF_8));
@@ -664,34 +783,85 @@ public final class CloudFrontPlayInfoClient {
         }
     }
 
-    public static String searchSubjectsJson(String keyword, int subjectType, int page, int perPage) {
+    public static boolean hasSearchSubjectsInJson(String raw) {
+        if (raw == null || raw.isEmpty()) return false;
+        try {
+            JSONObject root = new JSONObject(raw);
+            JSONObject data = root.optJSONObject("data");
+            if (data == null) data = root;
+            JSONArray results = data.optJSONArray("results");
+            if (results != null && results.length() > 0) {
+                for (int i = 0; i < results.length(); i++) {
+                    JSONObject r = results.optJSONObject(i);
+                    if (r == null) continue;
+                    JSONArray subs = r.optJSONArray("subjects");
+                    if (subs != null && subs.length() > 0) return true;
+                    JSONArray its = r.optJSONArray("items");
+                    if (its != null && its.length() > 0) return true;
+                    JSONArray vrs = r.optJSONArray("verticalRanks");
+                    if (vrs != null && vrs.length() > 0) return true;
+                    if (r.optJSONObject("subject") != null || !r.optString("subjectId", "").isEmpty()) {
+                        return true;
+                    }
+                }
+            }
+            JSONObject acc = data.optJSONObject("accurateSubject");
+            if (acc != null && (acc.optJSONObject("subject") != null || !acc.optString("subjectId", "").isEmpty())) {
+                return true;
+            }
+            JSONArray items = data.optJSONArray("items");
+            if (items != null && items.length() > 0) return true;
+            JSONArray subjects = data.optJSONArray("subjects");
+            if (subjects != null && subjects.length() > 0) return true;
+            JSONArray ugcItems = data.optJSONArray("_items");
+            if (ugcItems != null && ugcItems.length() > 0) return true;
+            JSONArray vRanks = data.optJSONArray("verticalRanks");
+            if (vRanks != null && vRanks.length() > 0) return true;
+            if (!data.optString("subjectId", "").isEmpty()) return true;
+            return false;
+        } catch (Throwable t) {
+            return raw.contains("\"subjectId\"") && (raw.contains("\"results\"")
+                    || raw.contains("\"subjects\"") || raw.contains("\"items\"")
+                    || raw.contains("\"_items\"") || raw.contains("\"accurateSubject\""));
+        }
+    }
+
+    /**
+     * Queries MovieBox's primary normal search endpoint:
+     * POST /wefeed-mobile-bff/subject-api/search/v2?host=<activeHost>
+     * (exact match to SearchResultViewModel$requestSearchResult$1 / Lyq/g;->c).
+     */
+    public static String searchSubjectsV2Json(String keyword, int subjectType, int page, int perPage) {
         if (keyword == null || keyword.trim().isEmpty()) return null;
         String cleanKeyword = keyword.trim();
+        String tabId = subjectType == 1 ? "1" : (subjectType == 2 ? "2" : "0");
         String jsonBody;
         try {
             JSONObject reqJson = new JSONObject();
-            reqJson.put("keyword", cleanKeyword);
             reqJson.put("page", page > 0 ? page : 1);
             reqJson.put("perPage", perPage > 0 ? perPage : 24);
-            reqJson.put("subjectType", subjectType >= 0 ? subjectType : 0);
+            reqJson.put("keyword", cleanKeyword);
+            reqJson.put("tabId", tabId);
             jsonBody = reqJson.toString();
         } catch (Throwable t) {
-            return null;
+            jsonBody = "{\"page\":" + (page > 0 ? page : 1)
+                    + ",\"perPage\":" + (perPage > 0 ? perPage : 24)
+                    + ",\"keyword\":" + quoteJson(cleanKeyword)
+                    + ",\"tabId\":\"" + tabId + "\"}";
         }
-
-        // 1. Try app's active OkHttpClient against /wefeed-mobile-bff/subject-api/search
-        OkHttpClient client = httpClient;
-        HttpUrl base = apiBaseUrl;
+        OkHttpClient client = getOrResolveHttpClient();
+        HttpUrl base = getOrResolveBaseUrl();
         if (client != null && base != null) {
             try {
                 HttpUrl url = base.newBuilder()
-                        .encodedPath("/wefeed-mobile-bff/subject-api/search")
+                        .encodedPath("/wefeed-mobile-bff/subject-api/search/v2")
+                        .addQueryParameter("host", getActiveHost())
                         .build();
                 okhttp3.RequestBody reqBody = okhttp3.RequestBody.create(
                         okhttp3.MediaType.parse("application/json; charset=utf-8"), jsonBody);
                 Request req = new Request.Builder()
                         .url(url)
-                        .header("Accept", "application/json")
+                        .header("X-Client-Build", CLIENT_BUILD)
                         .post(reqBody)
                         .build();
                 req = signIfAvailable(req);
@@ -700,7 +870,7 @@ public final class CloudFrontPlayInfoClient {
                     ResponseBody body = resp.body();
                     if (resp.isSuccessful() && body != null) {
                         String str = body.string();
-                        if (str != null && str.contains("items")) {
+                        if (hasSearchSubjectsInJson(str)) {
                             return str;
                         }
                     }
@@ -709,77 +879,323 @@ public final class CloudFrontPlayInfoClient {
                 }
             } catch (Throwable ignored) {}
         }
+        return null;
+    }
 
-        // 2. Fallback to signed mobile BFF hosts
+    /**
+     * Queries MovieBox's work search endpoint:
+     * POST /wefeed-mobile-bff/subject-api/search?host=<baseUrl>
+     * with resultMode=1 (exact match to SearchNetManager.i / Lyq/g;->e).
+     */
+    public static String searchSubjectsV1Json(String keyword, int subjectType, int page, int perPage) {
+        if (keyword == null || keyword.trim().isEmpty()) return null;
+        String cleanKeyword = keyword.trim();
+        String jsonBody;
+        try {
+            JSONObject reqJson = new JSONObject();
+            reqJson.put("page", page > 0 ? page : 1);
+            reqJson.put("perPage", perPage > 0 ? perPage : 24);
+            reqJson.put("keyword", cleanKeyword);
+            reqJson.put("subjectType", subjectType >= 0 ? subjectType : 0);
+            reqJson.put("resultMode", 1);
+            jsonBody = reqJson.toString();
+        } catch (Throwable t) {
+            jsonBody = "{\"page\":" + (page > 0 ? page : 1)
+                    + ",\"perPage\":" + (perPage > 0 ? perPage : 24)
+                    + ",\"keyword\":" + quoteJson(cleanKeyword)
+                    + ",\"subjectType\":" + (subjectType >= 0 ? subjectType : 0)
+                    + ",\"resultMode\":1}";
+        }
+        OkHttpClient client = getOrResolveHttpClient();
+        HttpUrl base = getOrResolveBaseUrl();
+        if (client != null && base != null) {
+            try {
+                HttpUrl url = base.newBuilder()
+                        .encodedPath("/wefeed-mobile-bff/subject-api/search")
+                        .addQueryParameter("host", base.toString())
+                        .build();
+                okhttp3.RequestBody reqBody = okhttp3.RequestBody.create(
+                        okhttp3.MediaType.parse("application/json; charset=utf-8"), jsonBody);
+                Request req = new Request.Builder()
+                        .url(url)
+                        .header("X-Client-Build", CLIENT_BUILD)
+                        .post(reqBody)
+                        .build();
+                req = signIfAvailable(req);
+                Response resp = client.newCall(req).execute();
+                try {
+                    ResponseBody body = resp.body();
+                    if (resp.isSuccessful() && body != null) {
+                        String str = body.string();
+                        if (hasSearchSubjectsInJson(str)) {
+                            return str;
+                        }
+                    }
+                } finally {
+                    resp.close();
+                }
+            } catch (Throwable ignored) {}
+        }
+        return null;
+    }
+
+    /**
+     * Queries MovieBox's search-suggest endpoint:
+     * GET /wefeed-mobile-bff/subject-api/search-suggest?host=<baseUrl>&keyword=...&perPage=...&resultMode=1
+     * (exact match to SearchNetManager.h / Lyq/g;->d).
+     */
+    public static String searchSuggestJson(String keyword, int perPage) {
+        if (keyword == null || keyword.trim().isEmpty()) return null;
+        String cleanKeyword = keyword.trim();
+        OkHttpClient client = getOrResolveHttpClient();
+        HttpUrl base = getOrResolveBaseUrl();
+        if (client != null && base != null) {
+            try {
+                HttpUrl url = base.newBuilder()
+                        .encodedPath("/wefeed-mobile-bff/subject-api/search-suggest")
+                        .addQueryParameter("host", base.toString())
+                        .addQueryParameter("keyword", cleanKeyword)
+                        .addQueryParameter("perPage", String.valueOf(perPage > 0 ? perPage : 24))
+                        .addQueryParameter("resultMode", "1")
+                        .build();
+                Request req = new Request.Builder()
+                        .url(url)
+                        .header("X-Client-Build", CLIENT_BUILD)
+                        .get()
+                        .build();
+                req = signIfAvailable(req);
+                Response resp = client.newCall(req).execute();
+                try {
+                    ResponseBody body = resp.body();
+                    if (resp.isSuccessful() && body != null) {
+                        String str = body.string();
+                        if (hasSearchSubjectsInJson(str)) {
+                            return str;
+                        }
+                    }
+                } finally {
+                    resp.close();
+                }
+            } catch (Throwable ignored) {}
+        }
+        return null;
+    }
+
+    /**
+     * Queries MovieBox's PUGC search endpoint:
+     * POST /wefeed-mobile-bff/ugc/search/result?host=<baseUrl>
+     * (exact match to SearchResultViewModel$requestUGCSearchResult$1 / Lfr/a;->b).
+     */
+    public static String searchUgcJson(String keyword, int page, int perPage) {
+        if (keyword == null || keyword.trim().isEmpty()) return null;
+        String cleanKeyword = keyword.trim();
+        String jsonBody;
+        try {
+            JSONObject reqJson = new JSONObject();
+            reqJson.put("page", page > 0 ? page : 1);
+            reqJson.put("perPage", perPage > 0 ? perPage : 24);
+            reqJson.put("keyword", cleanKeyword);
+            reqJson.put("pageFrom", "search");
+            reqJson.put("tabId", "");
+            jsonBody = reqJson.toString();
+        } catch (Throwable t) {
+            jsonBody = "{\"page\":" + (page > 0 ? page : 1)
+                    + ",\"perPage\":" + (perPage > 0 ? perPage : 24)
+                    + ",\"keyword\":" + quoteJson(cleanKeyword)
+                    + ",\"pageFrom\":\"search\",\"tabId\":\"\"}";
+        }
+        OkHttpClient client = getOrResolveHttpClient();
+        HttpUrl base = getOrResolveBaseUrl();
+        if (client != null && base != null) {
+            try {
+                HttpUrl url = base.newBuilder()
+                        .encodedPath("/wefeed-mobile-bff/ugc/search/result")
+                        .addQueryParameter("host", base.toString())
+                        .build();
+                okhttp3.RequestBody reqBody = okhttp3.RequestBody.create(
+                        okhttp3.MediaType.parse("application/json; charset=utf-8"), jsonBody);
+                Request req = new Request.Builder()
+                        .url(url)
+                        .header("X-Client-Build", CLIENT_BUILD)
+                        .post(reqBody)
+                        .build();
+                req = signIfAvailable(req);
+                Response resp = client.newCall(req).execute();
+                try {
+                    ResponseBody body = resp.body();
+                    if (resp.isSuccessful() && body != null) {
+                        String str = body.string();
+                        if (hasSearchSubjectsInJson(str)) {
+                            return str;
+                        }
+                    }
+                } finally {
+                    resp.close();
+                }
+            } catch (Throwable ignored) {}
+        }
+        return null;
+    }
+
+    /**
+     * Fallback search across signed API_HOSTS and H5_HOSTS when OkHttpClient is unavailable.
+     */
+    public static String searchFallbackJson(String keyword, int subjectType, int page, int perPage) {
+        if (keyword == null || keyword.trim().isEmpty()) return null;
+        String cleanKeyword = keyword.trim();
+        String tabId = subjectType == 1 ? "1" : (subjectType == 2 ? "2" : "0");
+        String v2Body = "{\"page\":" + (page > 0 ? page : 1)
+                + ",\"perPage\":" + (perPage > 0 ? perPage : 24)
+                + ",\"keyword\":" + quoteJson(cleanKeyword)
+                + ",\"tabId\":\"" + tabId + "\"}";
+        String v1Body = "{\"page\":" + (page > 0 ? page : 1)
+                + ",\"perPage\":" + (perPage > 0 ? perPage : 24)
+                + ",\"keyword\":" + quoteJson(cleanKeyword)
+                + ",\"subjectType\":" + (subjectType >= 0 ? subjectType : 0)
+                + ",\"resultMode\":1}";
+
+        // 1. Signed mobile BFF hosts (/search/v2, /search, /search-suggest)
         for (int i = 0; i < API_HOSTS.length; i++) {
             String host = API_HOSTS[i];
             String token = null;
             try {
                 token = getVisitorToken(host);
-                String body = sendSignedRequest("POST", host, "/wefeed-mobile-bff/subject-api/search", jsonBody, token);
-                if (body != null && body.contains("items")) {
-                    return body;
-                }
+                try {
+                    String b2 = sendSignedRequest("POST", host, "/wefeed-mobile-bff/subject-api/search/v2", v2Body, token);
+                    if (hasSearchSubjectsInJson(b2)) return b2;
+                } catch (Throwable ignored) {}
+                try {
+                    String b1 = sendSignedRequest("POST", host, "/wefeed-mobile-bff/subject-api/search", v1Body, token);
+                    if (hasSearchSubjectsInJson(b1)) return b1;
+                } catch (Throwable ignored) {}
+                try {
+                    String encoded = java.net.URLEncoder.encode(cleanKeyword, "UTF-8");
+                    String bs = sendSignedRequest("GET", host,
+                            "/wefeed-mobile-bff/subject-api/search-suggest?keyword=" + encoded
+                                    + "&perPage=" + (perPage > 0 ? perPage : 24) + "&resultMode=1",
+                            null, token);
+                    if (hasSearchSubjectsInJson(bs)) return bs;
+                } catch (Throwable ignored) {}
             } catch (Throwable e) {
                 if (token != null) hostTokens.remove(host);
             }
         }
 
-        // 3. Fallback to H5 search endpoint
+        // 2. H5 search endpoints
+        String[] h5Paths = new String[]{
+                "/wefeed-h5-bff/web/subject/search",
+                "/wefeed-h5api-bff/subject/search"
+        };
         for (int i = 0; i < H5_HOSTS.length; i++) {
             String host = H5_HOSTS[i];
-            HttpURLConnection conn = null;
-            try {
-                URL url = new URL("https://" + host + "/wefeed-h5api-bff/subject/search");
-                conn = (HttpURLConnection) url.openConnection();
-                conn.setConnectTimeout(5000);
-                conn.setReadTimeout(5000);
-                conn.setRequestMethod("POST");
-                conn.setRequestProperty("Accept", "application/json");
-                conn.setRequestProperty("Content-Type", "application/json");
-                conn.setRequestProperty("Referer", "https://fmoviesunblocked.net/");
-                conn.setRequestProperty("Origin", "https://fmoviesunblocked.net");
-                conn.setRequestProperty("X-Client-Info", "{\"timezone\":\"Africa/Lagos\"}");
-                conn.setRequestProperty("User-Agent",
-                        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36");
-                conn.setDoOutput(true);
-                OutputStream out = conn.getOutputStream();
+            for (int pIdx = 0; pIdx < h5Paths.length; pIdx++) {
+                HttpURLConnection conn = null;
                 try {
-                    out.write(jsonBody.getBytes(StandardCharsets.UTF_8));
-                } finally {
-                    out.close();
-                }
-                int code = conn.getResponseCode();
-                if (code >= 200 && code < 300) {
-                    InputStream in = conn.getInputStream();
+                    URL url = new URL("https://" + host + h5Paths[pIdx]);
+                    conn = (HttpURLConnection) url.openConnection();
+                    conn.setConnectTimeout(5000);
+                    conn.setReadTimeout(5000);
+                    conn.setRequestMethod("POST");
+                    conn.setRequestProperty("Accept", "application/json");
+                    conn.setRequestProperty("Content-Type", "application/json");
+                    conn.setRequestProperty("Referer", "https://fmoviesunblocked.net/");
+                    conn.setRequestProperty("Origin", "https://fmoviesunblocked.net");
+                    conn.setRequestProperty("X-Client-Info", "{\"timezone\":\"Africa/Lagos\"}");
+                    conn.setRequestProperty("User-Agent",
+                            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36");
+                    conn.setDoOutput(true);
+                    OutputStream out = conn.getOutputStream();
                     try {
-                        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-                        byte[] buf = new byte[8192];
-                        int n;
-                        while ((n = in.read(buf)) > 0) {
-                            bytes.write(buf, 0, n);
-                        }
-                        String str = new String(bytes.toByteArray(), StandardCharsets.UTF_8);
-                        if (str.contains("items")) {
-                            return str;
-                        }
+                        out.write(v1Body.getBytes(StandardCharsets.UTF_8));
                     } finally {
-                        in.close();
+                        out.close();
                     }
+                    int code = conn.getResponseCode();
+                    if (code >= 200 && code < 300) {
+                        InputStream in = conn.getInputStream();
+                        try {
+                            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                            byte[] buf = new byte[8192];
+                            int n;
+                            while ((n = in.read(buf)) > 0) {
+                                bytes.write(buf, 0, n);
+                            }
+                            String str = new String(bytes.toByteArray(), StandardCharsets.UTF_8);
+                            if (hasSearchSubjectsInJson(str)) {
+                                return str;
+                            }
+                        } finally {
+                            in.close();
+                        }
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    if (conn != null) conn.disconnect();
                 }
-            } catch (Throwable ignored) {
-            } finally {
-                if (conn != null) conn.disconnect();
             }
         }
         return null;
+    }
+
+    private static String quoteJson(String s) {
+        if (s == null) return "\"\"";
+        return "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+    }
+
+    public static String searchSubjectsJson(String keyword, int subjectType, int page, int perPage) {
+        if (keyword == null || keyword.trim().isEmpty()) return null;
+        String v2 = searchSubjectsV2Json(keyword, subjectType, page, perPage);
+        if (v2 != null) return v2;
+        String v1 = searchSubjectsV1Json(keyword, subjectType, page, perPage);
+        if (v1 != null) return v1;
+        String sug = searchSuggestJson(keyword, perPage);
+        if (sug != null) return sug;
+        String ugc = searchUgcJson(keyword, page, perPage);
+        if (ugc != null) return ugc;
+        return searchFallbackJson(keyword, subjectType, page, perPage);
     }
 
     public static String fetchSubjectDetailJson(String subjectId) {
         subjectId = stripRankSuffix(subjectId);
         if (subjectId == null || subjectId.isEmpty()) return null;
 
-        // 1. Try H5 detail endpoint (includes full subject, stills, trailer, stars)
+        // 1. Try app's active OkHttpClient against /wefeed-mobile-bff/subject-api/get
+        OkHttpClient client = getOrResolveHttpClient();
+        HttpUrl base = getOrResolveBaseUrl();
+        if (client != null && base != null) {
+            try {
+                HttpUrl url = base.newBuilder()
+                        .encodedPath(PATH_SUBJECT_GET)
+                        .addQueryParameter("host", getActiveHost())
+                        .addQueryParameter("subjectId", subjectId)
+                        .build();
+                Request req = new Request.Builder()
+                        .url(url)
+                        .header("X-Client-Build", CLIENT_BUILD)
+                        .get()
+                        .build();
+                req = signIfAvailable(req);
+                Response resp = client.newCall(req).execute();
+                try {
+                    ResponseBody rb = resp.body();
+                    if (resp.isSuccessful() && rb != null) {
+                        String body = rb.string();
+                        FileNameHelper.inspectJson(body, subjectId);
+                        JSONObject va = extractCleanTrailerAddress(body);
+                        if (va != null) {
+                            trailerCache.put(subjectId, va.toString());
+                        }
+                        if (body != null && body.contains("subjectId")) {
+                            return body;
+                        }
+                    }
+                } finally {
+                    resp.close();
+                }
+            } catch (Throwable ignored) {}
+        }
+
+        // 2. Try H5 detail endpoint (includes full subject, stills, trailer, stars)
         for (int i = 0; i < H5_HOSTS.length; i++) {
             String host = H5_HOSTS[i];
             HttpURLConnection conn = null;
@@ -824,7 +1240,7 @@ public final class CloudFrontPlayInfoClient {
             }
         }
 
-        // 2. Fallback to signed mobile subject-api/get
+        // 3. Fallback to signed mobile subject-api/get
         String pathAndQuery = PATH_SUBJECT_GET + "?subjectId=" + subjectId;
         for (int i = 0; i < API_HOSTS.length; i++) {
             String host = API_HOSTS[i];
@@ -849,19 +1265,20 @@ public final class CloudFrontPlayInfoClient {
         if (subjectId == null || subjectId.isEmpty()) return null;
         String pathAndQuery = "/wefeed-mobile-bff/subject-api/resource?subjectId=" + subjectId
                 + "&se=" + se + "&ep=" + ep;
-        OkHttpClient client = httpClient;
-        HttpUrl base = apiBaseUrl;
+        OkHttpClient client = getOrResolveHttpClient();
+        HttpUrl base = getOrResolveBaseUrl();
         if (client != null && base != null) {
             try {
                 HttpUrl url = base.newBuilder()
                         .encodedPath("/wefeed-mobile-bff/subject-api/resource")
+                        .addQueryParameter("host", getActiveHost())
                         .addQueryParameter("subjectId", subjectId)
                         .addQueryParameter("se", String.valueOf(se))
                         .addQueryParameter("ep", String.valueOf(ep))
                         .build();
                 Request req = new Request.Builder()
                         .url(url)
-                        .header("Accept", "application/json")
+                        .header("X-Client-Build", CLIENT_BUILD)
                         .get()
                         .build();
                 req = signIfAvailable(req);
@@ -898,17 +1315,18 @@ public final class CloudFrontPlayInfoClient {
         subjectId = stripRankSuffix(subjectId);
         if (subjectId == null || subjectId.isEmpty()) return null;
         String pathAndQuery = "/wefeed-mobile-bff/subject-api/season-info?subjectId=" + subjectId;
-        OkHttpClient client = httpClient;
-        HttpUrl base = apiBaseUrl;
+        OkHttpClient client = getOrResolveHttpClient();
+        HttpUrl base = getOrResolveBaseUrl();
         if (client != null && base != null) {
             try {
                 HttpUrl url = base.newBuilder()
                         .encodedPath("/wefeed-mobile-bff/subject-api/season-info")
+                        .addQueryParameter("host", getActiveHost())
                         .addQueryParameter("subjectId", subjectId)
                         .build();
                 Request req = new Request.Builder()
                         .url(url)
-                        .header("Accept", "application/json")
+                        .header("X-Client-Build", CLIENT_BUILD)
                         .get()
                         .build();
                 req = signIfAvailable(req);
