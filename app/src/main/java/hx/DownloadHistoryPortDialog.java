@@ -107,6 +107,7 @@ public final class DownloadHistoryPortDialog {
         final Context dialogCtx = activity != null ? activity : context;
         if (dialogCtx == null) return;
 
+        DownloadHistoryManager.recordActivityContext(dialogCtx);
         DownloadHistoryManager.ensureLoaded(dialogCtx);
         final List<DownloadHistoryManager.HistoryEntry> allEntries =
                 DownloadHistoryManager.getEntries(dialogCtx);
@@ -562,6 +563,10 @@ public final class DownloadHistoryPortDialog {
         final Runnable debouncedSearchRunnable = new Runnable() {
             @Override
             public void run() {
+                if (browserDrawer.getVisibility() == View.VISIBLE) {
+                    browserDrawer.setVisibility(View.GONE);
+                    btnToggleBrowser.setText("Browse 485 ▼");
+                }
                 if (runCatalogSearchRef[0] != null) {
                     runCatalogSearchRef[0].run();
                 }
@@ -868,6 +873,10 @@ public final class DownloadHistoryPortDialog {
                         getMainHandler().post(new Runnable() {
                             @Override
                             public void run() {
+                                refreshEntryHeaderRef[0].run();
+                                if (browserDrawer.getVisibility() == View.VISIBLE) {
+                                    rebuildHistoryDrawerListRef[0].run();
+                                }
                                 Toast.makeText(dialogCtx, "All 485 history entries restored!", Toast.LENGTH_SHORT).show();
                             }
                         });
@@ -943,6 +952,7 @@ public final class DownloadHistoryPortDialog {
             @Override
             public void onDismiss(DialogInterface d) {
                 stopVideoPlayer.run();
+                DownloadHistoryManager.postDownloadRefreshEvent();
             }
         });
 

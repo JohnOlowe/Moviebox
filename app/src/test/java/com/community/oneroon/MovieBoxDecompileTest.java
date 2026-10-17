@@ -529,4 +529,40 @@ public class MovieBoxDecompileTest {
         assertEquals("The Office",
                 hx.DownloadHistoryManager.simplifySearchQuery("The Office S2"));
     }
+
+    @Test
+    public void testDatabaseTransactionCommitAndNativeSearchIntegration() throws Exception {
+        java.io.File mgrFile = new java.io.File("app/src/main/java/hx/DownloadHistoryManager.java");
+        String mgrSrc = new String(java.nio.file.Files.readAllBytes(mgrFile.toPath()), "UTF-8");
+
+        // 1. Verify SupportSQLiteDatabase (a4.d / b4.f) transaction calls:
+        //    A() = beginTransaction(), I() = setTransactionSuccessful(), L() = endTransaction(),
+        //    and Y() (beginTransactionReadOnly) must NEVER be called.
+        assertTrue("Must call writableDb.A() (beginTransaction)",
+                mgrSrc.contains("writableDb.A()"));
+        assertTrue("Must call writableDb.I() (setTransactionSuccessful)",
+                mgrSrc.contains("writableDb.I()"));
+        assertTrue("Must call writableDb.L() (endTransaction)",
+                mgrSrc.contains("writableDb.L()"));
+        assertTrue("Must never call writableDb.Y() (beginTransactionReadOnly)",
+                !mgrSrc.contains("writableDb.Y()"));
+
+        // 2. Verify DownloadEsHelper.e (subjectId -> List<DownloadBean>) is rebuilt and my.a is posted
+        assertTrue("Must clear and rebuild DownloadEsHelper.e",
+                mgrSrc.contains("new String[]{\"c\", \"e\"}"));
+        assertTrue("Must post my.a to FlowEventBus for DownloadedListFragment.n1()",
+                mgrSrc.contains("my.a.class.getName()"));
+        assertTrue("Must invoke native SearchApi (yq.g) for exact catalog search parity",
+                mgrSrc.contains("invokeNativeSearchApi") && mgrSrc.contains("Class.forName(\"yq.g\""));
+
+        // 3. Verify CloudFrontPlayInfoClient.searchSubjectsV2Json omits tabId on /search/v2
+        java.io.File cfFile = new java.io.File("app/src/main/java/hx/CloudFrontPlayInfoClient.java");
+        String cfSrc = new String(java.nio.file.Files.readAllBytes(cfFile.toPath()), "UTF-8");
+        int v2Idx = cfSrc.indexOf("public static String searchSubjectsV2Json");
+        int v1Idx = cfSrc.indexOf("public static String searchSubjectsV1Json");
+        assertTrue(v2Idx > 0 && v1Idx > v2Idx);
+        String v2MethodBody = cfSrc.substring(v2Idx, v1Idx);
+        assertTrue("/search/v2 request body must omit tabId just like SearchResultViewModel",
+                !v2MethodBody.contains("\"tabId\""));
+    }
 }

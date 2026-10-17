@@ -84,6 +84,19 @@ public final class DownloadHistoryManager {
 
     private static volatile Object lastDownloadedFragment;
     private static volatile Object lastDownloadedAdapter;
+    private static volatile Object lastKnownActivity;
+
+    public static void recordActivityContext(Context ctx) {
+        if (ctx == null) return;
+        Context c = ctx;
+        while (c instanceof android.content.ContextWrapper) {
+            if (c instanceof android.app.Activity) {
+                lastKnownActivity = c;
+                return;
+            }
+            c = ((android.content.ContextWrapper) c).getBaseContext();
+        }
+    }
 
     public static final class HistoryEntry {
         public final int rank;
@@ -826,6 +839,7 @@ public final class DownloadHistoryManager {
      * Seeds all 485 entries into Room's oneroom-db (download_table) and DownloadEsHelper's cache.
      */
     public static synchronized void ensureSeeded(Context context, boolean forceReseed) {
+        recordActivityContext(context);
         if (context == null) context = getAppContext();
         if (context == null) return;
         ensureLoaded(context);
@@ -839,6 +853,7 @@ public final class DownloadHistoryManager {
             com.transsion.baselib.db.AppDatabase appDb =
                     com.transsion.baselib.db.AppDatabase.p.b(context);
             a4.d writableDb = appDb.z().getWritableDatabase();
+            endAnyDanglingTransactions(writableDb);
             long baseTs = computePortedBaseTimestampMs(writableDb);
 
             int existingPorted = 0;
@@ -861,6 +876,16 @@ public final class DownloadHistoryManager {
                 return;
             }
 
+            if (forceReseed) {
+                for (Map.Entry<Integer, MatchRecord> me : MATCH_BY_RANK.entrySet()) {
+                    MatchRecord mr = me.getValue();
+                    if (mr != null && mr.markedRemoved) {
+                        mr.markedRemoved = false;
+                        saveMatchRecord(context, me.getKey().intValue(), mr);
+                    }
+                }
+            }
+
             String rootDir = "/storage/emulated/0/Android/data/com.community.oneroon/files/Download/d";
             try {
                 String d = lj.b.a.e();
@@ -868,9 +893,24 @@ public final class DownloadHistoryManager {
             } catch (Throwable ignored) {}
 
             ConcurrentHashMap<Object, Object> esMap = getEsHelperMainMap();
+            if (forceReseed && esMap != null) {
+                List<Object> keysToRemove = new ArrayList<Object>();
+                for (Object k : esMap.keySet()) {
+                    if (k instanceof String && ((String) k).startsWith("ported_res_")) {
+                        keysToRemove.add(k);
+                    }
+                }
+                for (int i = 0; i < keysToRemove.size(); i++) {
+                    esMap.remove(keysToRemove.get(i));
+                }
+            }
             Set<String> matchedSubjectIds = new HashSet<String>();
 
-            writableDb.A(); // beginTransaction
+            boolean inTx = false;
+            try {
+                writableDb.A(); // beginTransaction()
+                inTx = true;
+            } catch (Throwable ignored) {}
             try {
                 for (int i = 0; i < ENTRIES.size(); i++) {
                     HistoryEntry entry = ENTRIES.get(i);
@@ -884,9 +924,15 @@ public final class DownloadHistoryManager {
                 for (String cleanSid : matchedSubjectIds) {
                     mergeDuplicatesForSubjectId(writableDb, esMap, cleanSid);
                 }
-                writableDb.L(); // setTransactionSuccessful
+                if (inTx) {
+                    writableDb.I(); // setTransactionSuccessful()
+                }
             } finally {
-                writableDb.Y(); // endTransaction
+                if (inTx) {
+                    try {
+                        writableDb.L(); // endTransaction()
+                    } catch (Throwable ignored) {}
+                }
             }
 
             clearEsHelperSeriesMap();
@@ -897,6 +943,16 @@ public final class DownloadHistoryManager {
         } catch (Throwable t) {
             Log.e(TAG, "ensureSeeded failed", t);
         }
+    }
+
+    private static void endAnyDanglingTransactions(a4.d writableDb) {
+        if (writableDb == null) return;
+        try {
+            int guard = 0;
+            while (writableDb.s0() && guard++ < 4) {
+                writableDb.L();
+            }
+        } catch (Throwable ignored) {}
     }
 
     private static boolean isFileOnDisk(String path) {
@@ -1391,11 +1447,32 @@ public final class DownloadHistoryManager {
         try {
             com.transsnet.downloader.manager.DownloadEsHelper helper =
                     com.transsnet.downloader.manager.DownloadEsHelper.m.a();
-            Field cField = helper.getClass().getDeclaredField("c");
-            cField.setAccessible(true);
-            Map<?, ?> seriesMap = (Map<?, ?>) cField.get(helper);
-            if (seriesMap != null) {
-                seriesMap.clear();
+            for (String fieldName : new String[]{"c", "e"}) {
+                try {
+                    Field f = helper.getClass().getDeclaredField(fieldName);
+                    f.setAccessible(true);
+                    Object m = f.get(helper);
+                    if (m instanceof Map) {
+                        ((Map<?, ?>) m).clear();
+                    }
+                } catch (Throwable ignored) {}
+            }
+            // Rebuild helper.e (subjectId -> List<DownloadBean>) from helper.a (resourceId -> DownloadBean)
+            ConcurrentHashMap<Object, Object> esMap = getEsHelperMainMap();
+            if (esMap != null) {
+                Method vMethod = helper.getClass().getDeclaredMethod(
+                        "V", String.class, com.transsion.baselib.db.download.DownloadBean.class);
+                vMethod.setAccessible(true);
+                for (Object val : esMap.values()) {
+                    if (val instanceof com.transsion.baselib.db.download.DownloadBean) {
+                        com.transsion.baselib.db.download.DownloadBean bean =
+                                (com.transsion.baselib.db.download.DownloadBean) val;
+                        String sid = bean.getSubjectId();
+                        if (sid != null && !sid.isEmpty()) {
+                            vMethod.invoke(helper, sid, bean);
+                        }
+                    }
+                }
             }
         } catch (Throwable ignored) {}
     }
@@ -1647,6 +1724,10 @@ public final class DownloadHistoryManager {
                 if (sameSequence) {
                     for (int i = 0; i < newList.size(); i++) {
                         currentData.set(i, newList.get(i));
+                    }
+                    adapter.notifyDataSetChanged();
+                    if (lm != null && savedPos >= 0 && savedPos < newList.size()) {
+                        lm.scrollToPositionWithOffset(savedPos, savedOffset);
                     }
                     return;
                 }
@@ -1976,15 +2057,21 @@ public final class DownloadHistoryManager {
         if (query == null || query.trim().isEmpty()) return;
         String q = query.trim();
 
+        // 0. Invoke MovieBox's native Retrofit SearchApi (Lyq/g; & Lyq/j;) directly
+        // so we use the exact same Retrofit/OkHttp/Gson pipeline as normal app search
+        invokeNativeSearchApi(q, subjectType, out, seenIds);
+
         // 1. Primary normal search endpoint: POST /wefeed-mobile-bff/subject-api/search/v2
-        String rawV2 = CloudFrontPlayInfoClient.searchSubjectsV2Json(q, subjectType, 1, 24);
-        if (rawV2 != null && !rawV2.isEmpty()) {
-            parseSearchResponseInto(rawV2, out, seenIds);
+        if (out.isEmpty()) {
+            String rawV2 = CloudFrontPlayInfoClient.searchSubjectsV2Json(q, subjectType, 1, 10);
+            if (rawV2 != null && !rawV2.isEmpty()) {
+                parseSearchResponseInto(rawV2, out, seenIds);
+            }
         }
-        if (subjectType > 0 && out.isEmpty()) {
-            String rawV2All = CloudFrontPlayInfoClient.searchSubjectsV2Json(q, 0, 1, 24);
-            if (rawV2All != null && !rawV2All.isEmpty()) {
-                parseSearchResponseInto(rawV2All, out, seenIds);
+        if (out.isEmpty()) {
+            String rawV2More = CloudFrontPlayInfoClient.searchSubjectsV2Json(q, 0, 1, 24);
+            if (rawV2More != null && !rawV2More.isEmpty()) {
+                parseSearchResponseInto(rawV2More, out, seenIds);
             }
         }
 
@@ -2039,6 +2126,136 @@ public final class DownloadHistoryManager {
                 }
             }
         }
+    }
+
+    /**
+     * Invokes MovieBox's native Retrofit SearchApi (Lyq/g;) and SearchNetManager (Lyq/j;)
+     * directly via reflection & Kotlin Continuation, matching SearchResultViewModel$requestSearchResult$1
+     * (0xc0aa8c in classes7.dex) instruction-for-instruction.
+     */
+    private static void invokeNativeSearchApi(
+            String keyword,
+            int subjectType,
+            List<CandidateSubject> out,
+            Set<String> seenIds) {
+        if (keyword == null || keyword.isEmpty()) return;
+        try {
+            ClassLoader cl = DownloadHistoryManager.class.getClassLoader();
+            Class<?> yqGClass = Class.forName("yq.g", true, cl);
+            Class<?> zgCClass = Class.forName("zg.c", true, cl);
+            Field fField = zgCClass.getDeclaredField("f");
+            fField.setAccessible(true);
+            Object lazy = fField.get(null);
+            Method getVal = lazy.getClass().getMethod("getValue");
+            getVal.setAccessible(true);
+            Object netMgr = getVal.invoke(lazy);
+            Method hMethod = zgCClass.getDeclaredMethod("h", Class.class);
+            hMethod.setAccessible(true);
+            Object searchApi = hMethod.invoke(netMgr, yqGClass);
+            if (searchApi == null) return;
+
+            com.google.gson.Gson gson = new com.google.gson.Gson();
+
+            // 1. Call Lyq/g;->c(String host, RequestBody body, Continuation cont)
+            // Exact match to SearchResultViewModel$requestSearchResult$1: {"page":1,"perPage":10,"keyword":...}
+            try {
+                com.google.gson.JsonObject jsonObj = new com.google.gson.JsonObject();
+                jsonObj.addProperty("page", Integer.valueOf(1));
+                jsonObj.addProperty("perPage", Integer.valueOf(10));
+                jsonObj.addProperty("keyword", keyword);
+                String bodyStr = jsonObj.toString();
+                okhttp3.MediaType mt = okhttp3.MediaType.parse("application/json");
+                okhttp3.RequestBody reqBody = okhttp3.RequestBody.create(mt, bodyStr);
+                String activeHost = CloudFrontPlayInfoClient.getActiveHost();
+
+                Method cMethod = yqGClass.getDeclaredMethod(
+                        "c", String.class, okhttp3.RequestBody.class, kotlin.coroutines.Continuation.class);
+                cMethod.setAccessible(true);
+                Object dto = invokeSuspendMethod(cMethod, searchApi, new Object[]{activeHost, reqBody});
+                if (dto != null && !dto.getClass().getName().contains("Failure")) {
+                    String dtoJson = gson.toJson(dto);
+                    if (dtoJson != null && !dtoJson.isEmpty()) {
+                        parseSearchResponseInto(dtoJson, out, seenIds);
+                    }
+                }
+            } catch (Throwable ignored) {}
+
+            // 2. If still empty, call Lyq/j;->i(RequestSearchEntity, Continuation) -> /subject-api/search
+            if (out.isEmpty()) {
+                try {
+                    Class<?> yqJClass = Class.forName("yq.j", true, cl);
+                    Object searchNetMgr = yqJClass.getDeclaredConstructor().newInstance();
+                    Class<?> reqEntityClass = Class.forName("com.transsion.search.net.RequestSearchEntity", true, cl);
+                    Object reqEntity = reqEntityClass
+                            .getDeclaredConstructor(int.class, int.class, String.class, int.class)
+                            .newInstance(
+                                    Integer.valueOf(1),
+                                    Integer.valueOf(24),
+                                    keyword,
+                                    Integer.valueOf(subjectType >= 0 ? subjectType : 0));
+                    Method iMethod = yqJClass.getDeclaredMethod(
+                            "i", reqEntityClass, kotlin.coroutines.Continuation.class);
+                    iMethod.setAccessible(true);
+                    Object dto = invokeSuspendMethod(iMethod, searchNetMgr, new Object[]{reqEntity});
+                    if (dto != null && !dto.getClass().getName().contains("Failure")) {
+                        String dtoJson = gson.toJson(dto);
+                        if (dtoJson != null && !dtoJson.isEmpty()) {
+                            parseSearchResponseInto(dtoJson, out, seenIds);
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+
+            // 3. If still empty, call Lyq/g;->d(keyword, 24, 1).a() -> /subject-api/search-suggest
+            if (out.isEmpty()) {
+                try {
+                    Method dMethod = yqGClass.getDeclaredMethod("d", String.class, int.class, int.class);
+                    dMethod.setAccessible(true);
+                    Object observable = dMethod.invoke(searchApi, keyword, Integer.valueOf(24), Integer.valueOf(1));
+                    if (observable != null) {
+                        Method blockingFirst = observable.getClass().getMethod("a");
+                        blockingFirst.setAccessible(true);
+                        Object dto = blockingFirst.invoke(observable);
+                        if (dto != null) {
+                            String dtoJson = gson.toJson(dto);
+                            if (dtoJson != null && !dtoJson.isEmpty()) {
+                                parseSearchResponseInto(dtoJson, out, seenIds);
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static Object invokeSuspendMethod(
+            Method method,
+            Object target,
+            Object[] prefixArgs) throws Throwable {
+        final Object[] resultHolder = new Object[1];
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        kotlin.coroutines.Continuation<Object> cont = new kotlin.coroutines.Continuation<Object>() {
+            @Override
+            public kotlin.coroutines.CoroutineContext getContext() {
+                return kotlin.coroutines.EmptyCoroutineContext.INSTANCE;
+            }
+
+            @Override
+            public void resumeWith(Object result) {
+                resultHolder[0] = result;
+                latch.countDown();
+            }
+        };
+        Object[] allArgs = new Object[prefixArgs.length + 1];
+        System.arraycopy(prefixArgs, 0, allArgs, 0, prefixArgs.length);
+        allArgs[prefixArgs.length] = cont;
+        Object syncRet = method.invoke(target, allArgs);
+        Object suspended = kotlin.coroutines.intrinsics.IntrinsicsKt.f();
+        if (syncRet != suspended) {
+            return syncRet;
+        }
+        latch.await(8L, java.util.concurrent.TimeUnit.SECONDS);
+        return resultHolder[0];
     }
 
     public static void parseSearchResponseInto(
@@ -2632,6 +2849,7 @@ public final class DownloadHistoryManager {
 
     private static void updateRankInDbAndCache(Context context, HistoryEntry entry, MatchRecord rec) {
         if (context == null || entry == null || rec == null) return;
+        recordActivityContext(context);
         try {
             String rootDir = "/storage/emulated/0/Android/data/com.community.oneroon/files/Download/d";
             try {
@@ -2642,19 +2860,30 @@ public final class DownloadHistoryManager {
             com.transsion.baselib.db.AppDatabase appDb =
                     com.transsion.baselib.db.AppDatabase.p.b(context);
             a4.d writableDb = appDb.z().getWritableDatabase();
+            endAnyDanglingTransactions(writableDb);
             long baseTs = computePortedBaseTimestampMs(writableDb);
             ConcurrentHashMap<Object, Object> esMap = getEsHelperMainMap();
 
-            writableDb.A();
+            boolean inTx = false;
+            try {
+                writableDb.A(); // beginTransaction()
+                inTx = true;
+            } catch (Throwable ignored) {}
             try {
                 writeEntryRowsToDb(writableDb, esMap, rootDir, entry, rec, baseTs);
                 String beanSid = getBeanSubjectIdForRank(entry, rec);
                 if (beanSid != null && !beanSid.startsWith("ported_")) {
                     mergeDuplicatesForSubjectId(writableDb, esMap, beanSid);
                 }
-                writableDb.L();
+                if (inTx) {
+                    writableDb.I(); // setTransactionSuccessful()
+                }
             } finally {
-                writableDb.Y();
+                if (inTx) {
+                    try {
+                        writableDb.L(); // endTransaction()
+                    } catch (Throwable ignored) {}
+                }
             }
             clearEsHelperSeriesMap();
         } catch (Throwable t) {
@@ -2809,13 +3038,120 @@ public final class DownloadHistoryManager {
 
     public static void postDownloadRefreshEvent() {
         try {
-            com.transsnet.flow.event.sync.event.DownloadRefreshEvent ev =
-                    new com.transsnet.flow.event.sync.event.DownloadRefreshEvent("", "", false, false, 12, null);
-            String name = com.transsnet.flow.event.sync.event.DownloadRefreshEvent.class.getName();
-            com.transsnet.flow.event.AppScopeVMlProvider.INSTANCE
-                    .getApplicationScopeViewModel(com.transsnet.flow.event.FlowEventBus.class)
-                    .postEvent(name, ev, 0L);
+            com.transsnet.flow.event.FlowEventBus bus =
+                    com.transsnet.flow.event.AppScopeVMlProvider.INSTANCE
+                            .getApplicationScopeViewModel(com.transsnet.flow.event.FlowEventBus.class);
+            try {
+                my.a refreshEv = new my.a();
+                bus.postEvent(my.a.class.getName(), refreshEv, 0L);
+            } catch (Throwable ignored) {}
+            try {
+                com.transsnet.flow.event.sync.event.DownloadRefreshEvent ev =
+                        new com.transsnet.flow.event.sync.event.DownloadRefreshEvent("", "", false, false, 12, null);
+                String name = com.transsnet.flow.event.sync.event.DownloadRefreshEvent.class.getName();
+                bus.postEvent(name, ev, 0L);
+            } catch (Throwable ignored) {}
         } catch (Throwable ignored) {}
+
+        postMain(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    refreshDownloadedFragmentInstance(lastDownloadedFragment);
+                } catch (Throwable ignored) {}
+                try {
+                    Object act = lastKnownActivity;
+                    if (act != null) {
+                        Method getFm = act.getClass().getMethod("getSupportFragmentManager");
+                        Object fm = getFm.invoke(act);
+                        refreshFragmentsInManager(fm);
+                    }
+                } catch (Throwable ignored) {}
+            }
+        });
+    }
+
+    private static void refreshFragmentsInManager(Object fm) {
+        if (fm == null) return;
+        try {
+            Method getFragments = fm.getClass().getMethod("getFragments");
+            List<?> frags = (List<?>) getFragments.invoke(fm);
+            if (frags == null) return;
+            for (int i = 0; i < frags.size(); i++) {
+                Object frag = frags.get(i);
+                if (frag == null) continue;
+                refreshDownloadedFragmentInstance(frag);
+                try {
+                    Method getChildFm = frag.getClass().getMethod("getChildFragmentManager");
+                    Object childFm = getChildFm.invoke(frag);
+                    refreshFragmentsInManager(childFm);
+                } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void refreshDownloadedFragmentInstance(Object frag) {
+        if (frag == null) return;
+        String clsName = frag.getClass().getName();
+        if (clsName.contains("DownloadedListFragment") || clsName.contains("DownloadedBaseFragment")) {
+            try {
+                Method l1 = frag.getClass().getDeclaredMethod("l1");
+                l1.setAccessible(true);
+                l1.invoke(frag);
+            } catch (Throwable ignored) {}
+            try {
+                Method s0 = findMethodInHierarchy(frag.getClass(), "s0");
+                if (s0 != null) {
+                    s0.setAccessible(true);
+                    Object vm = s0.invoke(frag);
+                    if (vm != null) {
+                        invokeViewModelRefresh(vm);
+                    }
+                }
+            } catch (Throwable ignored) {}
+        } else if (clsName.contains("FileManagerFragment")) {
+            try {
+                Method t0 = frag.getClass().getDeclaredMethod("T0");
+                t0.setAccessible(true);
+                t0.invoke(frag);
+            } catch (Throwable ignored) {}
+            try {
+                Method j0 = findMethodInHierarchy(frag.getClass(), "j0");
+                if (j0 != null) {
+                    j0.setAccessible(true);
+                    Object vm = j0.invoke(frag);
+                    if (vm != null) {
+                        invokeViewModelRefresh(vm);
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private static void invokeViewModelRefresh(Object vm) {
+        if (vm == null) return;
+        try {
+            Method mMethod = vm.getClass().getDeclaredMethod("M", boolean.class);
+            mMethod.setAccessible(true);
+            mMethod.invoke(vm, Boolean.TRUE);
+        } catch (Throwable ignored) {}
+        try {
+            Method hMethod = vm.getClass().getDeclaredMethod("H");
+            hMethod.setAccessible(true);
+            hMethod.invoke(vm);
+        } catch (Throwable ignored) {}
+    }
+
+    private static Method findMethodInHierarchy(Class<?> cls, String name) {
+        Class<?> cur = cls;
+        while (cur != null && cur != Object.class) {
+            try {
+                return cur.getDeclaredMethod(name);
+            } catch (NoSuchMethodException ignored) {
+                cur = cur.getSuperclass();
+            }
+        }
+        return null;
     }
 
     public static String formatBytes(long bytes) {

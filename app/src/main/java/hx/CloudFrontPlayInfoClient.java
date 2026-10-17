@@ -813,15 +813,15 @@ public final class CloudFrontPlayInfoClient {
             HttpUrl base,
             String encodedPath,
             String jsonBody,
-            boolean includeHostQuery) {
+            String hostQueryValue) {
         try {
             HttpUrl.Builder ub = base.newBuilder().encodedPath(encodedPath);
-            if (includeHostQuery) {
-                ub.addQueryParameter("host", getActiveBaseUrlString());
+            if (hostQueryValue != null && !hostQueryValue.isEmpty()) {
+                ub.addQueryParameter("host", hostQueryValue);
             }
             HttpUrl url = ub.build();
             okhttp3.RequestBody reqBody = okhttp3.RequestBody.create(
-                    okhttp3.MediaType.parse("application/json; charset=utf-8"), jsonBody);
+                    okhttp3.MediaType.parse("application/json"), jsonBody);
             Request req = new Request.Builder()
                     .url(url)
                     .header("X-Client-Build", CLIENT_BUILD)
@@ -845,33 +845,36 @@ public final class CloudFrontPlayInfoClient {
 
     /**
      * Queries MovieBox's primary normal search endpoint:
-     * POST /wefeed-mobile-bff/subject-api/search/v2?host=<baseUrl>
-     * (exact match to SearchResultViewModel$requestSearchResult$1 / Lyq/g;->c).
+     * POST /wefeed-mobile-bff/subject-api/search/v2?host=<activeHost>
+     * (exact match to SearchResultViewModel$requestSearchResult$1 / Lyq/g;->c,
+     * which omits tabId when searching the default All tab and uses perPage=10).
      */
     public static String searchSubjectsV2Json(String keyword, int subjectType, int page, int perPage) {
         if (keyword == null || keyword.trim().isEmpty()) return null;
         String cleanKeyword = keyword.trim();
-        String tabId = subjectType == 1 ? "1" : (subjectType == 2 ? "2" : "0");
-        String jsonBody;
+        int effPage = page > 0 ? page : 1;
+        int effPerPage = perPage > 0 ? perPage : 10;
+        String jsonBodyNoTab;
         try {
             JSONObject reqJson = new JSONObject();
-            reqJson.put("page", page > 0 ? page : 1);
-            reqJson.put("perPage", perPage > 0 ? perPage : 24);
+            reqJson.put("page", effPage);
+            reqJson.put("perPage", effPerPage);
             reqJson.put("keyword", cleanKeyword);
-            reqJson.put("tabId", tabId);
-            jsonBody = reqJson.toString();
+            jsonBodyNoTab = reqJson.toString();
         } catch (Throwable t) {
-            jsonBody = "{\"page\":" + (page > 0 ? page : 1)
-                    + ",\"perPage\":" + (perPage > 0 ? perPage : 24)
-                    + ",\"keyword\":" + quoteJson(cleanKeyword)
-                    + ",\"tabId\":\"" + tabId + "\"}";
+            jsonBodyNoTab = "{\"page\":" + effPage
+                    + ",\"perPage\":" + effPerPage
+                    + ",\"keyword\":" + quoteJson(cleanKeyword) + "}";
         }
         OkHttpClient client = getOrResolveHttpClient();
         HttpUrl base = getOrResolveBaseUrl();
         if (client != null && base != null) {
-            String res = executeSearchPost(client, base, "/wefeed-mobile-bff/subject-api/search/v2", jsonBody, true);
+            String activeHost = getActiveHost();
+            String res = executeSearchPost(client, base, "/wefeed-mobile-bff/subject-api/search/v2", jsonBodyNoTab, activeHost);
             if (res != null) return res;
-            res = executeSearchPost(client, base, "/wefeed-mobile-bff/subject-api/search/v2", jsonBody, false);
+            res = executeSearchPost(client, base, "/wefeed-mobile-bff/subject-api/search/v2", jsonBodyNoTab, getActiveBaseUrlString());
+            if (res != null) return res;
+            res = executeSearchPost(client, base, "/wefeed-mobile-bff/subject-api/search/v2", jsonBodyNoTab, null);
             if (res != null) return res;
         }
         return null;
@@ -904,9 +907,11 @@ public final class CloudFrontPlayInfoClient {
         OkHttpClient client = getOrResolveHttpClient();
         HttpUrl base = getOrResolveBaseUrl();
         if (client != null && base != null) {
-            String res = executeSearchPost(client, base, "/wefeed-mobile-bff/subject-api/search", jsonBody, true);
+            String res = executeSearchPost(client, base, "/wefeed-mobile-bff/subject-api/search", jsonBody, getActiveBaseUrlString());
             if (res != null) return res;
-            res = executeSearchPost(client, base, "/wefeed-mobile-bff/subject-api/search", jsonBody, false);
+            res = executeSearchPost(client, base, "/wefeed-mobile-bff/subject-api/search", jsonBody, getActiveHost());
+            if (res != null) return res;
+            res = executeSearchPost(client, base, "/wefeed-mobile-bff/subject-api/search", jsonBody, null);
             if (res != null) return res;
         }
         return null;
@@ -978,9 +983,11 @@ public final class CloudFrontPlayInfoClient {
         OkHttpClient client = getOrResolveHttpClient();
         HttpUrl base = getOrResolveBaseUrl();
         if (client != null && base != null) {
-            String res = executeSearchPost(client, base, "/wefeed-mobile-bff/ugc/search/result", jsonBody, true);
+            String res = executeSearchPost(client, base, "/wefeed-mobile-bff/ugc/search/result", jsonBody, getActiveBaseUrlString());
             if (res != null) return res;
-            res = executeSearchPost(client, base, "/wefeed-mobile-bff/ugc/search/result", jsonBody, false);
+            res = executeSearchPost(client, base, "/wefeed-mobile-bff/ugc/search/result", jsonBody, getActiveHost());
+            if (res != null) return res;
+            res = executeSearchPost(client, base, "/wefeed-mobile-bff/ugc/search/result", jsonBody, null);
             if (res != null) return res;
         }
         return null;
@@ -992,11 +999,9 @@ public final class CloudFrontPlayInfoClient {
     public static String searchFallbackJson(String keyword, int subjectType, int page, int perPage) {
         if (keyword == null || keyword.trim().isEmpty()) return null;
         String cleanKeyword = keyword.trim();
-        String tabId = subjectType == 1 ? "1" : (subjectType == 2 ? "2" : "0");
         String v2Body = "{\"page\":" + (page > 0 ? page : 1)
-                + ",\"perPage\":" + (perPage > 0 ? perPage : 24)
-                + ",\"keyword\":" + quoteJson(cleanKeyword)
-                + ",\"tabId\":\"" + tabId + "\"}";
+                + ",\"perPage\":" + (perPage > 0 ? perPage : 10)
+                + ",\"keyword\":" + quoteJson(cleanKeyword) + "}";
         String v1Body = "{\"page\":" + (page > 0 ? page : 1)
                 + ",\"perPage\":" + (perPage > 0 ? perPage : 24)
                 + ",\"keyword\":" + quoteJson(cleanKeyword)
