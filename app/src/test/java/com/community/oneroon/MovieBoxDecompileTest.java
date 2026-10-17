@@ -450,16 +450,32 @@ public class MovieBoxDecompileTest {
         assertTrue("AppBarLayout child must not have layout_scrollFlags",
                 !fmXml.contains("app:layout_scrollFlags"));
 
-        // 5. Verify DEX patches for DownloadEsHelper.A (0x351D64), DownloadListBaseFragment.D0 (0x9BAC78),
-        //    ly.f.A (0xB17C3C), and scroll-reset fixes (0x9D5B7C, 0x9D5C24, 0x9DA49C, 0x9B7228)
+        // 5. Verify DEX patches for DownloadEsHelper.A (0x351D64), DownloadUtil.s (0x3602EC),
+        //    DownloadListBaseFragment.D0 (0x9BAC78), ly.f.A (0xB17C3C), LocalVideoNotExistUtil$download$1 (0xA05120),
+        //    DownloadedBaseFragment.B0 (0x9D6280), and scroll-reset fixes (0x9D5B7C, 0x9D5C24, 0x9DA49C, 0x9B7228)
         java.io.File patchScript = new java.io.File("toolchain/patch_dex.py");
         String script = new String(java.nio.file.Files.readAllBytes(patchScript.toPath()), "UTF-8");
         assertTrue(script.contains("0x351D64"));
+        assertTrue(script.contains("0x3602EC"));
         assertTrue(script.contains("0x9BAC78"));
         assertTrue(script.contains("0xB17C3C"));
+        assertTrue(script.contains("0xA05120"));
+        assertTrue(script.contains("0x9D6280"));
         assertTrue(script.contains("0x9D5B7C"));
         assertTrue(script.contains("0x9D5C24"));
         assertTrue(script.contains("0x9DA49C"));
         assertTrue(script.contains("0x9B7228"));
+
+        // 6. Verify Series episode selection spec formatting, description, and redownload probe
+        java.util.List<int[]> sampleEps = new java.util.ArrayList<int[]>();
+        sampleEps.add(new int[]{1, 1});
+        sampleEps.add(new int[]{1, 2});
+        sampleEps.add(new int[]{2, 5});
+        String spec = hx.DownloadHistoryManager.formatEpisodesSpec(sampleEps);
+        assertEquals("1:1,1:2,2:5", spec);
+        String desc = hx.DownloadHistoryManager.describeSelectedEpisodes(spec);
+        assertEquals("3 EP (S1: 2ep; S2: 1ep)", desc);
+
+        assertEquals(0L, hx.DashServer.probeExactLength("ported_1", 0, 0, 1080));
     }
 }

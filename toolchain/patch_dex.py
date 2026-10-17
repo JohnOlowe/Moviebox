@@ -197,6 +197,12 @@ def patch_classes2(path: str) -> None:
     assert struct.unpack_from("<H", buf, 0x351D64 + 16 + 202 * 2)[0] == 0x4728
     struct.pack_into("<H", buf, 0x351D64 + 16 + 202 * 2, 0xCA28)
 
+    # 13. In DownloadUtil.s(DownloadBean)Ljava/lang/String; (code_off=0x3602ec, 250 cu):
+    #     Nop cu[44..45] (if-nez v3, +4) so const-string v1, "mp4" at cu[46..47] always
+    #     executes, ensuring target files are always created as <fileName>.mp4.
+    assert struct.unpack_from("<2H", buf, 0x3602EC + 16 + 44 * 2) == (0x0339, 0x0004)
+    struct.pack_into("<2H", buf, 0x3602EC + 16 + 44 * 2, 0x0000, 0x0000)
+
     update_dex_headers(buf)
     with open(path, "wb") as f:
         f.write(buf)
@@ -788,13 +794,19 @@ def patch_classes8(path: str) -> None:
     struct.pack_into("<H", buf, 0x9BAC78 + 4, 3)  # outs = 3
     struct.pack_into("<3H", buf, dlbf_d0 + 16 * 2, 0x3071, 0x4449, 0x0302)
 
-    # 19. Hook ly.f.A(BaseViewHolder, DownloadBean) (code_off=0xb17c3c, 583 cu, regs=23, ins=3):
-    #     At cu[256..259], invoke SplashActivity.X(this, baseViewHolder, downloadBean) and
-    #     jump to cu[356] (goto +97 = 0x6128), binding poster click & row long-press to
-    #     DownloadHistoryPortDialog (Pictures & Trailers) and always showing "Play".
+    # 19. Hook ly.f.A(BaseViewHolder, DownloadBean) (code_off=0xb17c3c, 583 cu, regs=23, ins=3)
+    #     and ly.f.D(BaseViewHolder, DownloadBean) (code_off=0xb17a50, 101 cu, regs=13, ins=3):
+    #     - In ly.f.A at cu[256..259], jump directly to cu[356] (goto +100 = 0x6428), always showing "Play".
+    #     - In ly.f.D at cu[0..5] (called at the very end of ly.f.A and ly.f.B after all default
+    #       views are populated), invoke SplashActivity.X(v10, v11, v12) and jump to cu[21]
+    #       (goto +18 = 0x1228) so onBindDownloadedItem sets final titles, file-exist status,
+    #       and click/long-click handlers.
     ly_f_a = 0xB17C3C + 16
     assert struct.unpack_from("<4H", buf, ly_f_a + 256 * 2) == (0x0438, 0x0064, 0x0071, 0x0893)
-    struct.pack_into("<4H", buf, ly_f_a + 256 * 2, 0x0377, 0x4449, 0x0014, 0x6128)
+    struct.pack_into("<4H", buf, ly_f_a + 256 * 2, 0x6428, 0x0000, 0x0000, 0x0000)
+    ly_f_d = 0xB17A50 + 16
+    assert struct.unpack_from("<6H", buf, ly_f_d) == (0x106E, 0x0C29, 0x000C, 0x000A, 0x0038, 0x0011)
+    struct.pack_into("<6H", buf, ly_f_d, 0x3071, 0x4449, 0x0CBA, 0x1228, 0x0000, 0x0000)
 
     # 20. Fix Downloads History scroll-back-to-top bug across DownloadedBaseFragment,
     #     LocalFileListFragment, and AllHistoricalPlayRecordFragment:
@@ -818,6 +830,50 @@ def patch_classes8(path: str) -> None:
     ahprf_s0 = 0x9B6DD8 + 16
     assert struct.unpack_from("<3H", buf, ahprf_s0 + 99 * 2) == (0x206E, 0x0913, 0x0070)
     struct.pack_into("<3H", buf, ahprf_s0 + 99 * 2, 0x3071, 0x4449, 0x0706)
+
+    # 21. Fix LocalVideoNotExistUtil$download$1.invokeSuspend (code_off=0xa05120, 364 cu, regs=14, ins=2):
+    #     - At cu[188..205]: invoke SplashActivity.X(v12, v1, v2) -> DownloadHistoryManager.prepareBeanForRedownload(v1)
+    #       followed by 15 nops so execution always proceeds to cu[206..215] (v1.setPath(DownloadUtil.a.s(v1))),
+    #       creating the target .mp4 file on disk before DownloadManagerImpl.p(v1) runs.
+    #     - At cu[281..283]: nop out File.delete() so the target file is not deleted after starting download.
+    #     - At cu[311..312]: nop out if-eqz v13, +9 so LocalVideoNotExistUtil.j(seriesPosition) posts
+    #       my.a for both Movies and Series.
+    lvne_dl = 0xA05120 + 16
+    assert struct.unpack_from("<3H", buf, lvne_dl + 188 * 2) == (0x106E, 0x0BE6, 0x0001)
+    assert struct.unpack_from("<2H", buf, lvne_dl + 204 * 2) == (0x5D33, 0x000C)
+    struct.pack_into(
+        "<18H",
+        buf,
+        lvne_dl + 188 * 2,
+        0x3071, 0x4449, 0x021C,
+        *([0x0000] * 15),
+    )
+    assert struct.unpack_from("<3H", buf, lvne_dl + 281 * 2) == (0x106E, 0xCDF2, 0x0001)
+    struct.pack_into("<3H", buf, lvne_dl + 281 * 2, 0x0000, 0x0000, 0x0000)
+    assert struct.unpack_from("<2H", buf, lvne_dl + 311 * 2) == (0x0D38, 0x0009)
+    struct.pack_into("<2H", buf, lvne_dl + 311 * 2, 0x0000, 0x0000)
+
+    # 22. Hook DownloadedBaseFragment.B0(k, View, int) (code_off=0x9d6280, 48 cu, regs=5, ins=4, outs=3):
+    #     At cu[5..15], fetch v2 = (DownloadBean) adapter.getItem(pos) and invoke
+    #     SplashActivity.X(v1, v3, v2) -> DownloadHistoryManager.onDownloadedRowClick(this, view, bean)
+    #     before checking v2.isFroYouList() at cu[16], so clicking an unmatched row opens
+    #     DownloadHistoryPortDialog while clicking a matched row ensures v2 is registered in
+    #     DownloadEsHelper and proceeds natively to LocalFileErrorDialog / LocalVideoDetailActivity.
+    dbf_b0 = 0x9D6280 + 16
+    assert struct.unpack_from("<11H", buf, dbf_b0 + 5 * 2) == (
+        0x001A, 0xAD62, 0x2071, 0xDBB1, 0x0003,
+        0x206E, 0x090A, 0x0042, 0x020C, 0x021F, 0x0444,
+    )
+    struct.pack_into(
+        "<11H",
+        buf,
+        dbf_b0 + 5 * 2,
+        0x206E, 0x090A, 0x0042,  # invoke-virtual {v2, v4}, BaseQuickAdapter->getItem(I)Object
+        0x020C,                  # move-result-object v2
+        0x021F, 0x0444,          # check-cast v2, DownloadBean
+        0x3071, 0x4449, 0x0231,  # invoke-static {v1, v3, v2}, SplashActivity->X(Object, Object, Object)V
+        0x0000, 0x0000,          # nop, nop
+    )
 
     update_dex_headers(buf)
     with open(path, "wb") as f:

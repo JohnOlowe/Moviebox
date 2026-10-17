@@ -111,6 +111,29 @@ public final class CloudFrontPlayInfoClient {
 
     public static PlayInfo fetch(String subjectId, int se, int ep, int targetResolution) {
         subjectId = stripRankSuffix(subjectId);
+        PlayInfo info = fetchOnce(subjectId, se, ep, targetResolution);
+        if (info != null) return info;
+        if (se > 0 || ep > 0) {
+            // Fallback if a multi-file entry was matched to a standalone Movie (se=0, ep=0)
+            info = fetchOnce(subjectId, 0, 0, targetResolution);
+            if (info != null) return info;
+            if (se == 1 && ep > 1) {
+                info = fetchOnce(subjectId, 1, 1, targetResolution);
+                if (info != null) return info;
+            }
+            if (se == 1) {
+                info = fetchOnce(subjectId, 2, ep > 0 ? ep : 1, targetResolution);
+                if (info != null) return info;
+            }
+        } else {
+            // Fallback if a single-file entry (se=0, ep=0) was matched to a TV Series (se=1, ep=1)
+            info = fetchOnce(subjectId, 1, 1, targetResolution);
+            if (info != null) return info;
+        }
+        return null;
+    }
+
+    private static PlayInfo fetchOnce(String subjectId, int se, int ep, int targetResolution) {
         String key = subjectId + ":" + se + ":" + ep;
         String cachedRaw = getCachedRaw(key);
         if (cachedRaw != null) {
@@ -149,6 +172,19 @@ public final class CloudFrontPlayInfoClient {
 
     public static String fetchRawV2(String subjectId, int se, int ep) {
         subjectId = stripRankSuffix(subjectId);
+        String raw = fetchRawV2Once(subjectId, se, ep);
+        if (raw != null && raw.contains("signCookie")) return raw;
+        if (se > 0 || ep > 0) {
+            String fb = fetchRawV2Once(subjectId, 0, 0);
+            if (fb != null && fb.contains("signCookie")) return fb;
+        } else {
+            String fb = fetchRawV2Once(subjectId, 1, 1);
+            if (fb != null && fb.contains("signCookie")) return fb;
+        }
+        return raw;
+    }
+
+    private static String fetchRawV2Once(String subjectId, int se, int ep) {
         String key = subjectId + ":" + se + ":" + ep;
         String cached = getCachedRaw(key);
         if (cached != null) return cached;
@@ -834,6 +870,7 @@ public final class CloudFrontPlayInfoClient {
                     ResponseBody body = resp.body();
                     if (resp.isSuccessful() && body != null) {
                         String str = body.string();
+                        FileNameHelper.inspectJson(str, subjectId);
                         if (str != null && str.contains("downloads")) {
                             return str;
                         }
@@ -848,12 +885,58 @@ public final class CloudFrontPlayInfoClient {
             try {
                 String token = getVisitorToken(host);
                 String body = sendSignedRequest("GET", host, pathAndQuery, null, token);
+                FileNameHelper.inspectJson(body, subjectId);
                 if (body != null && body.contains("downloads")) {
                     return body;
                 }
             } catch (Throwable ignored) {}
         }
         return null;
+    }
+
+    public static String fetchSubjectSeasonInfoJson(String subjectId) {
+        subjectId = stripRankSuffix(subjectId);
+        if (subjectId == null || subjectId.isEmpty()) return null;
+        String pathAndQuery = "/wefeed-mobile-bff/subject-api/season-info?subjectId=" + subjectId;
+        OkHttpClient client = httpClient;
+        HttpUrl base = apiBaseUrl;
+        if (client != null && base != null) {
+            try {
+                HttpUrl url = base.newBuilder()
+                        .encodedPath("/wefeed-mobile-bff/subject-api/season-info")
+                        .addQueryParameter("subjectId", subjectId)
+                        .build();
+                Request req = new Request.Builder()
+                        .url(url)
+                        .header("Accept", "application/json")
+                        .get()
+                        .build();
+                req = signIfAvailable(req);
+                Response resp = client.newCall(req).execute();
+                try {
+                    ResponseBody body = resp.body();
+                    if (resp.isSuccessful() && body != null) {
+                        String str = body.string();
+                        if (str != null && str.contains("seasons")) {
+                            return str;
+                        }
+                    }
+                } finally {
+                    resp.close();
+                }
+            } catch (Throwable ignored) {}
+        }
+        for (int i = 0; i < API_HOSTS.length; i++) {
+            String host = API_HOSTS[i];
+            try {
+                String token = getVisitorToken(host);
+                String body = sendSignedRequest("GET", host, pathAndQuery, null, token);
+                if (body != null && body.contains("seasons")) {
+                    return body;
+                }
+            } catch (Throwable ignored) {}
+        }
+        return fetchSubjectDetailJson(subjectId);
     }
 
     private static void logE(String msg, Throwable t) {

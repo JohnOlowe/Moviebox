@@ -154,6 +154,16 @@ public final class FileNameHelper {
         return t;
     }
 
+    private static String normalizeSubjectId(String subjectId) {
+        if (subjectId == null) return null;
+        String s = subjectId.trim();
+        int hash = s.indexOf('#');
+        if (hash > 0) {
+            s = s.substring(0, hash).trim();
+        }
+        return s;
+    }
+
     public static void recordMetadata(
             String subjectId,
             String subjectName,
@@ -162,6 +172,7 @@ public final class FileNameHelper {
             int se,
             int ep,
             String episodeTitle) {
+        subjectId = normalizeSubjectId(subjectId);
         String year = extractYear(releaseDateOrYear);
         if (year != null) {
             if (isValidStr(subjectId)) {
@@ -206,6 +217,7 @@ public final class FileNameHelper {
             String resourceId,
             int se,
             int ep) {
+        subjectId = normalizeSubjectId(subjectId);
         if (isValidStr(subjectId)) {
             String sid = subjectId.trim();
             if (se > 0 && ep > 0) {
@@ -262,6 +274,7 @@ public final class FileNameHelper {
             int se,
             int ep,
             int resolution) {
+        subjectId = normalizeSubjectId(subjectId);
         String fromBean = cleanEpisodeTitle(rawBeanName, subjectName, se, ep, resolution);
         if (fromBean != null) {
             recordMetadata(subjectId, subjectName, null, resourceId, se, ep, fromBean);

@@ -118,6 +118,19 @@ public final class DashServer {
                 + "&origin=" + encode(originUrl);
     }
 
+    public static long probeExactLength(String subjectId, int se, int ep, int resolution) {
+        try {
+            String cleanSid = CloudFrontPlayInfoClient.stripRankSuffix(subjectId);
+            if (cleanSid == null || cleanSid.isEmpty() || cleanSid.startsWith("ported_")) {
+                return 0L;
+            }
+            DashFile file = getOrOpen(cleanSid, se, ep, resolution > 0 ? resolution : 720);
+            return file != null && file.length > 0 ? file.length : 0L;
+        } catch (Throwable t) {
+            return 0L;
+        }
+    }
+
     public static boolean isPlaceholderUrl(String url) {
         if (url == null || url.isEmpty()) return true;
         return url.contains("b164fbfb4347792950bdfbfb563d39d9")

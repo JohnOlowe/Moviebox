@@ -45,9 +45,13 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -525,10 +529,24 @@ public final class DownloadHistoryPortDialog {
                 } else if (match != null && !match.subjectId.isEmpty() && !match.subjectId.startsWith("ported_")) {
                     String prefix = match.userConfirmed ? "✓ User Verified: " : "Auto-Matched: ";
                     String yr = FileNameHelper.extractYear(match.releaseDate);
-                    tvEntryMatchStatus.setText(prefix + match.matchedTitle
-                            + (yr != null ? " (" + yr + ")" : "")
-                            + " [ID: " + CloudFrontPlayInfoClient.stripRankSuffix(match.subjectId) + "]"
-                            + (match.candidateCount > 1 ? " · " + match.candidateCount + " candidates" : ""));
+                    String cleanSid = CloudFrontPlayInfoClient.stripRankSuffix(match.subjectId);
+                    List<Integer> mergedRanks = DownloadHistoryManager.getMergedRanksForSubjectId(cleanSid);
+                    StringBuilder statusSb = new StringBuilder();
+                    statusSb.append(prefix).append(match.matchedTitle);
+                    if (yr != null) statusSb.append(" (").append(yr).append(")");
+                    statusSb.append(" [ID: ").append(cleanSid).append("]");
+                    if (match.selectedEpisodesSpec != null && !match.selectedEpisodesSpec.isEmpty()) {
+                        String epDesc = DownloadHistoryManager.describeSelectedEpisodes(match.selectedEpisodesSpec);
+                        if (!epDesc.isEmpty()) {
+                            statusSb.append(" · ").append(epDesc);
+                        }
+                    }
+                    if (mergedRanks.size() > 1) {
+                        statusSb.append(" · Merged Ranks: ").append(mergedRanks.toString());
+                    } else if (match.candidateCount > 1) {
+                        statusSb.append(" · ").append(match.candidateCount).append(" candidates");
+                    }
+                    tvEntryMatchStatus.setText(statusSb.toString());
                     tvEntryMatchStatus.setTextColor(match.userConfirmed
                             ? Color.parseColor("#6BFFB8")
                             : Color.parseColor("#FFD166"));
@@ -964,6 +982,10 @@ public final class DownloadHistoryPortDialog {
 
         card.addView(mediaRow, mediaRowLp);
 
+        final boolean isSeriesCandidate = cand.subjectType == 2
+                || entry.isSeriesType()
+                || entry.isMultiItemFolder();
+
         // 6. Action Buttons Row 2: Select Match (Keep Deleted History) / Select & Re-download
         LinearLayout selectRow = new LinearLayout(ctx);
         selectRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -972,16 +994,21 @@ public final class DownloadHistoryPortDialog {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         selectRowLp.topMargin = dp(ctx, 6);
 
-        TextView btnSelectKeep = createPillButton(ctx,
-                isCurrentlyLinked ? "✓ Selected Match (Verified)" : "✓ Select This Match",
-                "#00C88C", "#000000");
+        String keepLabel;
+        if (isCurrentlyLinked) {
+            keepLabel = isSeriesCandidate ? "✓ Matched (Pick Episodes)" : "✓ Selected Match (Verified)";
+        } else {
+            keepLabel = isSeriesCandidate ? "✓ Match & Pick Episodes" : "✓ Select This Match";
+        }
+        TextView btnSelectKeep = createPillButton(ctx, keepLabel, "#00C88C", "#000000");
         LinearLayout.LayoutParams skLp = new LinearLayout.LayoutParams(
                 0, dp(ctx, 32), 1.0f);
         skLp.rightMargin = dp(ctx, 6);
         selectRow.addView(btnSelectKeep, skLp);
 
         TextView btnSelectRedownload = createPillButton(ctx,
-                "⬇ Select & Re-download", "#FF8C42", "#000000");
+                isSeriesCandidate ? "⬇ Pick EPs & Re-download" : "⬇ Select & Re-download",
+                "#FF8C42", "#000000");
         selectRow.addView(btnSelectRedownload, new LinearLayout.LayoutParams(
                 0, dp(ctx, 32), 1.0f));
 
@@ -1086,32 +1113,516 @@ public final class DownloadHistoryPortDialog {
         btnSelectKeep.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                DownloadHistoryManager.applyMatchToEntry(ctx, entry.rank, cand, totalCandidates, true);
-                refreshHeader.run();
-                rebuildDrawer.run();
-                rerunSearch.run();
-                Toast.makeText(ctx,
-                        "Linked #" + entry.rank + " to " + cand.title + " (" + cand.getYear() + ")!",
-                        Toast.LENGTH_SHORT).show();
+                if (isSeriesCandidate) {
+                    showSeriesEpisodeSelectorDialog(
+                            ctx, entry, cand, totalCandidates, false, refreshHeader, rebuildDrawer, rerunSearch);
+                } else {
+                    DownloadHistoryManager.applyMatchToEntry(ctx, entry.rank, cand, totalCandidates, true, "");
+                    refreshHeader.run();
+                    rebuildDrawer.run();
+                    rerunSearch.run();
+                    Toast.makeText(ctx,
+                            "Linked #" + entry.rank + " to " + cand.title + " (" + cand.getYear() + ")!",
+                            Toast.LENGTH_SHORT).show();
+                }
             }
         });
 
         btnSelectRedownload.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                DownloadHistoryManager.applyMatchToEntry(ctx, entry.rank, cand, totalCandidates, true);
-                boolean started = DownloadHistoryManager.triggerRedownload(ctx, entry.rank);
-                refreshHeader.run();
-                rebuildDrawer.run();
-                Toast.makeText(ctx,
-                        started
-                                ? ("Started downloading " + cand.title + " (" + (entry.resolution > 0 ? entry.resolution + "P" : "720P") + ")!")
-                                : ("Linked #" + entry.rank + " to " + cand.title),
-                        Toast.LENGTH_SHORT).show();
+                if (isSeriesCandidate) {
+                    showSeriesEpisodeSelectorDialog(
+                            ctx, entry, cand, totalCandidates, true, refreshHeader, rebuildDrawer, rerunSearch);
+                } else {
+                    DownloadHistoryManager.applyMatchToEntry(ctx, entry.rank, cand, totalCandidates, true, "");
+                    boolean started = DownloadHistoryManager.triggerRedownload(ctx, entry.rank);
+                    refreshHeader.run();
+                    rebuildDrawer.run();
+                    Toast.makeText(ctx,
+                            started
+                                    ? ("Started downloading " + cand.title + " (" + (entry.resolution > 0 ? entry.resolution + "P" : "720P") + ")!")
+                                    : ("Linked #" + entry.rank + " to " + cand.title),
+                            Toast.LENGTH_SHORT).show();
+                }
             }
         });
 
         return card;
+    }
+
+    /**
+     * Interactive dialog for Series matching: lets the user choose whether the previous
+     * build had the Full Series, Specific Seasons, or Specific / Randomly Selected Episodes.
+     */
+    private static void showSeriesEpisodeSelectorDialog(
+            final Context ctx,
+            final DownloadHistoryManager.HistoryEntry entry,
+            final DownloadHistoryManager.CandidateSubject cand,
+            final int totalCandidates,
+            final boolean triggerRedownloadAfter,
+            final Runnable refreshHeader,
+            final Runnable rebuildDrawer,
+            final Runnable rerunSearch) {
+        Activity act = unwrapActivity(ctx);
+        final Context dialogCtx = (act != null && !act.isFinishing()) ? act : ctx;
+        final Dialog epDialog = new Dialog(dialogCtx);
+        epDialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+
+        DisplayMetrics dm = dialogCtx.getResources().getDisplayMetrics();
+        int dialogW = (int) (dm.widthPixels * 0.94f);
+        int dialogH = (int) (dm.heightPixels * 0.84f);
+
+        LinearLayout root = new LinearLayout(dialogCtx);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackground(roundRect("#141720", dp(dialogCtx, 14), "#2D3448"));
+        int pad = dp(dialogCtx, 12);
+        root.setPadding(pad, pad, pad, pad);
+
+        // Header
+        TextView tvTitle = new TextView(dialogCtx);
+        tvTitle.setText("Select Downloaded Seasons & Episodes — " + cand.title);
+        tvTitle.setTextColor(Color.WHITE);
+        tvTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        root.addView(tvTitle, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final TextView tvSubtitle = new TextView(dialogCtx);
+        tvSubtitle.setText("History #" + entry.rank + " had " + entry.episodes + " EP (" + entry.sizeText + "). "
+                + "Choose Full Series, Specific Seasons, or Specific Episodes:");
+        tvSubtitle.setTextColor(Color.parseColor("#AAB2C8"));
+        tvSubtitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        subLp.topMargin = dp(dialogCtx, 4);
+        root.addView(tvSubtitle, subLp);
+
+        // Quick Preset Buttons Row 1: Full Series | Screenshot Count | Random N EPs | Clear All
+        LinearLayout presetRow = new LinearLayout(dialogCtx);
+        presetRow.setOrientation(LinearLayout.HORIZONTAL);
+        presetRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams prLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        prLp.topMargin = dp(dialogCtx, 8);
+
+        final TextView btnFullSeries = createPillButton(dialogCtx, "📺 Full Series", "#1F3B34", "#6BFFB8");
+        LinearLayout.LayoutParams b1Lp = new LinearLayout.LayoutParams(0, dp(dialogCtx, 30), 1.0f);
+        b1Lp.rightMargin = dp(dialogCtx, 4);
+        presetRow.addView(btnFullSeries, b1Lp);
+
+        final TextView btnScreenshotCount = createPillButton(
+                dialogCtx, "🎯 " + entry.episodes + " EP (Default)", "#1C2F4A", "#70B5FF");
+        LinearLayout.LayoutParams b2Lp = new LinearLayout.LayoutParams(0, dp(dialogCtx, 30), 1.1f);
+        b2Lp.rightMargin = dp(dialogCtx, 4);
+        presetRow.addView(btnScreenshotCount, b2Lp);
+
+        final TextView btnRandomCount = createPillButton(
+                dialogCtx, "🎲 Random " + entry.episodes + " EP", "#35264D", "#D4B2FF");
+        LinearLayout.LayoutParams b3Lp = new LinearLayout.LayoutParams(0, dp(dialogCtx, 30), 1.0f);
+        b3Lp.rightMargin = dp(dialogCtx, 4);
+        presetRow.addView(btnRandomCount, b3Lp);
+
+        final TextView btnClearAll = createPillButton(dialogCtx, "✕ Clear", "#3B2028", "#FF9E9E");
+        presetRow.addView(btnClearAll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(dialogCtx, 30)));
+
+        root.addView(presetRow, prLp);
+
+        // Scrollable Seasons & Episodes container
+        ScrollView scroll = new ScrollView(dialogCtx);
+        LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f);
+        scLp.topMargin = dp(dialogCtx, 8);
+        scLp.bottomMargin = dp(dialogCtx, 8);
+
+        final LinearLayout seasonsContainer = new LinearLayout(dialogCtx);
+        seasonsContainer.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(seasonsContainer, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(scroll, scLp);
+
+        // Loading indicator while fetching season/episode catalog info
+        ProgressBar loadingBar = new ProgressBar(dialogCtx);
+        LinearLayout.LayoutParams lbLp = new LinearLayout.LayoutParams(dp(dialogCtx, 32), dp(dialogCtx, 32));
+        lbLp.gravity = Gravity.CENTER_HORIZONTAL;
+        lbLp.topMargin = dp(dialogCtx, 20);
+        seasonsContainer.addView(loadingBar, lbLp);
+
+        // Bottom Bar: Selection summary + Cancel + Confirm
+        LinearLayout bottomBar = new LinearLayout(dialogCtx);
+        bottomBar.setOrientation(LinearLayout.HORIZONTAL);
+        bottomBar.setGravity(Gravity.CENTER_VERTICAL);
+
+        final TextView tvSelectionSummary = new TextView(dialogCtx);
+        tvSelectionSummary.setText("Loading seasons...");
+        tvSelectionSummary.setTextColor(Color.parseColor("#6BFFB8"));
+        tvSelectionSummary.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        tvSelectionSummary.setTypeface(Typeface.DEFAULT_BOLD);
+        bottomBar.addView(tvSelectionSummary, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
+
+        TextView btnCancel = createPillButton(dialogCtx, "Cancel", "#272B3A", "#D0D4E0");
+        LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(dialogCtx, 34));
+        cancelLp.rightMargin = dp(dialogCtx, 6);
+        btnCancel.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                epDialog.dismiss();
+            }
+        });
+        bottomBar.addView(btnCancel, cancelLp);
+
+        final TextView btnConfirm = createPillButton(
+                dialogCtx,
+                triggerRedownloadAfter ? "⬇ Confirm & Re-download" : "✓ Confirm & Match",
+                triggerRedownloadAfter ? "#FF8C42" : "#00C88C",
+                "#000000");
+        bottomBar.addView(btnConfirm, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(dialogCtx, 34)));
+
+        root.addView(bottomBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final List<DownloadHistoryManager.SeasonInfo> loadedSeasons =
+                new ArrayList<DownloadHistoryManager.SeasonInfo>();
+        final Set<String> selectedSet = new HashSet<String>();
+        final Runnable[] renderSeasonsRef = new Runnable[1];
+
+        // Pre-populate from existing match if user already customized episodes for this rank
+        DownloadHistoryManager.MatchRecord existingMatch = DownloadHistoryManager.getMatchRecord(entry.rank);
+        if (existingMatch != null && existingMatch.selectedEpisodesSpec != null
+                && !existingMatch.selectedEpisodesSpec.trim().isEmpty()) {
+            String[] parts = existingMatch.selectedEpisodesSpec.trim().split(",");
+            for (int i = 0; i < parts.length; i++) {
+                String p = parts[i].trim();
+                if (!p.isEmpty()) selectedSet.add(p);
+            }
+        }
+
+        final Runnable applyScreenshotDefaultSelection = new Runnable() {
+            @Override
+            public void run() {
+                selectedSet.clear();
+                if ("TV Episode".equals(entry.type)) {
+                    int se = entry.season > 0 ? entry.season : 1;
+                    int ep = entry.singleEp > 0 ? entry.singleEp : 18;
+                    selectedSet.add(se + ":" + ep);
+                    return;
+                }
+                int targetCount = Math.max(1, entry.episodes);
+                // First check if a single season has exactly targetCount episodes
+                for (int i = 0; i < loadedSeasons.size(); i++) {
+                    DownloadHistoryManager.SeasonInfo s = loadedSeasons.get(i);
+                    if (s.episodes.size() == targetCount) {
+                        for (int k = 0; k < s.episodes.size(); k++) {
+                            selectedSet.add(s.se + ":" + s.episodes.get(k));
+                        }
+                        return;
+                    }
+                }
+                // Check if consecutive seasons sum to targetCount
+                int sum = 0;
+                for (int i = 0; i < loadedSeasons.size(); i++) {
+                    sum += loadedSeasons.get(i).episodes.size();
+                    if (sum == targetCount) {
+                        for (int j = 0; j <= i; j++) {
+                            DownloadHistoryManager.SeasonInfo s = loadedSeasons.get(j);
+                            for (int k = 0; k < s.episodes.size(); k++) {
+                                selectedSet.add(s.se + ":" + s.episodes.get(k));
+                            }
+                        }
+                        return;
+                    }
+                }
+                // Otherwise select first targetCount episodes across seasons
+                int rem = targetCount;
+                for (int i = 0; i < loadedSeasons.size() && rem > 0; i++) {
+                    DownloadHistoryManager.SeasonInfo s = loadedSeasons.get(i);
+                    for (int k = 0; k < s.episodes.size() && rem > 0; k++) {
+                        selectedSet.add(s.se + ":" + s.episodes.get(k));
+                        rem--;
+                    }
+                }
+                // If targetCount exceeds catalog episodes, add remaining to Season 1
+                int epNum = 1;
+                while (selectedSet.size() < targetCount) {
+                    selectedSet.add("1:" + epNum);
+                    epNum++;
+                }
+            }
+        };
+
+        renderSeasonsRef[0] = new Runnable() {
+            @Override
+            public void run() {
+                seasonsContainer.removeAllViews();
+                int totalCatalogEps = 0;
+                for (int i = 0; i < loadedSeasons.size(); i++) {
+                    totalCatalogEps += loadedSeasons.get(i).episodes.size();
+                }
+                tvSubtitle.setText("Catalog has " + loadedSeasons.size() + " Season(s) ("
+                        + totalCatalogEps + " EP total) · Screenshot #" + entry.rank
+                        + " showed " + entry.episodes + " EP (" + entry.sizeText + ").\n"
+                        + "Tap a Season button to toggle a whole season, or tap any episode chip:");
+                tvSelectionSummary.setText("Selected: " + selectedSet.size() + " EP");
+
+                for (int sIdx = 0; sIdx < loadedSeasons.size(); sIdx++) {
+                    final DownloadHistoryManager.SeasonInfo sInfo = loadedSeasons.get(sIdx);
+                    LinearLayout seasonBox = new LinearLayout(dialogCtx);
+                    seasonBox.setOrientation(LinearLayout.VERTICAL);
+                    seasonBox.setBackground(roundRect("#1B1F2C", dp(dialogCtx, 8), "#2B3246"));
+                    int sPad = dp(dialogCtx, 8);
+                    seasonBox.setPadding(sPad, sPad, sPad, sPad);
+                    LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    sbLp.bottomMargin = dp(dialogCtx, 8);
+
+                    int selectedInSeason = 0;
+                    for (int k = 0; k < sInfo.episodes.size(); k++) {
+                        String key = sInfo.se + ":" + sInfo.episodes.get(k);
+                        if (selectedSet.contains(key)) selectedInSeason++;
+                    }
+                    final boolean allSeasonSelected =
+                            !sInfo.episodes.isEmpty() && selectedInSeason == sInfo.episodes.size();
+
+                    LinearLayout seasonHeader = new LinearLayout(dialogCtx);
+                    seasonHeader.setOrientation(LinearLayout.HORIZONTAL);
+                    seasonHeader.setGravity(Gravity.CENTER_VERTICAL);
+
+                    TextView tvSeasonTitle = new TextView(dialogCtx);
+                    tvSeasonTitle.setText("Season " + sInfo.se + "  (" + selectedInSeason
+                            + " / " + sInfo.episodes.size() + " EP selected)");
+                    tvSeasonTitle.setTextColor(allSeasonSelected
+                            ? Color.parseColor("#6BFFB8")
+                            : Color.WHITE);
+                    tvSeasonTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+                    tvSeasonTitle.setTypeface(Typeface.DEFAULT_BOLD);
+                    seasonHeader.addView(tvSeasonTitle, new LinearLayout.LayoutParams(
+                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
+
+                    TextView btnToggleSeason = createPillButton(
+                            dialogCtx,
+                            allSeasonSelected ? "✓ Whole Season " + sInfo.se : "+ Select Season " + sInfo.se,
+                            allSeasonSelected ? "#00C88C" : "#283044",
+                            allSeasonSelected ? "#000000" : "#D0D8EA");
+                    btnToggleSeason.setOnClickListener(new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            for (int k = 0; k < sInfo.episodes.size(); k++) {
+                                String key = sInfo.se + ":" + sInfo.episodes.get(k);
+                                if (allSeasonSelected) {
+                                    selectedSet.remove(key);
+                                } else {
+                                    selectedSet.add(key);
+                                }
+                            }
+                            renderSeasonsRef[0].run();
+                        }
+                    });
+                    seasonHeader.addView(btnToggleSeason, new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT, dp(dialogCtx, 28)));
+
+                    seasonBox.addView(seasonHeader, new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                    // Grid of episode chips (5 per row)
+                    int cols = 5;
+                    LinearLayout currentRow = null;
+                    for (int k = 0; k < sInfo.episodes.size(); k++) {
+                        if (k % cols == 0) {
+                            currentRow = new LinearLayout(dialogCtx);
+                            currentRow.setOrientation(LinearLayout.HORIZONTAL);
+                            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                            rowLp.topMargin = dp(dialogCtx, 6);
+                            seasonBox.addView(currentRow, rowLp);
+                        }
+                        final int epNum = sInfo.episodes.get(k).intValue();
+                        final String key = sInfo.se + ":" + epNum;
+                        final boolean isChecked = selectedSet.contains(key);
+
+                        TextView chip = new TextView(dialogCtx);
+                        chip.setText((isChecked ? "✓ " : "") + "E" + epNum);
+                        chip.setGravity(Gravity.CENTER);
+                        chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                        chip.setTypeface(Typeface.DEFAULT_BOLD);
+                        chip.setTextColor(isChecked ? Color.BLACK : Color.parseColor("#D0D8EA"));
+                        chip.setBackground(roundRect(
+                                isChecked ? "#00C88C" : "#242A3A",
+                                dp(dialogCtx, 6),
+                                isChecked ? "#00C88C" : "#384158"));
+                        chip.setOnClickListener(new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                if (selectedSet.contains(key)) {
+                                    selectedSet.remove(key);
+                                } else {
+                                    selectedSet.add(key);
+                                }
+                                renderSeasonsRef[0].run();
+                            }
+                        });
+
+                        LinearLayout.LayoutParams chipLp = new LinearLayout.LayoutParams(
+                                0, dp(dialogCtx, 30), 1.0f);
+                        if (k % cols < cols - 1) {
+                            chipLp.rightMargin = dp(dialogCtx, 4);
+                        }
+                        currentRow.addView(chip, chipLp);
+                    }
+                    // Pad incomplete last row with invisible spacers so chip widths stay uniform
+                    int remCols = sInfo.episodes.size() % cols;
+                    if (remCols > 0 && currentRow != null) {
+                        for (int padIdx = remCols; padIdx < cols; padIdx++) {
+                            View spacer = new View(dialogCtx);
+                            LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(
+                                    0, dp(dialogCtx, 30), 1.0f);
+                            if (padIdx < cols - 1) spLp.rightMargin = dp(dialogCtx, 4);
+                            currentRow.addView(spacer, spLp);
+                        }
+                    }
+
+                    seasonsContainer.addView(seasonBox, sbLp);
+                }
+
+                // Add Season / Extra Episodes button at bottom of scroll
+                TextView btnAddSeason = createPillButton(
+                        dialogCtx, "+ Add Another Season / More Episodes", "#222838", "#9FB4DF");
+                LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(dialogCtx, 32));
+                btnAddSeason.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        int nextSe = loadedSeasons.size() + 1;
+                        loadedSeasons.add(new DownloadHistoryManager.SeasonInfo(nextSe, Math.max(10, entry.episodes)));
+                        renderSeasonsRef[0].run();
+                    }
+                });
+                seasonsContainer.addView(btnAddSeason, addLp);
+            }
+        };
+
+        btnFullSeries.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                selectedSet.clear();
+                for (int i = 0; i < loadedSeasons.size(); i++) {
+                    DownloadHistoryManager.SeasonInfo s = loadedSeasons.get(i);
+                    for (int k = 0; k < s.episodes.size(); k++) {
+                        selectedSet.add(s.se + ":" + s.episodes.get(k));
+                    }
+                }
+                renderSeasonsRef[0].run();
+            }
+        });
+
+        btnScreenshotCount.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                applyScreenshotDefaultSelection.run();
+                renderSeasonsRef[0].run();
+            }
+        });
+
+        btnRandomCount.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                List<String> allKeys = new ArrayList<String>();
+                for (int i = 0; i < loadedSeasons.size(); i++) {
+                    DownloadHistoryManager.SeasonInfo s = loadedSeasons.get(i);
+                    for (int k = 0; k < s.episodes.size(); k++) {
+                        allKeys.add(s.se + ":" + s.episodes.get(k));
+                    }
+                }
+                Collections.shuffle(allKeys, new Random());
+                selectedSet.clear();
+                int count = Math.min(Math.max(1, entry.episodes), allKeys.size());
+                for (int i = 0; i < count; i++) {
+                    selectedSet.add(allKeys.get(i));
+                }
+                renderSeasonsRef[0].run();
+            }
+        });
+
+        btnClearAll.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                selectedSet.clear();
+                renderSeasonsRef[0].run();
+            }
+        });
+
+        btnConfirm.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (selectedSet.isEmpty()) {
+                    Toast.makeText(dialogCtx, "Please select at least 1 episode", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                List<int[]> pairs = new ArrayList<int[]>();
+                for (String key : selectedSet) {
+                    int colon = key.indexOf(':');
+                    if (colon > 0) {
+                        try {
+                            int se = Integer.parseInt(key.substring(0, colon));
+                            int ep = Integer.parseInt(key.substring(colon + 1));
+                            pairs.add(new int[]{se, ep});
+                        } catch (Throwable ignored) {}
+                    }
+                }
+                Collections.sort(pairs, new java.util.Comparator<int[]>() {
+                    @Override
+                    public int compare(int[] a, int[] b) {
+                        if (a[0] != b[0]) return a[0] - b[0];
+                        return a[1] - b[1];
+                    }
+                });
+                String spec = DownloadHistoryManager.formatEpisodesSpec(pairs);
+                DownloadHistoryManager.applyMatchToEntry(
+                        ctx, entry.rank, cand, totalCandidates, true, spec);
+                if (triggerRedownloadAfter) {
+                    DownloadHistoryManager.triggerRedownload(ctx, entry.rank);
+                }
+                refreshHeader.run();
+                rebuildDrawer.run();
+                rerunSearch.run();
+                epDialog.dismiss();
+                Toast.makeText(
+                        ctx,
+                        (triggerRedownloadAfter ? "Re-downloading " : "Matched ")
+                                + cand.title + " (" + pairs.size() + " EP)!",
+                        Toast.LENGTH_SHORT).show();
+            }
+        });
+
+        epDialog.setContentView(root, new ViewGroup.LayoutParams(dialogW, dialogH));
+        Window w = epDialog.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawableResource(android.R.color.transparent);
+            w.setLayout(dialogW, dialogH);
+        }
+        epDialog.show();
+
+        IO_POOL.execute(new Runnable() {
+            @Override
+            public void run() {
+                final List<DownloadHistoryManager.SeasonInfo> fetched =
+                        DownloadHistoryManager.fetchSeriesSeasons(cand.subjectId, entry.episodes);
+                getMainHandler().post(new Runnable() {
+                    @Override
+                    public void run() {
+                        loadedSeasons.clear();
+                        loadedSeasons.addAll(fetched);
+                        if (selectedSet.isEmpty()) {
+                            applyScreenshotDefaultSelection.run();
+                        }
+                        renderSeasonsRef[0].run();
+                    }
+                });
+            }
+        });
     }
 
     private static void updateCandidateMetaText(
