@@ -70,7 +70,8 @@ public final class DownloadHistoryPortDialog {
     private static final int FILTER_SERIES = 5;
 
     private static volatile Handler mainHandler;
-    private static final ExecutorService IO_POOL = Executors.newFixedThreadPool(4);
+    private static final ExecutorService SEARCH_POOL = Executors.newCachedThreadPool();
+    private static final ExecutorService IO_POOL = Executors.newFixedThreadPool(8);
     private static final Map<String, Bitmap> BITMAP_CACHE = new ConcurrentHashMap<String, Bitmap>();
 
     private static Handler getMainHandler() {
@@ -578,7 +579,7 @@ public final class DownloadHistoryPortDialog {
                 if (query.isEmpty()) return;
 
                 final int mySeq = ++searchSeq[0];
-                tvResultsHeader.setText("Searching MovieBox catalog for \"" + query + "\" (pictures & trailers)...");
+                tvResultsHeader.setText("Searching MovieBox catalog for \"" + query + "\"...");
                 candidatesContainer.removeAllViews();
 
                 ProgressBar spinner = new ProgressBar(dialogCtx);
@@ -588,7 +589,7 @@ public final class DownloadHistoryPortDialog {
                 spLp.topMargin = dp(dialogCtx, 20);
                 candidatesContainer.addView(spinner, spLp);
 
-                IO_POOL.execute(new Runnable() {
+                SEARCH_POOL.execute(new Runnable() {
                     @Override
                     public void run() {
                         String fallbackQuery = query.equalsIgnoreCase(entry.cleanTitle)
@@ -596,12 +597,7 @@ public final class DownloadHistoryPortDialog {
                                 : "";
                         final List<DownloadHistoryManager.CandidateSubject> candidates =
                                 DownloadHistoryManager.searchCatalog(query, 0, fallbackQuery);
-                        // Enrich top 6 candidates immediately with stills gallery, trailer & file sizes
-                        int enrichCount = Math.min(6, candidates.size());
-                        for (int i = 0; i < enrichCount; i++) {
-                            if (searchSeq[0] != mySeq) return;
-                            DownloadHistoryManager.enrichCandidateDetails(candidates.get(i));
-                        }
+                        if (searchSeq[0] != mySeq) return;
                         getMainHandler().post(new Runnable() {
                             @Override
                             public void run() {
@@ -657,6 +653,10 @@ public final class DownloadHistoryPortDialog {
                         || actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE
                         || (event != null && event.getKeyCode() == android.view.KeyEvent.KEYCODE_ENTER
                                 && event.getAction() == android.view.KeyEvent.ACTION_DOWN)) {
+                    if (browserDrawer.getVisibility() == View.VISIBLE) {
+                        browserDrawer.setVisibility(View.GONE);
+                        btnToggleBrowser.setText("Browse 485 ▼");
+                    }
                     runCatalogSearchRef[0].run();
                     return true;
                 }
@@ -704,9 +704,12 @@ public final class DownloadHistoryPortDialog {
             @Override
             public void run() {
                 historyListContainer.removeAllViews();
-                String q = etFilterHistory.getText().toString().trim().toLowerCase(Locale.US);
+                String rawQ = etFilterHistory.getText().toString().trim();
+                String q = rawQ.toLowerCase(Locale.US);
                 int mode = activeFilterMode[0];
                 int shown = 0;
+                int firstMatchedRank = -1;
+                boolean currentInFiltered = false;
 
                 for (int i = 0; i < allEntries.size(); i++) {
                     final DownloadHistoryManager.HistoryEntry e = allEntries.get(i);
@@ -728,6 +731,9 @@ public final class DownloadHistoryPortDialog {
                                 || e.cleanTitle.toLowerCase(Locale.US).contains(q);
                         if (!matchRank && !matchTitle) continue;
                     }
+
+                    if (firstMatchedRank < 0) firstMatchedRank = e.rank;
+                    if (e.rank == currentRank[0]) currentInFiltered = true;
 
                     TextView row = new TextView(dialogCtx);
                     boolean isCurrent = e.rank == currentRank[0];
@@ -759,12 +765,50 @@ public final class DownloadHistoryPortDialog {
                         @Override
                         public void onClick(View v) {
                             currentRank[0] = e.rank;
-                            rebuildHistoryDrawerListRef[0].run();
+                            browserDrawer.setVisibility(View.GONE);
+                            btnToggleBrowser.setText("Browse 485 ▼");
                             selectRankAction.run();
                         }
                     });
                     historyListContainer.addView(row, rLp);
                     shown++;
+                }
+
+                if (!q.isEmpty()) {
+                    if (shown > 0 && !currentInFiltered && firstMatchedRank > 0) {
+                        currentRank[0] = firstMatchedRank;
+                        refreshEntryHeaderRef[0].run();
+                        DownloadHistoryManager.HistoryEntry matchedEntry =
+                                DownloadHistoryManager.getEntryByRank(firstMatchedRank);
+                        if (matchedEntry != null) {
+                            suppressAutoSearch[0] = true;
+                            try {
+                                etSearchCatalog.setText(matchedEntry.cleanTitle);
+                                etSearchCatalog.setSelection(matchedEntry.cleanTitle.length());
+                            } finally {
+                                suppressAutoSearch[0] = false;
+                            }
+                            getMainHandler().removeCallbacks(debouncedSearchRunnable);
+                            getMainHandler().postDelayed(debouncedSearchRunnable, 350L);
+                        }
+                    } else if (shown == 0 && rawQ.length() >= 2) {
+                        TextView emptyRow = new TextView(dialogCtx);
+                        emptyRow.setText("No local 485 item matches \"" + rawQ
+                                + "\" — searching MovieBox catalog below...");
+                        emptyRow.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                        emptyRow.setTextColor(Color.parseColor("#FFD166"));
+                        emptyRow.setPadding(dp(dialogCtx, 8), dp(dialogCtx, 6), dp(dialogCtx, 8), dp(dialogCtx, 6));
+                        historyListContainer.addView(emptyRow);
+                        suppressAutoSearch[0] = true;
+                        try {
+                            etSearchCatalog.setText(rawQ);
+                            etSearchCatalog.setSelection(rawQ.length());
+                        } finally {
+                            suppressAutoSearch[0] = false;
+                        }
+                        getMainHandler().removeCallbacks(debouncedSearchRunnable);
+                        getMainHandler().postDelayed(debouncedSearchRunnable, 350L);
+                    }
                 }
             }
         };
@@ -887,6 +931,10 @@ public final class DownloadHistoryPortDialog {
         btnSearchCatalog.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                if (browserDrawer.getVisibility() == View.VISIBLE) {
+                    browserDrawer.setVisibility(View.GONE);
+                    btnToggleBrowser.setText("Browse 485 ▼");
+                }
                 runCatalogSearchRef[0].run();
             }
         });
@@ -1063,6 +1111,30 @@ public final class DownloadHistoryPortDialog {
                 0, dp(ctx, 32), 1.0f));
 
         card.addView(selectRow, selectRowLp);
+
+        // Automatically enrich candidate details asynchronously without blocking card display
+        if (cand.resolutionSummary == null || cand.resolutionSummary.isEmpty()) {
+            IO_POOL.execute(new Runnable() {
+                @Override
+                public void run() {
+                    int prevPics = cand.pictureUrls.size();
+                    DownloadHistoryManager.enrichCandidateDetails(cand, false);
+                    final boolean picsAdded = cand.pictureUrls.size() > prevPics;
+                    getMainHandler().post(new Runnable() {
+                        @Override
+                        public void run() {
+                            updateCandidateMetaText(tvSubMeta, entry, cand);
+                            if (!cand.description.isEmpty()) {
+                                tvDesc.setText(cand.description);
+                            }
+                            if (picsAdded) {
+                                populatePicturesStrip(ctx, picStrip, cand);
+                            }
+                        }
+                    });
+                }
+            });
+        }
 
         // Button Listeners
         btnLoadDetails.setOnClickListener(new View.OnClickListener() {

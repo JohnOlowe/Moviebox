@@ -1953,6 +1953,21 @@ public final class DownloadHistoryManager {
         return s;
     }
 
+    private static final List<String> LIVE_SEARCH_RESPONSES =
+            Collections.synchronizedList(new ArrayList<String>());
+
+    public static void recordLiveSearchResponse(String raw) {
+        if (raw == null || raw.isEmpty() || !raw.contains("\"subjectId\"")) return;
+        synchronized (LIVE_SEARCH_RESPONSES) {
+            if (!LIVE_SEARCH_RESPONSES.contains(raw)) {
+                LIVE_SEARCH_RESPONSES.add(0, raw);
+                while (LIVE_SEARCH_RESPONSES.size() > 30) {
+                    LIVE_SEARCH_RESPONSES.remove(LIVE_SEARCH_RESPONSES.size() - 1);
+                }
+            }
+        }
+    }
+
     private static void searchCatalogInto(
             String query,
             int subjectType,
@@ -1974,9 +1989,11 @@ public final class DownloadHistoryManager {
         }
 
         // 2. Work search endpoint: POST /wefeed-mobile-bff/subject-api/search (resultMode=1, includes accurateSubject + items)
-        String rawV1 = CloudFrontPlayInfoClient.searchSubjectsV1Json(q, subjectType, 1, 24);
-        if (rawV1 != null && !rawV1.isEmpty()) {
-            parseSearchResponseInto(rawV1, out, seenIds);
+        if (out.isEmpty()) {
+            String rawV1 = CloudFrontPlayInfoClient.searchSubjectsV1Json(q, subjectType, 1, 24);
+            if (rawV1 != null && !rawV1.isEmpty()) {
+                parseSearchResponseInto(rawV1, out, seenIds);
+            }
         }
 
         // 3. Search-suggest endpoint: GET /wefeed-mobile-bff/subject-api/search-suggest
@@ -2002,6 +2019,26 @@ public final class DownloadHistoryManager {
                 parseSearchResponseInto(rawFb, out, seenIds);
             }
         }
+
+        // 6. Check any live normal-search responses intercepted by AppPatch during this session
+        if (out.isEmpty()) {
+            String qLower = q.toLowerCase(Locale.US);
+            List<String> snapshot;
+            synchronized (LIVE_SEARCH_RESPONSES) {
+                snapshot = new ArrayList<String>(LIVE_SEARCH_RESPONSES);
+            }
+            for (int i = 0; i < snapshot.size(); i++) {
+                List<CandidateSubject> cached = new ArrayList<CandidateSubject>();
+                parseSearchResponseInto(snapshot.get(i), cached, new HashSet<String>());
+                for (int j = 0; j < cached.size(); j++) {
+                    CandidateSubject c = cached.get(j);
+                    if (c.title != null && c.title.toLowerCase(Locale.US).contains(qLower)
+                            && seenIds.add(c.subjectId)) {
+                        out.add(c);
+                    }
+                }
+            }
+        }
     }
 
     public static void parseSearchResponseInto(
@@ -2010,6 +2047,7 @@ public final class DownloadHistoryManager {
             Set<String> seenIds) {
         if (raw == null || raw.isEmpty() || out == null) return;
         if (seenIds == null) seenIds = new HashSet<String>();
+        int beforeCount = out.size();
         try {
             JSONObject root = new JSONObject(raw);
             JSONObject data = root.optJSONObject("data");
@@ -2086,6 +2124,9 @@ public final class DownloadHistoryManager {
             } else {
                 Log.e(TAG, "parseSearchResponseInto error", t);
             }
+        }
+        if (out.size() == beforeCount && raw.contains("\"subjectId\"")) {
+            parseSearchResponseGsonFallback(raw, out, seenIds);
         }
     }
 
@@ -2358,9 +2399,14 @@ public final class DownloadHistoryManager {
      * resolution sizes from /subject-api/get and /subject-api/resource.
      */
     public static void enrichCandidateDetails(CandidateSubject candidate) {
+        enrichCandidateDetails(candidate, true);
+    }
+
+    public static void enrichCandidateDetails(CandidateSubject candidate, boolean allowSlowFallbacks) {
         if (candidate == null || candidate.subjectId.isEmpty()) return;
         try {
-            String detailRaw = CloudFrontPlayInfoClient.fetchSubjectDetailJson(candidate.subjectId);
+            String detailRaw = CloudFrontPlayInfoClient.fetchSubjectDetailJson(
+                    candidate.subjectId, allowSlowFallbacks);
             if (detailRaw != null && !detailRaw.isEmpty()) {
                 JSONObject root = new JSONObject(detailRaw);
                 JSONObject data = root.optJSONObject("data");
@@ -2389,27 +2435,79 @@ public final class DownloadHistoryManager {
         try {
             int se = candidate.subjectType == 2 ? 1 : 0;
             int ep = candidate.subjectType == 2 ? 1 : 0;
-            String resRaw = CloudFrontPlayInfoClient.fetchSubjectResourceJson(candidate.subjectId, se, ep);
+            String resRaw = CloudFrontPlayInfoClient.fetchSubjectResourceJson(
+                    candidate.subjectId, se, ep, allowSlowFallbacks);
             if (resRaw != null && !resRaw.isEmpty()) {
                 JSONObject root = new JSONObject(resRaw);
                 JSONObject data = root.optJSONObject("data");
                 if (data == null) data = root;
+                StringBuilder sb = new StringBuilder();
+                Set<Integer> seenRes = new HashSet<Integer>();
+
                 JSONArray downloads = data.optJSONArray("downloads");
                 if (downloads != null && downloads.length() > 0) {
-                    StringBuilder sb = new StringBuilder();
                     for (int i = 0; i < downloads.length(); i++) {
                         JSONObject d = downloads.optJSONObject(i);
                         if (d == null) continue;
                         int r = d.optInt("resolution", 0);
                         long sz = parseLongSafe(d.optString("size", "0"), d.optLong("size", 0L));
-                        if (r > 0 && sz > 0) {
+                        if (r > 0 && sz > 0 && seenRes.add(Integer.valueOf(r))) {
                             if (sb.length() > 0) sb.append(" · ");
                             sb.append(r).append("P: ").append(formatBytes(sz));
                         }
                     }
-                    if (sb.length() > 0) {
-                        candidate.resolutionSummary = sb.toString();
+                }
+
+                JSONArray list = data.optJSONArray("list");
+                if (list != null && list.length() > 0) {
+                    for (int i = 0; i < list.length(); i++) {
+                        JSONObject item = list.optJSONObject(i);
+                        if (item == null) continue;
+                        JSONArray resolutions = item.optJSONArray("resolutions");
+                        if (resolutions != null) {
+                            for (int j = 0; j < resolutions.length(); j++) {
+                                JSONObject ro = resolutions.optJSONObject(j);
+                                if (ro == null) continue;
+                                int r = ro.optInt("resolution", 0);
+                                long sz = parseLongSafe(ro.optString("size", "0"), ro.optLong("size", 0L));
+                                if (r > 0 && sz > 0 && seenRes.add(Integer.valueOf(r))) {
+                                    if (sb.length() > 0) sb.append(" · ");
+                                    sb.append(r).append("P: ").append(formatBytes(sz));
+                                }
+                            }
+                        }
+                        int r = item.optInt("resolution", 0);
+                        long sz = parseLongSafe(item.optString("size", "0"), item.optLong("size", 0L));
+                        if (r > 0 && sz > 0 && seenRes.add(Integer.valueOf(r))) {
+                            if (sb.length() > 0) sb.append(" · ");
+                            sb.append(r).append("P: ").append(formatBytes(sz));
+                        }
                     }
+                }
+
+                JSONArray detectors = data.optJSONArray("resourceDetectors");
+                if (detectors != null && detectors.length() > 0) {
+                    for (int i = 0; i < detectors.length(); i++) {
+                        JSONObject det = detectors.optJSONObject(i);
+                        if (det == null) continue;
+                        JSONArray resList = det.optJSONArray("resolutionList");
+                        if (resList != null) {
+                            for (int j = 0; j < resList.length(); j++) {
+                                JSONObject ro = resList.optJSONObject(j);
+                                if (ro == null) continue;
+                                int r = ro.optInt("resolution", 0);
+                                long sz = parseLongSafe(ro.optString("size", "0"), ro.optLong("size", 0L));
+                                if (r > 0 && sz > 0 && seenRes.add(Integer.valueOf(r))) {
+                                    if (sb.length() > 0) sb.append(" · ");
+                                    sb.append(r).append("P: ").append(formatBytes(sz));
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (sb.length() > 0) {
+                    candidate.resolutionSummary = sb.toString();
                 }
             }
         } catch (Throwable ignored) {}

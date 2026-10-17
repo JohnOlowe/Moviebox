@@ -162,6 +162,26 @@ public final class CloudFrontPlayInfoClient {
         return "api6.aoneroom.com";
     }
 
+    public static String getActiveBaseUrlString() {
+        try {
+            Class<?> poolClass = Class.forName("com.tn.lib.net.dns.or.CacheIpPool");
+            Field aField = poolClass.getDeclaredField("a");
+            aField.setAccessible(true);
+            Object pool = aField.get(null);
+            Method gMethod = poolClass.getDeclaredMethod("g");
+            gMethod.setAccessible(true);
+            Object urlStr = gMethod.invoke(pool);
+            if (urlStr instanceof String && !((String) urlStr).isEmpty()) {
+                return (String) urlStr;
+            }
+        } catch (Throwable ignored) {}
+        HttpUrl base = getOrResolveBaseUrl();
+        if (base != null) {
+            return base.toString();
+        }
+        return "https://api6.aoneroom.com/";
+    }
+
     public static String stripRankSuffix(String subjectId) {
         if (subjectId == null) return null;
         String clean = subjectId.trim();
@@ -784,51 +804,48 @@ public final class CloudFrontPlayInfoClient {
     }
 
     public static boolean hasSearchSubjectsInJson(String raw) {
-        if (raw == null || raw.isEmpty()) return false;
+        if (raw == null || raw.isEmpty() || !raw.contains("\"subjectId\"")) return false;
+        return raw.contains("\"title\"") || raw.contains("\"postTitle\"") || raw.contains("\"name\"");
+    }
+
+    private static String executeSearchPost(
+            OkHttpClient client,
+            HttpUrl base,
+            String encodedPath,
+            String jsonBody,
+            boolean includeHostQuery) {
         try {
-            JSONObject root = new JSONObject(raw);
-            JSONObject data = root.optJSONObject("data");
-            if (data == null) data = root;
-            JSONArray results = data.optJSONArray("results");
-            if (results != null && results.length() > 0) {
-                for (int i = 0; i < results.length(); i++) {
-                    JSONObject r = results.optJSONObject(i);
-                    if (r == null) continue;
-                    JSONArray subs = r.optJSONArray("subjects");
-                    if (subs != null && subs.length() > 0) return true;
-                    JSONArray its = r.optJSONArray("items");
-                    if (its != null && its.length() > 0) return true;
-                    JSONArray vrs = r.optJSONArray("verticalRanks");
-                    if (vrs != null && vrs.length() > 0) return true;
-                    if (r.optJSONObject("subject") != null || !r.optString("subjectId", "").isEmpty()) {
-                        return true;
+            HttpUrl.Builder ub = base.newBuilder().encodedPath(encodedPath);
+            if (includeHostQuery) {
+                ub.addQueryParameter("host", getActiveBaseUrlString());
+            }
+            HttpUrl url = ub.build();
+            okhttp3.RequestBody reqBody = okhttp3.RequestBody.create(
+                    okhttp3.MediaType.parse("application/json; charset=utf-8"), jsonBody);
+            Request req = new Request.Builder()
+                    .url(url)
+                    .header("X-Client-Build", CLIENT_BUILD)
+                    .post(reqBody)
+                    .build();
+            Response resp = client.newCall(req).execute();
+            try {
+                ResponseBody body = resp.body();
+                if (resp.isSuccessful() && body != null) {
+                    String str = body.string();
+                    if (hasSearchSubjectsInJson(str)) {
+                        return str;
                     }
                 }
+            } finally {
+                resp.close();
             }
-            JSONObject acc = data.optJSONObject("accurateSubject");
-            if (acc != null && (acc.optJSONObject("subject") != null || !acc.optString("subjectId", "").isEmpty())) {
-                return true;
-            }
-            JSONArray items = data.optJSONArray("items");
-            if (items != null && items.length() > 0) return true;
-            JSONArray subjects = data.optJSONArray("subjects");
-            if (subjects != null && subjects.length() > 0) return true;
-            JSONArray ugcItems = data.optJSONArray("_items");
-            if (ugcItems != null && ugcItems.length() > 0) return true;
-            JSONArray vRanks = data.optJSONArray("verticalRanks");
-            if (vRanks != null && vRanks.length() > 0) return true;
-            if (!data.optString("subjectId", "").isEmpty()) return true;
-            return false;
-        } catch (Throwable t) {
-            return raw.contains("\"subjectId\"") && (raw.contains("\"results\"")
-                    || raw.contains("\"subjects\"") || raw.contains("\"items\"")
-                    || raw.contains("\"_items\"") || raw.contains("\"accurateSubject\""));
-        }
+        } catch (Throwable ignored) {}
+        return null;
     }
 
     /**
      * Queries MovieBox's primary normal search endpoint:
-     * POST /wefeed-mobile-bff/subject-api/search/v2?host=<activeHost>
+     * POST /wefeed-mobile-bff/subject-api/search/v2?host=<baseUrl>
      * (exact match to SearchResultViewModel$requestSearchResult$1 / Lyq/g;->c).
      */
     public static String searchSubjectsV2Json(String keyword, int subjectType, int page, int perPage) {
@@ -852,32 +869,10 @@ public final class CloudFrontPlayInfoClient {
         OkHttpClient client = getOrResolveHttpClient();
         HttpUrl base = getOrResolveBaseUrl();
         if (client != null && base != null) {
-            try {
-                HttpUrl url = base.newBuilder()
-                        .encodedPath("/wefeed-mobile-bff/subject-api/search/v2")
-                        .addQueryParameter("host", getActiveHost())
-                        .build();
-                okhttp3.RequestBody reqBody = okhttp3.RequestBody.create(
-                        okhttp3.MediaType.parse("application/json; charset=utf-8"), jsonBody);
-                Request req = new Request.Builder()
-                        .url(url)
-                        .header("X-Client-Build", CLIENT_BUILD)
-                        .post(reqBody)
-                        .build();
-                req = signIfAvailable(req);
-                Response resp = client.newCall(req).execute();
-                try {
-                    ResponseBody body = resp.body();
-                    if (resp.isSuccessful() && body != null) {
-                        String str = body.string();
-                        if (hasSearchSubjectsInJson(str)) {
-                            return str;
-                        }
-                    }
-                } finally {
-                    resp.close();
-                }
-            } catch (Throwable ignored) {}
+            String res = executeSearchPost(client, base, "/wefeed-mobile-bff/subject-api/search/v2", jsonBody, true);
+            if (res != null) return res;
+            res = executeSearchPost(client, base, "/wefeed-mobile-bff/subject-api/search/v2", jsonBody, false);
+            if (res != null) return res;
         }
         return null;
     }
@@ -909,39 +904,17 @@ public final class CloudFrontPlayInfoClient {
         OkHttpClient client = getOrResolveHttpClient();
         HttpUrl base = getOrResolveBaseUrl();
         if (client != null && base != null) {
-            try {
-                HttpUrl url = base.newBuilder()
-                        .encodedPath("/wefeed-mobile-bff/subject-api/search")
-                        .addQueryParameter("host", base.toString())
-                        .build();
-                okhttp3.RequestBody reqBody = okhttp3.RequestBody.create(
-                        okhttp3.MediaType.parse("application/json; charset=utf-8"), jsonBody);
-                Request req = new Request.Builder()
-                        .url(url)
-                        .header("X-Client-Build", CLIENT_BUILD)
-                        .post(reqBody)
-                        .build();
-                req = signIfAvailable(req);
-                Response resp = client.newCall(req).execute();
-                try {
-                    ResponseBody body = resp.body();
-                    if (resp.isSuccessful() && body != null) {
-                        String str = body.string();
-                        if (hasSearchSubjectsInJson(str)) {
-                            return str;
-                        }
-                    }
-                } finally {
-                    resp.close();
-                }
-            } catch (Throwable ignored) {}
+            String res = executeSearchPost(client, base, "/wefeed-mobile-bff/subject-api/search", jsonBody, true);
+            if (res != null) return res;
+            res = executeSearchPost(client, base, "/wefeed-mobile-bff/subject-api/search", jsonBody, false);
+            if (res != null) return res;
         }
         return null;
     }
 
     /**
      * Queries MovieBox's search-suggest endpoint:
-     * GET /wefeed-mobile-bff/subject-api/search-suggest?host=<baseUrl>&keyword=...&perPage=...&resultMode=1
+     * GET /wefeed-mobile-bff/subject-api/search-suggest?keyword=...&perPage=...&resultMode=1
      * (exact match to SearchNetManager.h / Lyq/g;->d).
      */
     public static String searchSuggestJson(String keyword, int perPage) {
@@ -953,7 +926,6 @@ public final class CloudFrontPlayInfoClient {
             try {
                 HttpUrl url = base.newBuilder()
                         .encodedPath("/wefeed-mobile-bff/subject-api/search-suggest")
-                        .addQueryParameter("host", base.toString())
                         .addQueryParameter("keyword", cleanKeyword)
                         .addQueryParameter("perPage", String.valueOf(perPage > 0 ? perPage : 24))
                         .addQueryParameter("resultMode", "1")
@@ -963,7 +935,6 @@ public final class CloudFrontPlayInfoClient {
                         .header("X-Client-Build", CLIENT_BUILD)
                         .get()
                         .build();
-                req = signIfAvailable(req);
                 Response resp = client.newCall(req).execute();
                 try {
                     ResponseBody body = resp.body();
@@ -1007,32 +978,10 @@ public final class CloudFrontPlayInfoClient {
         OkHttpClient client = getOrResolveHttpClient();
         HttpUrl base = getOrResolveBaseUrl();
         if (client != null && base != null) {
-            try {
-                HttpUrl url = base.newBuilder()
-                        .encodedPath("/wefeed-mobile-bff/ugc/search/result")
-                        .addQueryParameter("host", base.toString())
-                        .build();
-                okhttp3.RequestBody reqBody = okhttp3.RequestBody.create(
-                        okhttp3.MediaType.parse("application/json; charset=utf-8"), jsonBody);
-                Request req = new Request.Builder()
-                        .url(url)
-                        .header("X-Client-Build", CLIENT_BUILD)
-                        .post(reqBody)
-                        .build();
-                req = signIfAvailable(req);
-                Response resp = client.newCall(req).execute();
-                try {
-                    ResponseBody body = resp.body();
-                    if (resp.isSuccessful() && body != null) {
-                        String str = body.string();
-                        if (hasSearchSubjectsInJson(str)) {
-                            return str;
-                        }
-                    }
-                } finally {
-                    resp.close();
-                }
-            } catch (Throwable ignored) {}
+            String res = executeSearchPost(client, base, "/wefeed-mobile-bff/ugc/search/result", jsonBody, true);
+            if (res != null) return res;
+            res = executeSearchPost(client, base, "/wefeed-mobile-bff/ugc/search/result", jsonBody, false);
+            if (res != null) return res;
         }
         return null;
     }
@@ -1156,6 +1105,10 @@ public final class CloudFrontPlayInfoClient {
     }
 
     public static String fetchSubjectDetailJson(String subjectId) {
+        return fetchSubjectDetailJson(subjectId, true);
+    }
+
+    public static String fetchSubjectDetailJson(String subjectId, boolean allowSlowFallbacks) {
         subjectId = stripRankSuffix(subjectId);
         if (subjectId == null || subjectId.isEmpty()) return null;
 
@@ -1166,7 +1119,6 @@ public final class CloudFrontPlayInfoClient {
             try {
                 HttpUrl url = base.newBuilder()
                         .encodedPath(PATH_SUBJECT_GET)
-                        .addQueryParameter("host", getActiveHost())
                         .addQueryParameter("subjectId", subjectId)
                         .build();
                 Request req = new Request.Builder()
@@ -1174,7 +1126,6 @@ public final class CloudFrontPlayInfoClient {
                         .header("X-Client-Build", CLIENT_BUILD)
                         .get()
                         .build();
-                req = signIfAvailable(req);
                 Response resp = client.newCall(req).execute();
                 try {
                     ResponseBody rb = resp.body();
@@ -1193,6 +1144,10 @@ public final class CloudFrontPlayInfoClient {
                     resp.close();
                 }
             } catch (Throwable ignored) {}
+        }
+
+        if (!allowSlowFallbacks) {
+            return null;
         }
 
         // 2. Try H5 detail endpoint (includes full subject, stills, trailer, stars)
@@ -1260,7 +1215,17 @@ public final class CloudFrontPlayInfoClient {
         return null;
     }
 
+    private static boolean hasResourceInfoInJson(String str) {
+        if (str == null || str.isEmpty()) return false;
+        return str.contains("\"list\"") || str.contains("\"resolutions\"")
+                || str.contains("\"resourceDetectors\"") || str.contains("\"downloads\"");
+    }
+
     public static String fetchSubjectResourceJson(String subjectId, int se, int ep) {
+        return fetchSubjectResourceJson(subjectId, se, ep, true);
+    }
+
+    public static String fetchSubjectResourceJson(String subjectId, int se, int ep, boolean allowSlowFallbacks) {
         subjectId = stripRankSuffix(subjectId);
         if (subjectId == null || subjectId.isEmpty()) return null;
         String pathAndQuery = "/wefeed-mobile-bff/subject-api/resource?subjectId=" + subjectId
@@ -1271,7 +1236,6 @@ public final class CloudFrontPlayInfoClient {
             try {
                 HttpUrl url = base.newBuilder()
                         .encodedPath("/wefeed-mobile-bff/subject-api/resource")
-                        .addQueryParameter("host", getActiveHost())
                         .addQueryParameter("subjectId", subjectId)
                         .addQueryParameter("se", String.valueOf(se))
                         .addQueryParameter("ep", String.valueOf(ep))
@@ -1281,14 +1245,13 @@ public final class CloudFrontPlayInfoClient {
                         .header("X-Client-Build", CLIENT_BUILD)
                         .get()
                         .build();
-                req = signIfAvailable(req);
                 Response resp = client.newCall(req).execute();
                 try {
                     ResponseBody body = resp.body();
                     if (resp.isSuccessful() && body != null) {
                         String str = body.string();
                         FileNameHelper.inspectJson(str, subjectId);
-                        if (str != null && str.contains("downloads")) {
+                        if (hasResourceInfoInJson(str)) {
                             return str;
                         }
                     }
@@ -1297,13 +1260,16 @@ public final class CloudFrontPlayInfoClient {
                 }
             } catch (Throwable ignored) {}
         }
+        if (!allowSlowFallbacks) {
+            return null;
+        }
         for (int i = 0; i < API_HOSTS.length; i++) {
             String host = API_HOSTS[i];
             try {
                 String token = getVisitorToken(host);
                 String body = sendSignedRequest("GET", host, pathAndQuery, null, token);
                 FileNameHelper.inspectJson(body, subjectId);
-                if (body != null && body.contains("downloads")) {
+                if (hasResourceInfoInJson(body)) {
                     return body;
                 }
             } catch (Throwable ignored) {}
@@ -1321,7 +1287,6 @@ public final class CloudFrontPlayInfoClient {
             try {
                 HttpUrl url = base.newBuilder()
                         .encodedPath("/wefeed-mobile-bff/subject-api/season-info")
-                        .addQueryParameter("host", getActiveHost())
                         .addQueryParameter("subjectId", subjectId)
                         .build();
                 Request req = new Request.Builder()

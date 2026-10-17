@@ -80,17 +80,15 @@ public final class AppPatch {
                     cleanInterceptors.remove(i);
                 }
             }
-            OkHttpClient baseClient = cleanBuilder.build();
-            CloudFrontPlayInfoClient.init(baseClient, baseUrl);
-
-            OkHttpClient patched = baseClient.newBuilder()
-                    .addInterceptor(new Interceptor() {
-                        @Override
-                        public Response intercept(Chain chain) {
-                            return AppPatch.intercept(chain);
-                        }
-                    })
-                    .build();
+            Interceptor patchInterceptor = new Interceptor() {
+                @Override
+                public Response intercept(Chain chain) {
+                    return AppPatch.intercept(chain);
+                }
+            };
+            cleanInterceptors.add(0, patchInterceptor);
+            OkHttpClient patched = cleanBuilder.build();
+            CloudFrontPlayInfoClient.init(patched, baseUrl);
 
             bField.set(netMgr, patched);
 
@@ -171,8 +169,10 @@ public final class AppPatch {
             String path = req.url().encodedPath();
             boolean isPlayInfo = path.contains("/subject-api/play-info");
             boolean isResource = !isPlayInfo && path.contains("/subject-api/resource");
-            boolean isSubject = !isPlayInfo && !isResource && path.contains("/subject-api/");
-            if (!isPlayInfo && !isResource && !isSubject) {
+            boolean isSearch = !isPlayInfo && !isResource
+                    && (path.contains("/subject-api/search") || path.contains("/ugc/search"));
+            boolean isSubject = !isPlayInfo && !isResource && !isSearch && path.contains("/subject-api/");
+            if (!isPlayInfo && !isResource && !isSearch && !isSubject) {
                 return chain.proceed(req);
             }
             Response resp = chain.proceed(req);
@@ -180,6 +180,15 @@ public final class AppPatch {
             if (body == null) return resp;
             MediaType contentType = body.contentType();
             String raw = body.string();
+            if (isSearch) {
+                try {
+                    DownloadHistoryManager.recordLiveSearchResponse(raw);
+                } catch (Throwable ignored) {}
+                return resp.newBuilder()
+                        .removeHeader("Content-Length")
+                        .body(ResponseBody.create(contentType, raw))
+                        .build();
+            }
             String out;
             if (isPlayInfo) {
                 out = rewritePlayInfo(req, raw);
@@ -359,7 +368,7 @@ public final class AppPatch {
             JSONObject va = trailer.optJSONObject("VideoAddress");
             if (va == null) va = trailer.optJSONObject("videoAddress");
             String url = va != null ? va.optString("url", "") : "";
-            if (url.isEmpty() || DashServer.isPlaceholderUrl(url)) {
+            if (va != null && DashServer.isPlaceholderUrl(url)) {
                 JSONObject cleanVa = !subjectId.isEmpty()
                         ? CloudFrontPlayInfoClient.fetchTrailerVideoAddress(subjectId)
                         : null;
