@@ -152,6 +152,10 @@ public final class AppPatch {
     private static Response intercept(Interceptor.Chain chain) {
         try {
             Request req = chain.request();
+            // Internal fetchRawV2/executeGet calls use this same client. Rewriting their responses
+            // would recursively fetch play-info again (moviebox_log2.txt: 512-frame SIGSEGV traces).
+            // The scope also protects against middleware that drops the request's tag.
+            if (PlayInfoRequestGuard.shouldBypass(req.tag())) return chain.proceed(req);
             HttpUrl origUrl = req.url();
             String rawSid = origUrl != null ? origUrl.queryParameter("subjectId") : null;
             Request.Builder reqBuilder = req.newBuilder()

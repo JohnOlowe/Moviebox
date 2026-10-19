@@ -103,15 +103,20 @@ if [ "$RUN_TESTS" -eq 1 ]; then
     if [ "${#TEST_SOURCES[@]}" -gt 0 ]; then
         echo "==> Compiling and running ${#TEST_SOURCES[@]} JUnit test file(s) ..."
         bash "$ROOT/toolchain/setup_test_json.sh" "$VENDOR"
+        bash "$ROOT/toolchain/setup_test_http.sh" "$VENDOR"
+        TEST_HTTP_JAR="$VENDOR/test-okhttp-3.14.9-okio-1.17.2.jar"
         "$JAVA" -jar "$ECJ" \
             -source 8 -target 8 -encoding UTF-8 -proc:none -nowarn \
             -bootclasspath "$ANDROID_JAR:$LAMBDA_STUBS" \
-            -classpath "$MAIN_CLASSES:$VENDOR/junit.jar:$VENDOR/hamcrest.jar:$CLASSPATH_JAR" \
+            -classpath "$MAIN_CLASSES:$TEST_HTTP_JAR:$VENDOR/junit.jar:$VENDOR/hamcrest.jar:$CLASSPATH_JAR" \
             -d "$TEST_CLASSES" \
             "${TEST_SOURCES[@]}"
 
         "$JAVA" -cp "$TEST_CLASSES:$MAIN_CLASSES:$VENDOR/test-json-20250517.jar:$CLASSPATH_JAR:$VENDOR/kotlin-stdlib.jar:$VENDOR/junit.jar:$VENDOR/hamcrest.jar:$ANDROID_JAR" \
             org.junit.runner.JUnitCore com.community.oneroon.MovieBoxDecompileTest hx.HistoryRecoveryTest
+        # Separate JVM: real HTTP/JSON classes, no Android or DEX-generated API stubs.
+        "$JAVA" -cp "$TEST_CLASSES:$MAIN_CLASSES:$TEST_HTTP_JAR:$VENDOR/test-json-20250517.jar:$VENDOR/junit.jar:$VENDOR/hamcrest.jar" \
+            org.junit.runner.JUnitCore hx.PlayInfoInterceptorTest
         python3 "$ROOT/toolchain/test_history_sql.py" "$JAVA" \
             "$TEST_CLASSES:$MAIN_CLASSES:$VENDOR/test-json-20250517.jar:$CLASSPATH_JAR:$VENDOR/kotlin-stdlib.jar:$ANDROID_JAR"
         python3 "$ROOT/toolchain/test_publish_apk.py"

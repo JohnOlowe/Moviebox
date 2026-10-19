@@ -53,9 +53,10 @@ The generated README at the published tip records the exact APK SHA-256 and sour
 
 ## History recovery update
 
-See [`HISTORY_RECOVERY.md`](HISTORY_RECOVERY.md) for the implementation, the
-46 Java / 6 SQLite checks, and the on-device acceptance checklist. Another 6 Git tests
-cover historyless APK publication. It includes:
+See [`HISTORY_RECOVERY.md`](HISTORY_RECOVERY.md) for the history implementation and
+on-device acceptance checklist. See [`CRASH_FIX.md`](CRASH_FIX.md) for the play-info
+recursion fix from `moviebox_log2.txt`. The suite now includes 46 existing Java tests,
+10 real-OkHttp interceptor tests, 6 SQLite tests, and 6 Git-publication tests. It includes:
 
 - Quality-specific native resource identities for verified history.
 - Actual per-episode catalog sizes and highest available series quality.

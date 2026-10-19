@@ -448,6 +448,7 @@ public final class CloudFrontPlayInfoClient {
         if (client == null || base == null || subjectId == null || subjectId.isEmpty()) {
             return null;
         }
+        PlayInfoRequestGuard.Scope rawRequest = PlayInfoRequestGuard.enter();
         try {
             HttpUrl url = base.newBuilder()
                     .encodedPath(path)
@@ -463,7 +464,9 @@ public final class CloudFrontPlayInfoClient {
                     .header("X-Client-Build", CLIENT_BUILD)
                     .get()
                     .build();
-            req = signIfAvailable(req);
+            // Apply the marker AFTER signing, since a signer may build a replacement request.
+            // This is an in-process tag, not an HTTP header or a change to the signed URL.
+            req = signIfAvailable(req).newBuilder().tag(PlayInfoRequestGuard.RAW_REQUEST).build();
 
             Response resp = client.newCall(req).execute();
             try {
@@ -478,6 +481,8 @@ public final class CloudFrontPlayInfoClient {
         } catch (Throwable t) {
             logE("executeGet failed for " + path, t);
             return null;
+        } finally {
+            rawRequest.close();
         }
     }
 

@@ -56,9 +56,10 @@ The test command runs:
 
 * **46 JUnit tests**: the 19 existing checks plus 27 recovery regressions covering real JSON parsing, distinct exact hits, pagination uncertainty, mixed episode qualities, actual per-file sizes, cancellation, persistence, unknown movie quality, protected file/task decisions, and hook wiring.
 * **6 SQLite tests**, including production-generated rank predicates checked against all 485 ranks, the former `LIKE` collision, canonical-ID ownership, separate native 480p/1080p copies, rollback on failure, and resource-ID/file-existence contracts.
+* **10 real-OkHttp interceptor tests**, added for the crash report in `moviebox_log2.txt`; see `CRASH_FIX.md`. They exercise the production play-info code without Android/DEX stubs, with in-memory transport and all external network access blocked.
 * **6 Git publication tests** using isolated local remotes: source preservation, replaceable artifact history, valid local metadata after temporary-file cleanup, dirty-source rejection, inherited APK-history rejection, and protection of unrelated/concurrent remote updates. APK verification is mocked only in these Git-only fixtures; real build/publish validation is unchanged.
 
-Host tests use a pinned, real JSON-java implementation under `/tmp`; it is **not packaged into the APK**. These are logic, source-wiring, and SQLite-contract tests, not Android/Room instrumentation tests.
+Host tests use pinned JSON-java and compatible Java OkHttp/Okio implementations under `/tmp`; they are **not packaged into the APK**. The APK retains its original bundled HTTP implementation. These are logic, source-wiring, and SQLite-contract tests, not Android/Room instrumentation tests.
 
 The APK build also checks signing, DEX self-containment, all 340 manifest components, and minSdk/DEX compatibility. Signing compatibility is checked against the existing `MovieBox-debug.apk` certificate. The built APK is excluded from source commits and published only in the current branch's replaceable `[apk-publish]` tip. Other branches are not changed. This Git-artifact convention does not remove the app's historical download records.
 

@@ -49,3 +49,9 @@ built using the toolchain from [`JohnOlowe/GhostHand`](https://github.com/JohnOl
    only the latest `MovieBox-debug.apk` appears in that branch's artifact history.
 5. **Keep diagnostics intact:** Rewriting an obsolete synthetic artifact commit must not
    discard source or backup changes. The original upstream branches must not be changed.
+6. **Act on new issue uploads:** When the user points to new GitHub pushes containing
+   crash logs, screenshots, reports, or other diagnostic material, pull and inspect them,
+   then fix the indicated actionable problems without asking for a separate confirmation.
+   Preserve the original uploads, add regression coverage, test, commit, push, and publish
+   the repaired APK using this workflow. Ask only when the intended change is genuinely
+   ambiguous; do not make unrelated changes. This is not a background GitHub watcher.
