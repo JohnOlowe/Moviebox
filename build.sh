@@ -280,6 +280,16 @@ AAPT2="$AAPT2" python3 "$ROOT/toolchain/verify_apk.py" "$OUT_DEBUG" \
     --baseline "$ROOT/toolchain/androidx-known-dangling.txt" \
     --kind debug
 
+# The source tree also contains decompiled classes retained in native DEX. Verify the
+# actual overlay call sites, not merely that those Java files compiled successfully.
+PACKAGING_CHECK="$WORK/verify-history"
+mkdir -p "$PACKAGING_CHECK"
+"$JAVA" -jar "$ECJ" -source 8 -target 8 -proc:none -nowarn \
+    -bootclasspath "$ANDROID_JAR:$LAMBDA_STUBS" -classpath "$APKTOOL" \
+    -d "$PACKAGING_CHECK" "$ROOT/toolchain/VerifyHistoryPackaging.java"
+"$JAVA" -Xmx512m -cp "$PACKAGING_CHECK:$APKTOOL" VerifyHistoryPackaging \
+    "$OUT_DEBUG" "$ROOT/app/src/main/assets/download_history.json"
+
 echo "==> Build succeeded: $OUT_DEBUG ($(du -h "$OUT_DEBUG" | cut -f1))"
 
 if [ "$PUBLISH" -eq 1 ]; then

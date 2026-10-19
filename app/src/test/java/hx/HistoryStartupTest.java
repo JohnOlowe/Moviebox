@@ -98,8 +98,10 @@ public class HistoryStartupTest {
     }
 
     @Test public void applicationPreloadsWithContextAndFailureAlwaysResetsInitialization() throws Exception {
-        String app = source("com/transsion/subroom/app/SubRoomAppLike.java");
-        assertTrue(app.contains("loadLocalHistoryAsync(getApplication(), null)"));
+        String app = source("com/transsion/subroom/activity/SplashActivity.java");
+        assertTrue(app.contains("loadLocalHistoryAsync(getApplicationContext(), null)"));
+        String start = app.substring(app.indexOf("public void onCreate(Bundle bundle)"));
+        assertTrue(start.indexOf("loadLocalHistoryAsync") < start.indexOf("hx.AppPatch.install"));
         String names = source("hx/FileNameHelper.java");
         assertTrue(names.contains("ensureInitializedAsync(appContext)"));
         String manager = source("hx/DownloadHistoryManager.java");

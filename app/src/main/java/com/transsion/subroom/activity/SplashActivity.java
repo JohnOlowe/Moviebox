@@ -173,6 +173,8 @@ public final class SplashActivity extends AppCompatActivity {
     /* JADX WARNING: type inference failed for: r11v0, types: [com.transsion.subroom.activity.SplashActivity, android.app.Activity, androidx.fragment.app.FragmentActivity] */
     /* access modifiers changed from: protected */
     public void onCreate(Bundle bundle) {
+        // This is the packaged launch entry; keep local history off the startup/UI thread.
+        hx.DownloadHistoryManager.loadLocalHistoryAsync(getApplicationContext(), null);
         hx.FileNameHelper.init(this);
         hx.AppPatch.install(SplashActivity.class.getClassLoader());
         hx.DownloadPathInputView.syncSavedOutputDir(this);

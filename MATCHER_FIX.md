@@ -45,8 +45,8 @@ connectivity problem.
 
 ## Local history, scrolling and launch
 
-* Local asset/saved-match loading starts from the application's actual context, on
-  its own worker. There is no 25×200 ms context polling loop or permanently latched
+* Local asset/saved-match loading starts at the packaged splash entry, using the
+  actual application context on its own worker. There is no 25×200 ms context polling loop or permanently latched
   failed initialization.
 * Local readers see the complete ordered snapshot **with saved choices**, independently
   of Room repair, catalog matching, cover lookup or native-resource synchronization.
@@ -155,6 +155,14 @@ adds 26 checks to the previous 112-test suite, including:
   rather than assuming the obfuscated native API is a standard Retrofit release.
 * Coalesced/retry-safe local readiness, listener failures, DB-independent readiness,
   memory-only filename warming, and static Android UI/startup wiring checks.
+
+The APK build also checks **actual packaged DEX call sites**: early local preload in
+`SplashActivity`, native-search/cancellation dispatch, typed metadata bypass, the
+one-shot navigation guard, removal of splash delays, and a byte-identical history
+asset. This caught a preload initially placed in a decompiled `SubRoomAppLike` source
+file that the build retains from native DEX. Preload was moved to the real packaged
+splash entry; the old artifact fails the new verifier. Unrelated application/native
+startup classes have not been replaced just to add the hook.
 
 A mutation test reinstates the previous V2 `perPage=24` payload **outside the source
 tree**. The stricter native-contract fixture then rejects V2 and the first-request
