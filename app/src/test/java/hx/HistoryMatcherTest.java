@@ -48,7 +48,8 @@ public class HistoryMatcherTest {
     private final AtomicInteger detailCalls = new AtomicInteger(), resourceCalls = new AtomicInteger(), searchCalls = new AtomicInteger();
     private final AtomicReference<Call> running = new AtomicReference<Call>();
     private volatile CountDownLatch entered, release;
-    private volatile boolean searchFail, emptySearch, detailWithoutQualities, resourceFail;
+    private volatile boolean searchFail, emptySearch, detailWithoutQualities, resourceFail, v2Fail, v1Fail;
+    private volatile String searchResponseOverride;
     private OkHttpClient client;
     private Method patch;
 
@@ -85,9 +86,9 @@ public class HistoryMatcherTest {
         }).addInterceptor(new Interceptor() {
             @Override public Response intercept(Chain chain) throws IOException {
                 Request request = chain.request(); requests.add(request); running.set(chain.call());
-                if (request.tag() == HistoryMatcherRequests.RAW_METADATA) {
-                    assertTrue(chain.connectTimeoutMillis() <= 4000); assertTrue(chain.readTimeoutMillis() <= 7000);
-                    assertTrue(chain.call().timeout().timeoutNanos() <= TimeUnit.SECONDS.toNanos(8));
+                if (HistoryMatcherRequests.isMetadata(request)) {
+                    assertTrue(chain.connectTimeoutMillis() <= 12000); assertTrue(chain.readTimeoutMillis() <= 12000);
+                    assertTrue(chain.call().timeout().timeoutNanos() <= TimeUnit.SECONDS.toNanos(12));
                 }
                 CountDownLatch gate = release;
                 if (gate != null) {
@@ -99,10 +100,24 @@ public class HistoryMatcherTest {
                     String path = request.url().encodedPath();
                     if (path.contains("/search")) {
                         searchCalls.incrementAndGet();
-                        Buffer buffer = new Buffer(); request.body().writeTo(buffer);
-                        JSONObject query = new JSONObject(buffer.readUtf8());
-                        assertFalse(query.has("tabId"));
-                        if (searchFail) return json(request, 503, "{}");
+                        boolean suggest = path.endsWith("/search-suggest"), v2 = path.endsWith("/v2");
+                        if (suggest) {
+                            assertEquals("GET", request.method());
+                            assertEquals("24", request.url().queryParameter("perPage"));
+                            assertEquals("1", request.url().queryParameter("resultMode"));
+                        } else {
+                            Buffer buffer = new Buffer(); request.body().writeTo(buffer);
+                            JSONObject query = new JSONObject(buffer.readUtf8());
+                            assertFalse(query.has("tabId"));
+                            assertEquals(1, query.getInt("page"));
+                            // Reject the old optimization's 24-item V2 request; native V2 is 10.
+                            if (v2 && query.getInt("perPage") != 10) return json(request, 400, "{\"code\":400}");
+                            assertEquals(v2 ? 10 : 24, query.getInt("perPage"));
+                            if (v2) assertFalse(query.has("subjectType"));
+                            else { assertTrue(query.has("subjectType")); assertEquals(1, query.getInt("resultMode")); }
+                        }
+                        if (searchFail || v2 && v2Fail || !suggest && !v2 && v1Fail) return json(request, 503, "{}");
+                        if (searchResponseOverride != null) return json(request, 200, searchResponseOverride);
                         if (emptySearch) return json(request, 200, "{\"code\":0,\"data\":{\"results\":[]}}");
                         JSONObject subject = new JSONObject().put("subjectId", SID).put("title", TITLE).put("subjectType", 1);
                         JSONObject group = new JSONObject().put("subjects", new JSONArray().put(subject));
@@ -156,7 +171,7 @@ public class HistoryMatcherTest {
             assertEquals(2, choices.choices().size()); assertEquals(370000000L, choices.get(480).size); assertEquals(605000000L, choices.get(720).size);
         }
         assertEquals(1, detailCalls.get()); assertEquals(0, resourceCalls.get());
-        assertSame(HistoryMatcherRequests.RAW_METADATA, requests.get(0).tag());
+        assertTrue(HistoryMatcherRequests.isMetadata(requests.get(0)));
     }
 
     @Test public void selectedMovieCanSyncFromTheAlreadyLoadedExactResource() {
@@ -225,11 +240,67 @@ public class HistoryMatcherTest {
     @Test public void failedSearchIsNotCachedAsNoMatches() {
         searchFail = true;
         assertFalse(HistoryMatcherCatalog.search(TITLE, 0, "", new HistoryMatcherRequests.Operation(), false).validResponse);
-        assertEquals(2, searchCalls.get()); searchFail = false; emptySearch = true;
+        assertEquals(3, searchCalls.get()); searchFail = false; emptySearch = true;
         assertTrue(HistoryMatcherCatalog.search(TITLE, 0, "", new HistoryMatcherRequests.Operation(), false).validResponse);
-        assertEquals(4, searchCalls.get()); emptySearch = false;
+        assertEquals(6, searchCalls.get()); emptySearch = false;
         assertEquals(1, HistoryMatcherCatalog.search(TITLE, 0, "", new HistoryMatcherRequests.Operation(), false).candidates.size());
-        assertEquals(5, searchCalls.get());
+        assertEquals(7, searchCalls.get());
+    }
+
+    @Test public void v2MatchesNativePayloadAndStopsWithoutRedundantFallbacks() {
+        HistoryMatcherCatalog.SearchResult result = HistoryMatcherCatalog.search(TITLE, 0, "", new HistoryMatcherRequests.Operation(), true);
+        assertEquals(1, result.candidates.size()); assertTrue(result.validResponse);
+        assertEquals(1, requests.size()); assertTrue(requests.get(0).url().encodedPath().endsWith("/search/v2"));
+    }
+
+    @Test public void v2FailureFallsBackToNativeCompatibleV1() {
+        v2Fail = true;
+        HistoryMatcherCatalog.SearchResult result = HistoryMatcherCatalog.search(TITLE, 1, "", new HistoryMatcherRequests.Operation(), true);
+        assertEquals(1, result.candidates.size()); assertTrue(result.validResponse);
+        assertEquals(2, requests.size()); assertTrue(requests.get(1).url().encodedPath().endsWith("/search"));
+    }
+
+    @Test public void searchSuggestionsSurvivePostEndpointFailures() {
+        v2Fail = true; v1Fail = true;
+        HistoryMatcherCatalog.SearchResult result = HistoryMatcherCatalog.search(TITLE, 0, "", new HistoryMatcherRequests.Operation(), true);
+        assertEquals(1, result.candidates.size()); assertTrue(result.validResponse);
+        assertEquals(3, requests.size()); assertEquals("GET", requests.get(2).method());
+        assertFalse(HistoryMatchPolicy.assess(TITLE, 1, "", result.candidates, false).safe);
+    }
+
+    @Test public void serviceErrorsAreNotMisreportedAsBadUserInternetOrCachedEmptyResults() {
+        searchFail = true;
+        HistoryMatcherCatalog.SearchResult result = HistoryMatcherCatalog.search(TITLE, 0, "", new HistoryMatcherRequests.Operation(), true);
+        assertFalse(result.validResponse); assertTrue(result.message.contains("HTTP 503"));
+        assertFalse(result.message.contains("connection"));
+        searchFail = false;
+        assertEquals(1, HistoryMatcherCatalog.search(TITLE, 0, "", new HistoryMatcherRequests.Operation(), false).candidates.size());
+    }
+
+    @Test public void malformedAndApplicationErrorResponsesHaveUsefulSafeDiagnostics() {
+        for (String raw : new String[]{"not json", "{\"code\":401,\"msg\":\"token=secret\"}", "{\"code\":0,\"data\":{\"surprise\":true}}"}) {
+            searchResponseOverride = raw;
+            HistoryMatcherCatalog.SearchResult result = HistoryMatcherCatalog.search(TITLE, 0, "", new HistoryMatcherRequests.Operation(), true);
+            assertFalse(result.validResponse); assertFalse(result.message.isEmpty());
+            assertFalse(result.message.contains("secret")); assertFalse(result.message.contains("connection"));
+            assertTrue(result.message.contains(raw.contains("401") ? "catalog error 401"
+                    : raw.startsWith("{") ? "unrecognized catalog response" : "invalid catalog response"));
+        }
+    }
+
+    @Test public void observedNormalSearchResultsAreLabeledAndNeverProveUniqueMatching() throws Exception {
+        Field live = field(DownloadHistoryManager.class, "LIVE_SEARCH_RESPONSES");
+        List<String> saved = (List<String>) live.get(null);
+        String raw = "{\"data\":{\"items\":[{\"subjectId\":\"" + SID + "\",\"title\":\"" + TITLE + "\",\"subjectType\":1}]}}";
+        try {
+            saved.clear(); DownloadHistoryManager.recordLiveSearchResponse(raw); searchFail = true;
+            HistoryMatcherCatalog.SearchResult result = HistoryMatcherCatalog.search(TITLE, 0, "", new HistoryMatcherRequests.Operation(), true);
+            assertEquals(1, result.candidates.size()); assertFalse(result.validResponse);
+            assertTrue(result.message.contains("recent normal-search"));
+            assertFalse(HistoryMatchPolicy.assess(TITLE, 1, "", result.candidates, false).safe);
+            searchFail = false;
+            assertFalse(HistoryMatcherCatalog.search(TITLE, 0, "", new HistoryMatcherRequests.Operation(), false).cached);
+        } finally { saved.clear(); }
     }
 
     @Test public void staleSearchCancellationCancelsTheActualHttpCallAndSkipsFallbacks() throws Exception {

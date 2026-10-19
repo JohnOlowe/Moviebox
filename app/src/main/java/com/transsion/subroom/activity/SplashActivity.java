@@ -49,6 +49,7 @@ public final class SplashActivity extends AppCompatActivity {
     private boolean c;
     private boolean d;
     private long e;
+    private final java.util.concurrent.atomic.AtomicBoolean mainStarted = new java.util.concurrent.atomic.AtomicBoolean();
 
     private final void d0() {
         e0(false);
@@ -108,6 +109,8 @@ public final class SplashActivity extends AppCompatActivity {
 
     /* JADX WARNING: type inference failed for: r6v0, types: [android.content.Context, com.transsion.subroom.activity.SplashActivity, android.app.Activity] */
     private final void e0(boolean z) {
+        if (isFinishing() || !mainStarted.compareAndSet(false, true)) return;
+        Y().removeCallbacksAndMessages(null);
         Intent intent = new Intent(this, MainActivity.class);
         intent.putExtra("isSplashAdLoaded", z);
         startActivity(intent);
@@ -125,6 +128,7 @@ public final class SplashActivity extends AppCompatActivity {
     /* JADX WARNING: type inference failed for: r10v0, types: [com.transsion.subroom.activity.SplashActivity, android.app.Activity] */
     /* access modifiers changed from: private */
     public final void Z(String str, BiddingIntermediateMaterialBean biddingIntermediateMaterialBean) {
+        if (mainStarted.get() || isFinishing()) return;
         b bVar;
         Y().removeCallbacksAndMessages((Object) null);
         AppStartReport appStartReport = AppStartReport.a;
@@ -213,7 +217,6 @@ public final class SplashActivity extends AppCompatActivity {
                 appStartReport.f(new AppStartDotState("ad_loading", 0, 2, (DefaultConstructorMarker) null));
                 appStartReport.l("splash_ad_load_begin");
                 d0();
-                Y().postDelayed(new j0(this), ((long) com.transsion.ad.scene.a.a.t("ColdStartScene")) * 1000);
             }
             com.transsion.push.f.a.d();
             return;
@@ -225,6 +228,7 @@ public final class SplashActivity extends AppCompatActivity {
     /* JADX WARNING: type inference failed for: r2v0, types: [com.transsion.subroom.activity.SplashActivity, androidx.appcompat.app.AppCompatActivity, android.app.Activity] */
     /* access modifiers changed from: protected */
     public void onDestroy() {
+        Y().removeCallbacksAndMessages(null);
         super.onDestroy();
         k.f((String) null, this, 1, (Object) null);
         b bVar = this.a;

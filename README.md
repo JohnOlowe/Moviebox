@@ -58,9 +58,11 @@ on-device acceptance checklist. See [`CRASH_FIX.md`](CRASH_FIX.md) for the play-
 recursion fix from `moviebox_log2.txt`. See [`DOWNLOAD_FIX.md`](DOWNLOAD_FIX.md) for
 quality-popup metadata and the empty/one-byte download fix, including decoded MP4
 regression outputs. See [`MATCHER_FIX.md`](MATCHER_FIX.md) for faster cached matching
-and the loaded 480P/720P chooser fix for Measure of Revenge. The suite now runs
-**112 tests**, covering matching/cancellation/cache behavior, real HTTP/MP4 transfers,
-native probe bytecode, SQLite, and APK publication. It includes:
+and the loaded 480P/720P chooser fix for Measure of Revenge, plus restored native
+search, asynchronous local-history readiness, continuous scrolling, and splash timer
+cleanup. The suite now runs **138 tests**, covering native search/cancellation/cache
+behavior, readiness, real HTTP/MP4 transfers, native API/probe bytecode, SQLite, and APK
+publication. It includes:
 
 - Quality-specific native resource identities for verified history.
 - Actual per-episode catalog sizes and highest available series quality.

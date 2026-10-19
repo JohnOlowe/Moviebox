@@ -238,6 +238,8 @@ public class SubRoomAppLike extends DefaultApplicationLike implements ComponentC
         CrashHandler.c.a().h(getApplication());
         CrashGuard.a.b();
         if (isMainProcess()) {
+            // Asset + saved matches only. Network/bootstrap work is not a launch prerequisite.
+            hx.DownloadHistoryManager.loadLocalHistoryAsync(getApplication(), null);
             zt.c cVar = zt.c.a;
             Application application = getApplication();
             Intrinsics.g(application, "getApplication(...)");

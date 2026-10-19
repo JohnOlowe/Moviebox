@@ -65,7 +65,7 @@ public final class FileNameHelper {
         if (context != null) {
             Context app = context.getApplicationContext();
             appContext = (app != null) ? app : context;
-            DownloadHistoryManager.ensureInitializedAsync();
+            DownloadHistoryManager.ensureInitializedAsync(appContext);
         }
         install();
     }
@@ -162,6 +162,15 @@ public final class FileNameHelper {
             s = s.substring(0, hash).trim();
         }
         return s;
+    }
+
+    /** Warm saved local history into memory, without rewriting hundreds of preferences at startup. */
+    static void primeHistoryMetadata(String subjectId, String title, String releaseDate) {
+        String sid = normalizeSubjectId(subjectId), year = extractYear(releaseDate);
+        if (year == null) return;
+        if (isValidStr(sid)) YEAR_BY_SUBJECT_ID.put(sid.trim(), year);
+        String name = normalizeLookupKey(title);
+        if (!name.isEmpty()) YEAR_BY_TITLE.put(name, year);
     }
 
     public static void recordMetadata(
@@ -676,7 +685,7 @@ public final class FileNameHelper {
         if (ctx == null || key == null || value == null) return;
         try {
             SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-            sp.edit().putString(key, value).apply();
+            if (!value.equals(sp.getString(key, null))) sp.edit().putString(key, value).apply();
         } catch (Throwable ignored) {}
     }
 

@@ -1,4 +1,75 @@
-# History Matcher responsiveness and loaded-quality selection
+# History Matcher search compatibility, readiness, and loaded-quality selection
+
+## Follow-up: search regression while normal viewing works
+
+The previous optimization removed the native Retrofit search path, changed V2's
+`perPage` from the app's **10** to **24**, removed the suggestion fallback, and
+replaced native network deadlines with a much shorter 8-second call / 15-second
+search budget. Its host tests passed but did **not** establish live-catalog
+compatibility. The reported failure is not evidence that the user's internet is down.
+
+The native contract was rechecked in the original APK:
+
+* `com.transsion.search.fragment.result.SearchResultViewModel$requestSearchResult$1`
+  builds V2 with page, **perPage=10**, keyword, and only an explicitly selected tab.
+* `yq.g.c` is the native V2 coroutine service; `yq.g.e` is V1. V1's body follows
+  `yq.j.i`: page, perPage=24, keyword, subjectType, resultMode=1.
+* `zg.c` owns the signed, dynamic-host client and `retrofit2.k0` configuration,
+  including converters, adapters and its callback executor.
+
+`HistoryNativeSearch` now clones that native Retrofit configuration **per search**,
+replacing only its call factory with an operation-owned factory. It does not change
+the global factory or cancel unrelated viewing/download calls. The native service,
+request signing, host selection and response conversion are retained. A native
+bridge that is unavailable can use the same authenticated client directly. V1 and
+GET suggestions provide bounded fallbacks. Already observed normal-search results
+can be shown as clearly labelled, non-authoritative suggestions after a live failure.
+
+Native calls keep their configured timeouts (up to the app's 40-second maximum),
+within a **45-second overall ceiling**; direct fallback/metadata calls are capped at
+12 seconds and their remaining operation budget. These are upper limits, not waits:
+a successful first response returns immediately. Changing the query or closing the
+matcher cancels its owned calls and wakes a suspended native wait immediately.
+Opening the matcher also cancels the current optional background cover lookup.
+
+HTTP/service errors, malformed responses, unrecognized response schemas, timeouts,
+and missing native initialization are distinguished from valid empty results. The
+UI no longer tells the user to check their connection for every failure. Safe
+`MovieBoxMatcher` diagnostics include the route and error category, not query text,
+response bodies, URLs, tokens or request headers.
+
+Without a device trace or live API access, it is not possible to prove which of the
+removed native behavior, payload change, or shortened deadlines caused the specific
+reported backend failure. This repair restores compatibility instead of assuming a
+connectivity problem.
+
+## Local history, scrolling and launch
+
+* Local asset/saved-match loading starts from the application's actual context, on
+  its own worker. There is no 25×200 ms context polling loop or permanently latched
+  failed initialization.
+* Local readers see the complete ordered snapshot **with saved choices**, independently
+  of Room repair, catalog matching, cover lookup or native-resource synchronization.
+  Failed local loading can retry; it never marks a partial asset/preferences load ready.
+* Loading saved matches warms filename metadata in memory without rewriting hundreds
+  of preferences. Normal metadata persistence skips unchanged values.
+* The matcher displays its shell first, fills the list from a readiness callback, and
+  offers a local retry if necessary. Native lists refresh when local data/seeded rows
+  are ready. Match status updates use notifications rather than 1.5-second polling.
+* Only the compact toolbar is fixed. History rows, filters, actions, preview player,
+  search input and candidate cards share **one vertical scroll area**. There is no
+  155dp nested history list or competing result viewport. Keyboard resize is enabled;
+  80-row / 8-card incremental rendering and all existing filters/choices remain.
+* Verification updates coalesce while a finger/fling is active, rather than rebuilding
+  the history drawer under the gesture. Native Downloads restores anchors only while
+  idle, including its posted restoration. Unchanged header text does not trigger layout.
+* Repeat launch no longer schedules an obsolete `ColdStartScene` ad deadline after
+  already navigating to Main. Navigation is one-shot, late callbacks are ignored, and
+  pending splash callbacks are cleared on navigation/destruction.
+
+Background hotfix configuration, crash-recovery retries, network deadlines, typing
+debounce, and playback ticks are **not launch gates** and have not been indiscriminately
+removed. The app does not wait for history/network work before entering Main.
 
 ## Measure of Revenge: verified reference
 
@@ -39,14 +110,13 @@ conservative and unchanged.
 
 ## Responsiveness changes
 
-* Interactive suggestions use the active authenticated client and the normal V2/V1
-  search schemas. A successful first response returns immediately; unrelated fallback
-  searches are not performed after results are found.
+* Interactive suggestions use the restored native service and compatible V2/V1/
+  suggestion schemas described above. A successful first response returns immediately;
+  unrelated fallback searches are not performed after results are found.
 * Repeated queries use a bounded three-minute cache. Explicit **Search** refreshes it.
   Failed searches are not cached as empty results or reported as confirmed absence.
-* New queries and dialog dismissal cancel the obsolete HTTP calls. Per-call limits
-  are up to four seconds to connect, seven seconds to read, and eight seconds total,
-  within a fifteen-second search budget.
+* New queries and dialog dismissal cancel obsolete HTTP calls and coroutine waits.
+  Native-compatible deadlines replace the over-aggressive earlier limits.
 * Metadata requests bypass response-rewrite side effects: no synchronous trailer-host
   probes or native download reconciliation while loading a matcher card.
 * Same-subject detail requests coalesce into one load, with a bounded five-minute
@@ -72,9 +142,27 @@ signing identity are preserved.
 
 ## Regression evidence
 
-`bash build.sh test` passes **112 tests**, including **19 new matcher regressions**.
-The HTTP fixture reproduces a usable 480P/720P detail list alongside a failing
-`resolution=0` endpoint:
+`bash build.sh test` passes **138 tests**: 120 Java, 3 native download-probe DEX,
+3 native search/Retrofit ABI, 6 SQLite, and 6 Git publication checks. The follow-up
+adds 26 checks to the previous 112-test suite, including:
+
+* V2 payload fidelity, V1 and GET-suggest recovery, safe HTTP/schema diagnostics, and
+  labelled non-authoritative recent-search results.
+* A real loopback HTTP transfer through the scoped asynchronous service fixture,
+  native configuration/legacy-tag retention, cancellation isolation, synchronous
+  completion, suspended-wait cancellation and deadline expiry.
+* Actual original-DEX reflection descriptors and Retrofit GET/POST annotations,
+  rather than assuming the obfuscated native API is a standard Retrofit release.
+* Coalesced/retry-safe local readiness, listener failures, DB-independent readiness,
+  memory-only filename warming, and static Android UI/startup wiring checks.
+
+A mutation test reinstates the previous V2 `perPage=24` payload **outside the source
+tree**. The stricter native-contract fixture then rejects V2 and the first-request
+regression fails (two requests rather than one); the repaired payload passes. This
+checks test sensitivity, not the behavior of the inaccessible production backend.
+
+The retained quality HTTP fixture reproduces a usable 480P/720P detail list alongside
+a failing `resolution=0` endpoint:
 
 | Operation | Fixture request count after the fix |
 |---|---:|
@@ -94,3 +182,23 @@ These are deterministic host tests, not measured phone latency. Android UI gestu
 and the live catalog still require on-device confirmation. Install over the existing
 app without clearing data, open #70, and select one of its already loaded qualities.
 Then move between several entries to check responsiveness and saved selections.
+
+
+### On-device follow-up checklist
+
+1. Install over the current build without uninstalling or clearing data. Cold-launch
+   and reopen the app; Main must not be opened a second time by a late splash callback.
+2. Open History Matcher immediately. Confirm the 485 ordered rows and existing manual
+   confirmations/episode/quality choices appear without waiting for a catalog request.
+3. Scroll past the first 80 rows, load more, switch filters, rotate/use the keyboard,
+   and scroll candidate cards and preview controls. In native Downloads, fling while
+   synchronization updates arrive; the list should not snap to a saved anchor.
+4. Search several known titles, including Measure of Revenge. Change a query quickly,
+   close/reopen the matcher, and confirm stale callbacks do not replace the current
+   result. If an endpoint fails, capture the displayed error / `MovieBoxMatcher` log.
+5. Recheck already loaded 480P/720P choice reuse and native local-file playback versus
+   the native Download again dialog. Verify normal viewing and other download tasks
+   continue while cancelling a matcher search.
+
+No Android device/emulator or live-catalog access was available in this environment;
+actual gestures, startup latency, and production responses still need device validation.

@@ -122,13 +122,9 @@ public final class DownloadHistoryPortDialog {
         if (dialogCtx == null) return;
 
         DownloadHistoryManager.recordActivityContext(dialogCtx);
-        DownloadHistoryManager.ensureLoaded(dialogCtx);
+        // Build/show the dialog before disk I/O. Local history is independent of catalog/Room work.
         final List<DownloadHistoryManager.HistoryEntry> allEntries =
-                DownloadHistoryManager.getEntries(dialogCtx);
-        if (allEntries.isEmpty()) {
-            Toast.makeText(dialogCtx, "Loading 485 download history entries...", Toast.LENGTH_SHORT).show();
-            return;
-        }
+                new ArrayList<DownloadHistoryManager.HistoryEntry>();
 
         final boolean[] closed = new boolean[]{false};
         final DownloadHistoryManager.ExactScanJob[] exactJob = new DownloadHistoryManager.ExactScanJob[1];
@@ -165,7 +161,6 @@ public final class DownloadHistoryPortDialog {
         LinearLayout.LayoutParams reseedLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, dp(dialogCtx, 30));
         reseedLp.rightMargin = dp(dialogCtx, 6);
-        topBar.addView(btnReseed, reseedLp);
 
         TextView btnClose = createPillButton(dialogCtx, "✕", "#2A2D3A", "#FF8A8A");
         LinearLayout.LayoutParams closeLp = new LinearLayout.LayoutParams(
@@ -175,21 +170,54 @@ public final class DownloadHistoryPortDialog {
         root.addView(topBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        // The toolbar is the only fixed region. History, controls, player and candidates share
+        // one continuous viewport, so neither a short screen nor the keyboard hides the results.
+        final boolean[] scrollTouching = new boolean[1];
+        final long[] lastScrollMotion = new long[1];
+        final ScrollView mainScroll = new ScrollView(dialogCtx) {
+            @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+                int action = event.getActionMasked();
+                if (action == android.view.MotionEvent.ACTION_DOWN || action == android.view.MotionEvent.ACTION_MOVE)
+                    scrollTouching[0] = true;
+                else if (action == android.view.MotionEvent.ACTION_UP || action == android.view.MotionEvent.ACTION_CANCEL)
+                    scrollTouching[0] = false;
+                return super.dispatchTouchEvent(event);
+            }
+            @Override protected void onScrollChanged(int x, int y, int oldX, int oldY) {
+                super.onScrollChanged(x, y, oldX, oldY);
+                lastScrollMotion[0] = android.os.SystemClock.uptimeMillis();
+            }
+        };
+        mainScroll.setFillViewport(true);
+        mainScroll.setClipToPadding(false);
+        final LinearLayout content = new LinearLayout(dialogCtx);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(0, 0, 0, dp(dialogCtx, 24));
+        content.setFocusableInTouchMode(true);
+        mainScroll.addView(content, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(mainScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f));
+
+        HorizontalScrollView actionsScroll = new HorizontalScrollView(dialogCtx);
+        actionsScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout exactActions = new LinearLayout(dialogCtx);
         exactActions.setOrientation(LinearLayout.HORIZONTAL);
         final TextView btnCheckExact = createPillButton(dialogCtx, "Check exact matches", "#273344", "#B8DBFF");
         final TextView btnVerifyExact = createPillButton(dialogCtx, "Verify unique exact", "#1E3A2F", "#6BFFB8");
-        LinearLayout.LayoutParams exactLp = new LinearLayout.LayoutParams(0, dp(dialogCtx, 34), 1.0f);
+        LinearLayout.LayoutParams exactLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(dialogCtx, 34));
         exactLp.setMargins(0, dp(dialogCtx, 6), dp(dialogCtx, 6), 0);
         exactActions.addView(btnCheckExact, exactLp);
         exactActions.addView(btnVerifyExact, new LinearLayout.LayoutParams(exactLp));
-        root.addView(exactActions);
+        exactActions.addView(btnReseed, reseedLp);
+        actionsScroll.addView(exactActions);
+        content.addView(actionsScroll);
         final TextView tvExactProgress = new TextView(dialogCtx);
         tvExactProgress.setText("Check names to separate unique exact matches from items needing review.");
         tvExactProgress.setTextColor(Color.parseColor("#ADB9CB"));
         tvExactProgress.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         tvExactProgress.setPadding(0, dp(dialogCtx, 4), 0, 0);
-        root.addView(tvExactProgress);
+        content.addView(tvExactProgress);
 
         // --- 2. COLLAPSIBLE 485-ENTRY BROWSER DRAWER ---
         final LinearLayout browserDrawer = new LinearLayout(dialogCtx);
@@ -245,15 +273,12 @@ public final class DownloadHistoryPortDialog {
         browserDrawer.addView(chipScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        ScrollView historyListScroll = new ScrollView(dialogCtx);
         final LinearLayout historyListContainer = new LinearLayout(dialogCtx);
         historyListContainer.setOrientation(LinearLayout.VERTICAL);
-        historyListScroll.addView(historyListContainer, new ViewGroup.LayoutParams(
+        browserDrawer.addView(historyListContainer, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        browserDrawer.addView(historyListScroll, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(dialogCtx, 155)));
 
-        root.addView(browserDrawer, drawerLp);
+        content.addView(browserDrawer, drawerLp);
 
         // --- 3. SELECTED HISTORY ENTRY CARD + PREV/NEXT NAVIGATION ---
         LinearLayout entryCard = new LinearLayout(dialogCtx);
@@ -311,7 +336,7 @@ public final class DownloadHistoryPortDialog {
         entryCard.addView(statusRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        root.addView(entryCard, entryCardLp);
+        content.addView(entryCard, entryCardLp);
 
         // --- 4. EXACT NAME SEARCH BAR ---
         LinearLayout searchBar = new LinearLayout(dialogCtx);
@@ -338,7 +363,7 @@ public final class DownloadHistoryPortDialog {
         searchBar.addView(btnSearchCatalog, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, dp(dialogCtx, 36)));
 
-        root.addView(searchBar, searchBarLp);
+        content.addView(searchBar, searchBarLp);
 
         // --- 5. BUILT-IN TRAILER & STREAM PREVIEW VIDEO PLAYER ---
         final LinearLayout videoPlayerBox = new LinearLayout(dialogCtx);
@@ -412,26 +437,22 @@ public final class DownloadHistoryPortDialog {
         playerControls.addView(tvTimePos);
 
         videoPlayerBox.addView(playerControls);
-        root.addView(videoPlayerBox, playerBoxLp);
+        content.addView(videoPlayerBox, playerBoxLp);
 
         // --- 6. CANDIDATE RESULTS SCROLL AREA ---
         final TextView tvResultsHeader = new TextView(dialogCtx);
         tvResultsHeader.setTextColor(Color.parseColor("#A0A6B8"));
         tvResultsHeader.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         tvResultsHeader.setPadding(0, dp(dialogCtx, 6), 0, dp(dialogCtx, 4));
-        root.addView(tvResultsHeader);
+        content.addView(tvResultsHeader);
 
-        ScrollView candidatesScroll = new ScrollView(dialogCtx);
         final LinearLayout candidatesContainer = new LinearLayout(dialogCtx);
         candidatesContainer.setOrientation(LinearLayout.VERTICAL);
-        candidatesScroll.addView(candidatesContainer, new ViewGroup.LayoutParams(
+        content.addView(candidatesContainer, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        LinearLayout.LayoutParams candScrollLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.0f);
-        root.addView(candidatesScroll, candScrollLp);
 
         // --- STATE & CALLBACKS ---
-        final int[] currentRank = new int[]{Math.max(1, Math.min(allEntries.size(), initialRank))};
+        final int[] currentRank = new int[]{Math.max(1, initialRank)};
         final java.util.concurrent.atomic.AtomicInteger searchSeq = new java.util.concurrent.atomic.AtomicInteger();
         final HistoryMatcherRequests.Operation[] searchOperation = new HistoryMatcherRequests.Operation[1];
         final boolean[] refreshNextSearch = new boolean[1];
@@ -544,8 +565,8 @@ public final class DownloadHistoryPortDialog {
                 DownloadHistoryManager.MatchRecord match =
                         DownloadHistoryManager.getMatchRecord(entry.rank);
 
-                tvHeaderTitle.setText("History Matcher (#" + entry.rank + " / " + allEntries.size() + ")");
-                tvEntryRankTitle.setText("#" + entry.rank + " · " + entry.uiTitle);
+                setTextIfChanged(tvHeaderTitle, "History Matcher (#" + entry.rank + " / " + allEntries.size() + ")");
+                setTextIfChanged(tvEntryRankTitle, "#" + entry.rank + " · " + entry.uiTitle);
 
                 StringBuilder meta = new StringBuilder();
                 meta.append("Exact Name: ").append(entry.cleanTitle);
@@ -571,10 +592,10 @@ public final class DownloadHistoryPortDialog {
                     if (match.matchedSubjectType == 2) meta.append(match.nativeSyncComplete
                             ? " · Highest available quality per episode" : " · Checking highest qualities…");
                 }
-                tvEntryMeta.setText(meta.toString());
+                setTextIfChanged(tvEntryMeta, meta.toString());
 
                 if (match != null && match.markedRemoved) {
-                    tvEntryMatchStatus.setText("Status: Marked as Removed from Catalog (Offline History Preserved)");
+                    setTextIfChanged(tvEntryMatchStatus, "Status: Marked as Removed from Catalog (Offline History Preserved)");
                     tvEntryMatchStatus.setTextColor(Color.parseColor("#FF9E9E"));
                 } else if (match != null && !match.subjectId.isEmpty() && !match.subjectId.startsWith("ported_")) {
                     String prefix = match.userConfirmed
@@ -602,12 +623,12 @@ public final class DownloadHistoryPortDialog {
                                 .append(match.exactMatchComplete ? " (checked)" : " (search incomplete)");
                     }
                     if (match.userConfirmed) statusSb.append("\n").append(match.nativeSyncMessage);
-                    tvEntryMatchStatus.setText(statusSb.toString());
+                    setTextIfChanged(tvEntryMatchStatus, statusSb.toString());
                     tvEntryMatchStatus.setTextColor(match.userConfirmed
                             ? Color.parseColor("#6BFFB8")
                             : Color.parseColor("#FFD166"));
                 } else {
-                    tvEntryMatchStatus.setText("Status: Unmatched — Select the right movie/series below");
+                    setTextIfChanged(tvEntryMatchStatus, "Status: Unmatched — Select the right movie/series below");
                     tvEntryMatchStatus.setTextColor(Color.parseColor("#FFB46B"));
                 }
             }
@@ -658,11 +679,12 @@ public final class DownloadHistoryPortDialog {
                                 final List<DownloadHistoryManager.CandidateSubject> candidates = result.candidates;
                                 if (candidates.isEmpty()) {
                                     tvResultsHeader.setText(result.validResponse ? "No catalog matches found for \"" + query + "\". Try another title."
-                                            : "Catalog search did not complete. Check your connection and tap Search to retry.");
+                                            : result.message);
                                     return;
                                 }
                                 tvResultsHeader.setText("Found " + candidates.size() + " candidate(s) for \"" + query + "\""
-                                        + (result.cached ? " · cached" : "") + " — Compare and select:");
+                                        + (result.cached ? " · cached" : "")
+                                        + (result.message.isEmpty() ? "" : " · " + result.message) + " — Compare and select:");
                                 DownloadHistoryManager.MatchRecord current = DownloadHistoryManager.getMatchRecord(entry.rank);
                                 final String activeSid = current == null ? "" : current.subjectId;
                                 final int[] shown = new int[]{0};
@@ -839,6 +861,7 @@ public final class DownloadHistoryPortDialog {
                             currentRank[0] = e.rank;
                             browserDrawer.setVisibility(View.GONE);
                             btnToggleBrowser.setText("Browse 485 ▼");
+                            mainScroll.scrollTo(0, 0);
                             selectRankAction.run();
                         }
                     });
@@ -950,9 +973,36 @@ public final class DownloadHistoryPortDialog {
                     browserDrawer.setVisibility(View.VISIBLE);
                     btnToggleBrowser.setText("Hide List ▲");
                     rebuildHistoryDrawerListRef[0].run();
+                    mainScroll.scrollTo(0, 0);
                 }
             }
         });
+
+        // Live verification/quality updates remain visible, but never rebuild rows under a
+        // finger or a fling. This only coalesces ongoing redraws; initial history has no delay.
+        final boolean[] drawerRefreshPending = new boolean[1];
+        final long[] lastDrawerRefresh = new long[1];
+        final Runnable deferredDrawerRefresh = new Runnable() {
+            @Override public void run() {
+                if (closed[0] || browserDrawer.getVisibility() != View.VISIBLE) {
+                    drawerRefreshPending[0] = false; return;
+                }
+                long now = android.os.SystemClock.uptimeMillis();
+                if (scrollTouching[0] || now - lastScrollMotion[0] < 180L || now - lastDrawerRefresh[0] < 350L) {
+                    getMainHandler().postDelayed(this, 120L); return;
+                }
+                drawerRefreshPending[0] = false; lastDrawerRefresh[0] = now;
+                rebuildHistoryDrawerListRef[0].run();
+            }
+        };
+        final Runnable requestDrawerRefresh = new Runnable() {
+            @Override public void run() {
+                if (!drawerRefreshPending[0] && browserDrawer.getVisibility() == View.VISIBLE) {
+                    drawerRefreshPending[0] = true;
+                    getMainHandler().post(deferredDrawerRefresh);
+                }
+            }
+        };
 
         final DownloadHistoryManager.ExactScanListener scanListener = new DownloadHistoryManager.ExactScanListener() {
             @Override public void onProgress(int checked, int total, int unique, int verified,
@@ -969,11 +1019,7 @@ public final class DownloadHistoryPortDialog {
                     btnVerifyExact.setAlpha(1.0f);
                 }
                 refreshEntryHeaderRef[0].run();
-                if (browserDrawer.getVisibility() == View.VISIBLE) {
-                    int scrollY = historyListScroll.getScrollY();
-                    rebuildHistoryDrawerListRef[0].run();
-                    historyListScroll.scrollTo(0, scrollY);
-                }
+                requestDrawerRefresh.run();
             }
         };
         btnCheckExact.setOnClickListener(new View.OnClickListener() {
@@ -1098,6 +1144,14 @@ public final class DownloadHistoryPortDialog {
             }
         });
 
+        final Runnable onHistoryChanged = new Runnable() {
+            @Override public void run() {
+                if (!closed[0] && !allEntries.isEmpty()) {
+                    refreshEntryHeaderRef[0].run();
+                    requestDrawerRefresh.run();
+                }
+            }
+        };
         dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
             @Override
             public void onDismiss(DialogInterface d) {
@@ -1107,6 +1161,8 @@ public final class DownloadHistoryPortDialog {
                 getMainHandler().removeCallbacks(debouncedSearchRunnable);
                 getMainHandler().removeCallbacks(debouncedHistoryFilter);
                 getMainHandler().removeCallbacks(updateSeekLoop);
+                getMainHandler().removeCallbacks(deferredDrawerRefresh);
+                DownloadHistoryManager.removeHistoryChangeListener(onHistoryChanged);
                 HistoryMatcherCatalog.endInteractive();
                 DownloadHistoryManager.startBackgroundCoverSync(dialogCtx.getApplicationContext());
                 if (exactJob[0] != null) exactJob[0].cancel();
@@ -1124,22 +1180,55 @@ public final class DownloadHistoryPortDialog {
             wlp.height = (int) (dm.heightPixels * 0.92f);
             win.setAttributes(wlp);
             win.setBackgroundDrawable(roundRect("#121318", dp(dialogCtx, 12), "#2C3040"));
+            win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                    | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
         }
 
-        rebuildHistoryDrawerListRef[0].run();
-        if (startWithDrawerOpen) {
-            refreshEntryHeaderRef[0].run();
-            tvResultsHeader.setText("Choose a history item to search its catalog matches.");
-        } else selectRankAction.run();
+        final View[] historyControls = new View[]{btnReseed, btnCheckExact, btnVerifyExact,
+                btnPrevRank, btnNextRank, btnSearchCatalog, btnMarkRemoved, etFilterHistory, etSearchCatalog};
+        for (View control : historyControls) control.setEnabled(false);
+        tvResultsHeader.setText("Loading local history and saved choices…");
+        content.requestFocus();
         dialog.show();
         HistoryMatcherCatalog.beginInteractive();
-        getMainHandler().postDelayed(new Runnable() {
+        DownloadHistoryManager.addHistoryChangeListener(onHistoryChanged);
+        final Runnable[] loadHistory = new Runnable[1];
+        loadHistory[0] = new Runnable() {
             @Override public void run() {
-                if (closed[0]) return;
-                refreshEntryHeaderRef[0].run();
-                getMainHandler().postDelayed(this, 1500L);
+                tvResultsHeader.setText("Loading local history and saved choices…");
+                candidatesContainer.removeAllViews();
+                DownloadHistoryManager.loadLocalHistoryAsync(dialogCtx, new DownloadHistoryManager.LocalHistoryListener() {
+                    @Override public void onReady(boolean ready) {
+                        if (closed[0] || !active(dialogCtx, null)) return;
+                        if (!ready) {
+                            tvResultsHeader.setText("Local history could not be loaded. Your saved choices have not been changed.");
+                            TextView retry = createPillButton(dialogCtx, "Retry local history", "#273344", "#B8DBFF");
+                            retry.setOnClickListener(new View.OnClickListener() {
+                                @Override public void onClick(View view) { loadHistory[0].run(); }
+                            });
+                            candidatesContainer.addView(retry);
+                            return;
+                        }
+                        allEntries.clear();
+                        allEntries.addAll(DownloadHistoryManager.getEntries(dialogCtx)); // published, no disk/DB work
+                        for (View control : historyControls) control.setEnabled(true);
+                        if (DownloadHistoryManager.getEntryByRank(currentRank[0]) == null && !allEntries.isEmpty())
+                            currentRank[0] = allEntries.get(0).rank;
+                        rebuildHistoryDrawerListRef[0].run();
+                        if (startWithDrawerOpen) {
+                            refreshEntryHeaderRef[0].run();
+                            tvResultsHeader.setText("Choose a history item to search its catalog matches.");
+                        } else selectRankAction.run();
+                        DownloadHistoryManager.ensureInitializedAsync(dialogCtx);
+                    }
+                });
             }
-        }, 1500L);
+        };
+        loadHistory[0].run();
+    }
+
+    private static void setTextIfChanged(TextView view, String text) {
+        if (!text.contentEquals(view.getText())) view.setText(text);
     }
 
     private static int adjacentFilteredRank(List<DownloadHistoryManager.HistoryEntry> entries, int rank,

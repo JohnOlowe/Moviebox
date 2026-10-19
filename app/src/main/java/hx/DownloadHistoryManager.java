@@ -60,8 +60,24 @@ public final class DownloadHistoryManager {
     private static final Pattern SE_EP_PATTERN = Pattern.compile("(?i)S(\\d+)\\s*E(\\d+)");
 
     private static final AtomicBoolean INIT_STARTED = new AtomicBoolean(false);
+    private static final AtomicBoolean INIT_COMPLETE = new AtomicBoolean(false);
+    private static final Object LOAD_LOCK = new Object();
+    private static volatile boolean localReady;
+    private static volatile Context applicationContext;
+    private static final HistoryLoadGate LOCAL_LOAD = new HistoryLoadGate();
+    private static final java.util.concurrent.ExecutorService LOCAL_IO =
+            java.util.concurrent.Executors.newSingleThreadExecutor(new java.util.concurrent.ThreadFactory() {
+                @Override public Thread newThread(Runnable r) {
+                    Thread t = new Thread(r, "mb-history-local"); t.setDaemon(true); return t;
+                }
+            });
     private static final AtomicBoolean SEEDED_MEM = new AtomicBoolean(false);
     private static final AtomicBoolean BG_SYNC_RUNNING = new AtomicBoolean(false);
+    private static volatile HistoryMatcherRequests.Operation backgroundSearch;
+    static void pauseBackgroundCatalogWork() {
+        HistoryMatcherRequests.Operation operation = backgroundSearch;
+        if (operation != null) operation.cancel();
+    }
     private static final AtomicBoolean LISTENER_REGISTERED = new AtomicBoolean(false);
     private static final Object SEED_LOCK = new Object();
     private static final Object DB_LOCK = new Object();
@@ -77,6 +93,10 @@ public final class DownloadHistoryManager {
                 }
             });
     private static final AtomicBoolean EXACT_SCAN_RUNNING = new AtomicBoolean(false);
+    private static final Set<Runnable> HISTORY_CHANGE_LISTENERS =
+            new java.util.concurrent.CopyOnWriteArraySet<Runnable>();
+    public static void addHistoryChangeListener(Runnable listener) { HISTORY_CHANGE_LISTENERS.add(listener); }
+    public static void removeHistoryChangeListener(Runnable listener) { HISTORY_CHANGE_LISTENERS.remove(listener); }
     private static volatile Handler mainHandler;
     private static volatile long computedBaseTimestampMs = DEFAULT_PORTED_BASE_TIMESTAMP_MS;
 
@@ -91,7 +111,7 @@ public final class DownloadHistoryManager {
         } catch (Throwable ignored) {}
     }
 
-    private static final List<HistoryEntry> ENTRIES = new ArrayList<HistoryEntry>(485);
+    private static volatile List<HistoryEntry> ENTRIES = Collections.emptyList();
     private static final Map<Integer, HistoryEntry> ENTRY_BY_RANK = new ConcurrentHashMap<Integer, HistoryEntry>();
     private static final Map<Integer, MatchRecord> MATCH_BY_RANK = new ConcurrentHashMap<Integer, MatchRecord>();
     private static final Set<String> DUPLICATE_CLEAN_TITLES = new HashSet<String>();
@@ -372,33 +392,63 @@ public final class DownloadHistoryManager {
 
     private DownloadHistoryManager() {}
 
-    public static void ensureInitializedAsync() {
-        if (!INIT_STARTED.compareAndSet(false, true)) {
-            return;
+    public interface LocalHistoryListener { void onReady(boolean ready); }
+
+    private static Context rememberApplication(Context context) {
+        if (context != null) {
+            Context app = context.getApplicationContext();
+            // Application context only: do not retain a dialog/activity for local I/O.
+            if (app != null) applicationContext = app;
+            else if (context instanceof Application) applicationContext = context;
         }
-        Thread t = new Thread(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    Context ctx = getAppContext();
-                    for (int i = 0; i < 25 && ctx == null; i++) {
-                        Thread.sleep(200L);
-                        ctx = getAppContext();
-                    }
-                    if (ctx != null) {
-                        ensureLoaded(ctx);
-                        ensureSeeded(ctx, false);
-                        registerDownloadCompletionListener();
-                        startBackgroundCoverSync(ctx);
-                        queueVerifiedNativeSync(false);
-                    }
-                } catch (Throwable tr) {
-                    Log.e(TAG, "ensureInitializedAsync failed", tr);
-                }
+        return getAppContext();
+    }
+
+    public static void loadLocalHistoryAsync(Context context, final LocalHistoryListener listener) {
+        final Context app = rememberApplication(context);
+        if (app == null) {
+            if (listener != null) postMain(new Runnable() {
+                @Override public void run() { listener.onReady(false); }
+            });
+            return; // no latch is set when context is unavailable; the next caller can retry
+        }
+        LOCAL_LOAD.load(LOCAL_IO, new HistoryLoadGate.Loader() {
+            @Override public boolean load() { ensureLoaded(app); return localReady; }
+        }, new HistoryLoadGate.Listener() {
+            @Override public void complete(final boolean ready) {
+                if (listener != null) postMain(new Runnable() {
+                    @Override public void run() { listener.onReady(ready); }
+                });
             }
-        }, "mb-history-init");
-        t.setDaemon(true);
-        t.start();
+        });
+    }
+
+    public static void ensureInitializedAsync() { ensureInitializedAsync(getAppContext()); }
+
+    public static void ensureInitializedAsync(Context context) {
+        final Context app = rememberApplication(context);
+        if (app == null || INIT_COMPLETE.get() || !INIT_STARTED.compareAndSet(false, true)) return;
+        loadLocalHistoryAsync(app, new LocalHistoryListener() {
+            @Override public void onReady(boolean ready) {
+                if (!ready) { INIT_STARTED.set(false); return; }
+                Thread t = new Thread(new Runnable() {
+                    @Override public void run() {
+                        try {
+                            // Local rows are already visible. Room repair and network enrichment
+                            // must never hold their readiness gate or a UI getter's monitor.
+                            if (!ensureSeeded(app, false)) return;
+                            registerDownloadCompletionListener();
+                            startBackgroundCoverSync(app);
+                            queueVerifiedNativeSync(false);
+                            INIT_COMPLETE.set(true);
+                        } catch (Throwable tr) { Log.e(TAG, "History initialization will retry", tr); }
+                        finally { INIT_STARTED.set(false); }
+                    }
+                }, "mb-history-init");
+                t.setDaemon(true);
+                try { t.start(); } catch (RuntimeException e) { INIT_STARTED.set(false); }
+            }
+        });
     }
 
     public static void registerDownloadCompletionListener() {
@@ -438,6 +488,8 @@ public final class DownloadHistoryManager {
     }
 
     public static Context getAppContext() {
+        Context known = applicationContext;
+        if (known != null) return known;
         try {
             Application app = com.blankj.utilcode.util.Utils.a();
             if (app != null) return app;
@@ -452,19 +504,19 @@ public final class DownloadHistoryManager {
         return null;
     }
 
-    public static synchronized List<HistoryEntry> getEntries(Context context) {
+    public static List<HistoryEntry> getEntries(Context context) {
         if (context == null) context = getAppContext();
         ensureLoaded(context);
         return new ArrayList<HistoryEntry>(ENTRIES);
     }
 
     public static HistoryEntry getEntryByRank(int rank) {
-        ensureLoaded(getAppContext());
+        if (!localReady) { ensureInitializedAsync(); return null; }
         return ENTRY_BY_RANK.get(Integer.valueOf(rank));
     }
 
     public static MatchRecord getMatchRecord(int rank) {
-        ensureLoaded(getAppContext());
+        if (!localReady) { ensureInitializedAsync(); return null; }
         return MATCH_BY_RANK.get(Integer.valueOf(rank));
     }
 
@@ -484,156 +536,162 @@ public final class DownloadHistoryManager {
         return out;
     }
 
-    public static synchronized void ensureLoaded(Context context) {
-        if (!ENTRIES.isEmpty()) return;
+    /** Blocking local I/O for workers only; UI readers use the published snapshot or the callback API. */
+    public static void ensureLoaded(Context context) {
+        if (localReady) return;
         if (context == null) context = getAppContext();
         if (context == null) return;
-        try {
-            InputStream in = context.getAssets().open("download_history.json");
-            ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            byte[] buf = new byte[16384];
-            int n;
-            while ((n = in.read(buf)) > 0) {
-                bos.write(buf, 0, n);
-            }
-            in.close();
-            String jsonStr = new String(bos.toByteArray(), StandardCharsets.UTF_8);
-            JSONArray arr = new JSONArray(jsonStr);
+        synchronized (LOAD_LOCK) {
+            if (localReady) return;
+            try {
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                try (InputStream in = context.getAssets().open("download_history.json")) {
+                    byte[] buf = new byte[16384]; int n;
+                    while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+                }
+                String jsonStr = new String(bos.toByteArray(), StandardCharsets.UTF_8);
+                JSONArray arr = new JSONArray(jsonStr);
 
-            Map<String, Integer> titleCounts = new HashMap<String, Integer>();
-            List<HistoryEntry> parsed = new ArrayList<HistoryEntry>(arr.length());
+                Map<String, Integer> titleCounts = new HashMap<String, Integer>();
+                List<HistoryEntry> parsed = new ArrayList<HistoryEntry>(arr.length());
+                Map<Integer, HistoryEntry> byRank = new HashMap<Integer, HistoryEntry>();
+                Set<String> duplicates = new HashSet<String>();
 
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.getJSONObject(i);
-                int rank = o.optInt("rank", i + 1);
-                String uiTitle = o.optString("ui_title", "").trim();
-                String rawTitle = o.optString("title", uiTitle).trim();
-                String type = o.optString("type", "Movie").trim();
-                String resStr = o.isNull("resolution") ? "" : o.optString("resolution", "").trim();
-                int res = parseResolutionInt(resStr);
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject o = arr.getJSONObject(i);
+                    int rank = o.optInt("rank", i + 1);
+                    String uiTitle = o.optString("ui_title", "").trim();
+                    String rawTitle = o.optString("title", uiTitle).trim();
+                    String type = o.optString("type", "Movie").trim();
+                    String resStr = o.isNull("resolution") ? "" : o.optString("resolution", "").trim();
+                    int res = parseResolutionInt(resStr);
 
-                int episodes = 1;
-                int season = 1;
-                int singleEp = 0;
-                Object epObj = o.opt("episodes");
-                if (epObj instanceof Number) {
-                    episodes = Math.max(1, ((Number) epObj).intValue());
-                } else if (epObj instanceof String) {
-                    String epStr = ((String) epObj).trim();
-                    Matcher mSeEp = SE_EP_PATTERN.matcher(epStr);
-                    if (mSeEp.find()) {
-                        season = parseIntSafe(mSeEp.group(1), 1);
-                        singleEp = parseIntSafe(mSeEp.group(2), 1);
+                    int episodes = 1;
+                    int season = 1;
+                    int singleEp = 0;
+                    Object epObj = o.opt("episodes");
+                    if (epObj instanceof Number) {
+                        episodes = Math.max(1, ((Number) epObj).intValue());
+                    } else if (epObj instanceof String) {
+                        String epStr = ((String) epObj).trim();
+                        Matcher mSeEp = SE_EP_PATTERN.matcher(epStr);
+                        if (mSeEp.find()) {
+                            season = parseIntSafe(mSeEp.group(1), 1);
+                            singleEp = parseIntSafe(mSeEp.group(2), 1);
+                        } else {
+                            episodes = Math.max(1, parseIntSafe(epStr, 1));
+                        }
+                    }
+
+                    String cleanTitle = rawTitle;
+                    String disambigNote = "";
+                    String hintYear = "";
+                    String altSearch = "";
+
+                    Matcher mParen = PAREN_SUFFIX.matcher(rawTitle);
+                    if (mParen.matches()) {
+                        String prefix = mParen.group(1).trim();
+                        String inside = mParen.group(2).trim();
+                        if (!prefix.isEmpty()) {
+                            cleanTitle = prefix;
+                            disambigNote = inside;
+                            Matcher mYear = YEAR_PATTERN.matcher(inside);
+                            if (mYear.find() && inside.length() == 4) {
+                                hintYear = mYear.group(1);
+                            } else if (!inside.toLowerCase(Locale.US).contains("episode")
+                                    && !inside.toLowerCase(Locale.US).contains("multi-file")
+                                    && !inside.toLowerCase(Locale.US).contains("entry")
+                                    && !inside.toLowerCase(Locale.US).endsWith("gb")
+                                    && !inside.toLowerCase(Locale.US).endsWith("mb")
+                                    && !inside.toLowerCase(Locale.US).endsWith("p")) {
+                                altSearch = inside;
+                            }
+                        }
+                    }
+                    if (cleanTitle.endsWith("[CAM]")) {
+                        altSearch = cleanTitle.substring(0, cleanTitle.length() - 5).trim();
+                    }
+
+                    String sizeText = o.optString("size", "0.0MB").trim();
+                    long sizeBytes = parseSizeToExactBytes(sizeText);
+
+                    String watchStatus = o.optString("watch_status", "Not open").trim();
+                    long duration = 100000L;
+                    long readProgress = 0L;
+                    if ("Finished".equalsIgnoreCase(watchStatus) || "Completed".equalsIgnoreCase(watchStatus)) {
+                        readProgress = 100000L;
                     } else {
-                        episodes = Math.max(1, parseIntSafe(epStr, 1));
-                    }
-                }
-
-                String cleanTitle = rawTitle;
-                String disambigNote = "";
-                String hintYear = "";
-                String altSearch = "";
-
-                Matcher mParen = PAREN_SUFFIX.matcher(rawTitle);
-                if (mParen.matches()) {
-                    String prefix = mParen.group(1).trim();
-                    String inside = mParen.group(2).trim();
-                    if (!prefix.isEmpty()) {
-                        cleanTitle = prefix;
-                        disambigNote = inside;
-                        Matcher mYear = YEAR_PATTERN.matcher(inside);
-                        if (mYear.find() && inside.length() == 4) {
-                            hintYear = mYear.group(1);
-                        } else if (!inside.toLowerCase(Locale.US).contains("episode")
-                                && !inside.toLowerCase(Locale.US).contains("multi-file")
-                                && !inside.toLowerCase(Locale.US).contains("entry")
-                                && !inside.toLowerCase(Locale.US).endsWith("gb")
-                                && !inside.toLowerCase(Locale.US).endsWith("mb")
-                                && !inside.toLowerCase(Locale.US).endsWith("p")) {
-                            altSearch = inside;
+                        Matcher mPct = WATCHED_PCT.matcher(watchStatus);
+                        if (mPct.find()) {
+                            int pct = parseIntSafe(mPct.group(1), 0);
+                            if (pct > 0 && pct < 100) {
+                                readProgress = pct * 1000L + 500L;
+                            } else if (pct >= 100) {
+                                readProgress = 100000L;
+                            }
                         }
                     }
-                }
-                if (cleanTitle.endsWith("[CAM]")) {
-                    altSearch = cleanTitle.substring(0, cleanTitle.length() - 5).trim();
+
+                    String setOrigin = o.optString("set_origin", "");
+                    String firstShot = "";
+                    JSONArray shots = o.optJSONArray("screenshots");
+                    if (shots != null && shots.length() > 0) {
+                        firstShot = shots.optString(0, "");
+                    }
+
+                    HistoryEntry entry = new HistoryEntry(
+                            rank, uiTitle, rawTitle, cleanTitle, disambigNote, hintYear, altSearch,
+                            type, res, episodes, season, singleEp, sizeText, sizeBytes,
+                            watchStatus, readProgress, duration, setOrigin, firstShot);
+                    parsed.add(entry);
+                    byRank.put(Integer.valueOf(rank), entry);
+
+                    String normKey = cleanTitle.toLowerCase(Locale.US);
+                    Integer prev = titleCounts.get(normKey);
+                    titleCounts.put(normKey, Integer.valueOf(prev == null ? 1 : prev.intValue() + 1));
                 }
 
-                String sizeText = o.optString("size", "0.0MB").trim();
-                long sizeBytes = parseSizeToExactBytes(sizeText);
-
-                String watchStatus = o.optString("watch_status", "Not open").trim();
-                long duration = 100000L;
-                long readProgress = 0L;
-                if ("Finished".equalsIgnoreCase(watchStatus) || "Completed".equalsIgnoreCase(watchStatus)) {
-                    readProgress = 100000L;
-                } else {
-                    Matcher mPct = WATCHED_PCT.matcher(watchStatus);
-                    if (mPct.find()) {
-                        int pct = parseIntSafe(mPct.group(1), 0);
-                        if (pct > 0 && pct < 100) {
-                            readProgress = pct * 1000L + 500L;
-                        } else if (pct >= 100) {
-                            readProgress = 100000L;
-                        }
+                for (int i = 0; i < parsed.size(); i++) {
+                    HistoryEntry e = parsed.get(i);
+                    String normKey = e.cleanTitle.toLowerCase(Locale.US);
+                    Integer cnt = titleCounts.get(normKey);
+                    if ((cnt != null && cnt.intValue() > 1) || !e.disambiguationNote.isEmpty()) {
+                        e.isDuplicateName = true;
+                        duplicates.add(normKey);
                     }
                 }
 
-                String setOrigin = o.optString("set_origin", "");
-                String firstShot = "";
-                JSONArray shots = o.optJSONArray("screenshots");
-                if (shots != null && shots.length() > 0) {
-                    firstShot = shots.optString(0, "");
-                }
-
-                HistoryEntry entry = new HistoryEntry(
-                        rank, uiTitle, rawTitle, cleanTitle, disambigNote, hintYear, altSearch,
-                        type, res, episodes, season, singleEp, sizeText, sizeBytes,
-                        watchStatus, readProgress, duration, setOrigin, firstShot);
-                parsed.add(entry);
-                ENTRY_BY_RANK.put(Integer.valueOf(rank), entry);
-
-                String normKey = cleanTitle.toLowerCase(Locale.US);
-                Integer prev = titleCounts.get(normKey);
-                titleCounts.put(normKey, Integer.valueOf(prev == null ? 1 : prev.intValue() + 1));
+                if (parsed.isEmpty()) return;
+                Map<Integer, MatchRecord> matches = loadSavedMatches(context, parsed);
+                // Publish once, only after the asset AND existing manual choices are available.
+                ENTRY_BY_RANK.putAll(byRank);
+                MATCH_BY_RANK.putAll(matches);
+                DUPLICATE_CLEAN_TITLES.addAll(duplicates);
+                ENTRIES = Collections.unmodifiableList(parsed);
+                localReady = true;
+                postDownloadRefreshEvent();
+                Log.i(TAG, "Loaded " + ENTRIES.size() + " local history entries and saved choices");
+            } catch (Throwable t) {
+                Log.e(TAG, "Failed to load local history; the next request can retry", t);
             }
-
-            for (int i = 0; i < parsed.size(); i++) {
-                HistoryEntry e = parsed.get(i);
-                String normKey = e.cleanTitle.toLowerCase(Locale.US);
-                Integer cnt = titleCounts.get(normKey);
-                if ((cnt != null && cnt.intValue() > 1) || !e.disambiguationNote.isEmpty()) {
-                    e.isDuplicateName = true;
-                    DUPLICATE_CLEAN_TITLES.add(normKey);
-                }
-            }
-
-            ENTRIES.addAll(parsed);
-            loadSavedMatches(context);
-            Log.i(TAG, "Loaded " + ENTRIES.size() + " download history entries from assets");
-        } catch (Throwable t) {
-            Log.e(TAG, "Failed to load assets/download_history.json", t);
         }
     }
 
-    private static void loadSavedMatches(Context context) {
-        if (context == null) return;
-        try {
-            SharedPreferences sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-            for (int i = 0; i < ENTRIES.size(); i++) {
-                int rank = ENTRIES.get(i).rank;
-                String raw = sp.getString("match_" + rank, null);
-                if (raw != null) {
-                    MatchRecord rec = MatchRecord.fromJson(raw);
-                    if (rec != null) {
-                        MATCH_BY_RANK.put(Integer.valueOf(rank), rec);
-                        if (!rec.subjectId.isEmpty() && !rec.releaseDate.isEmpty()) {
-                            FileNameHelper.recordMetadata(
-                                    rec.subjectId, ENTRIES.get(i).cleanTitle, rec.releaseDate, null, 0, 0, null);
-                        }
-                    }
+    private static Map<Integer, MatchRecord> loadSavedMatches(Context context, List<HistoryEntry> entries) {
+        Map<Integer, MatchRecord> matches = new HashMap<Integer, MatchRecord>();
+        SharedPreferences sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        for (int i = 0; i < entries.size(); i++) {
+            int rank = entries.get(i).rank;
+            String raw = sp.getString("match_" + rank, null);
+            if (raw != null) {
+                MatchRecord rec = MatchRecord.fromJson(raw);
+                if (rec != null) {
+                    matches.put(Integer.valueOf(rank), rec);
+                    FileNameHelper.primeHistoryMetadata(rec.subjectId, entries.get(i).cleanTitle, rec.releaseDate);
                 }
             }
-        } catch (Throwable ignored) {}
+        }
+        return matches;
     }
 
     private static void saveMatchRecord(Context context, int rank, MatchRecord rec) {
@@ -924,6 +982,7 @@ public final class DownloadHistoryManager {
                 SharedPreferences sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
                 if (!forceReseed && sp.getBoolean(KEY_SEEDED, false)) {
                     SEEDED_MEM.set(true);
+                    postDownloadRefreshEvent(); // persisted rows need an immediate native-list refresh too
                     queueVerifiedNativeSync(false);
                     return true;
                 }
@@ -1746,7 +1805,8 @@ public final class DownloadHistoryManager {
             int savedOffset = 0;
             androidx.recyclerview.widget.LinearLayoutManager lm = null;
 
-            if (rv != null && rv.getLayoutManager() instanceof androidx.recyclerview.widget.LinearLayoutManager) {
+            if (rv != null && rv.getScrollState() == androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_IDLE
+                    && rv.getLayoutManager() instanceof androidx.recyclerview.widget.LinearLayoutManager) {
                 lm = (androidx.recyclerview.widget.LinearLayoutManager) rv.getLayoutManager();
                 savedPos = lm.findFirstVisibleItemPosition();
                 if (savedPos >= 0) {
@@ -1794,11 +1854,13 @@ public final class DownloadHistoryManager {
                 final int finalOffset = savedOffset;
                 finalLm.scrollToPositionWithOffset(finalPos, finalOffset);
                 if (rv != null) {
+                    final androidx.recyclerview.widget.RecyclerView anchorView = rv;
                     rv.post(new Runnable() {
                         @Override
                         public void run() {
                             try {
-                                finalLm.scrollToPositionWithOffset(finalPos, finalOffset);
+                                if (anchorView.getScrollState() == androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_IDLE)
+                                    finalLm.scrollToPositionWithOffset(finalPos, finalOffset);
                             } catch (Throwable ignored) {}
                         }
                     });
@@ -2091,6 +2153,25 @@ public final class DownloadHistoryManager {
                 }
             }
         }
+    }
+
+    static List<CandidateSubject> recentSearchCandidates(String query, int type) {
+        List<CandidateSubject> out = new ArrayList<CandidateSubject>();
+        if (query == null || query.trim().isEmpty()) return out;
+        String lower = query.trim().toLowerCase(Locale.ROOT);
+        List<String> snapshot;
+        synchronized (LIVE_SEARCH_RESPONSES) { snapshot = new ArrayList<String>(LIVE_SEARCH_RESPONSES); }
+        Set<String> seen = new HashSet<String>();
+        for (String raw : snapshot) {
+            List<CandidateSubject> parsed = new ArrayList<CandidateSubject>();
+            parseSearchResponseInto(raw, parsed, new HashSet<String>());
+            for (CandidateSubject candidate : parsed) {
+                if (candidate.title.toLowerCase(Locale.ROOT).contains(lower)
+                        && (type <= 0 || candidate.subjectTypeKnown && candidate.subjectType == type)
+                        && seen.add(candidate.subjectId)) out.add(candidate);
+            }
+        }
+        return out;
     }
 
     private static void searchCatalogInto(
@@ -3256,8 +3337,14 @@ public final class DownloadHistoryManager {
                         String cacheKey = entry.cleanTitle.toLowerCase(Locale.US);
                         List<CandidateSubject> candidates = queryCache.get(cacheKey);
                         if (candidates == null) {
-                            HistoryMatcherCatalog.SearchResult result = HistoryMatcherCatalog.search(entry.cleanTitle, 0,
-                                    entry.altSearchTitle, new HistoryMatcherRequests.Operation(), false);
+                            HistoryMatcherRequests.Operation operation = new HistoryMatcherRequests.Operation();
+                            backgroundSearch = operation;
+                            if (HistoryMatcherCatalog.interactive()) operation.cancel();
+                            HistoryMatcherCatalog.SearchResult result;
+                            try {
+                                result = HistoryMatcherCatalog.search(entry.cleanTitle, 0, entry.altSearchTitle, operation, false);
+                            } finally { backgroundSearch = null; }
+                            if (operation.isCancelled()) break;
                             candidates = result.candidates;
                             failures = result.validResponse ? 0 : failures + 1;
                             if (failures >= 3) break;
@@ -3319,6 +3406,9 @@ public final class DownloadHistoryManager {
         postMain(new Runnable() {
             @Override
             public void run() {
+                for (Runnable listener : HISTORY_CHANGE_LISTENERS) {
+                    try { listener.run(); } catch (RuntimeException ignored) {}
+                }
                 try {
                     refreshDownloadedFragmentInstance(lastDownloadedFragment);
                 } catch (Throwable ignored) {}

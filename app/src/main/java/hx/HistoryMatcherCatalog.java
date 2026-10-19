@@ -14,8 +14,13 @@ final class HistoryMatcherCatalog {
     static final class SearchResult {
         final List<DownloadHistoryManager.CandidateSubject> candidates;
         final boolean validResponse, cached;
+        final String message;
         SearchResult(List<DownloadHistoryManager.CandidateSubject> candidates, boolean validResponse, boolean cached) {
+            this(candidates, validResponse, cached, "");
+        }
+        SearchResult(List<DownloadHistoryManager.CandidateSubject> candidates, boolean validResponse, boolean cached, String message) {
             this.candidates = Collections.unmodifiableList(candidates); this.validResponse = validResponse; this.cached = cached;
+            this.message = message;
         }
     }
     private static final class Details {
@@ -27,7 +32,7 @@ final class HistoryMatcherCatalog {
     private static final HistoryMatcherCache<Details> DETAILS = new HistoryMatcherCache<Details>(128, 300000L);
 
     private static final java.util.concurrent.atomic.AtomicInteger INTERACTIVE = new java.util.concurrent.atomic.AtomicInteger();
-    static void beginInteractive() { INTERACTIVE.incrementAndGet(); }
+    static void beginInteractive() { INTERACTIVE.incrementAndGet(); DownloadHistoryManager.pauseBackgroundCatalogWork(); }
     static void endInteractive() { if (INTERACTIVE.decrementAndGet() < 0) INTERACTIVE.set(0); }
     static boolean interactive() { return INTERACTIVE.get() > 0; }
 
@@ -41,7 +46,7 @@ final class HistoryMatcherCatalog {
         if (refresh) SEARCH.invalidate(key);
         SearchResult cached = SEARCH.get(key);
         if (cached != null) return copy(cached, true);
-        HistoryMatcherRequests.Budget budget = new HistoryMatcherRequests.Budget(operation, 15000L);
+        HistoryMatcherRequests.Budget budget = new HistoryMatcherRequests.Budget(operation, 45000L);
         List<DownloadHistoryManager.CandidateSubject> out = new ArrayList<DownloadHistoryManager.CandidateSubject>();
         HashSet<String> ids = new HashSet<String>();
         boolean valid = false;
@@ -50,20 +55,34 @@ final class HistoryMatcherCatalog {
         String simplified = DownloadHistoryManager.simplifySearchQuery(clean);
         if (!simplified.isEmpty() && !queries.contains(simplified)) queries.add(simplified);
         for (String keyword : queries) {
-            for (int api = 0; api < 2 && budget.remainingMillis() > 0; api++) {
-                String raw = HistoryMatcherRequests.search(keyword, type, api == 0, budget);
+            for (int api = 0; api < 3 && budget.remainingMillis() > 0; api++) {
+                String route = api == 0 ? "Search v2" : api == 1 ? "Search v1" : "Search suggestions";
+                String raw = api == 2 ? HistoryMatcherRequests.suggest(keyword, budget)
+                        : HistoryMatcherRequests.search(keyword, type, api == 0, budget);
                 if (operation.isCancelled()) return new SearchResult(new ArrayList<DownloadHistoryManager.CandidateSubject>(), false, false);
                 if (validResponse(raw)) {
                     int before = out.size();
                     DownloadHistoryManager.parseSearchResponseInto(raw, out, ids);
-                    valid |= out.size() > before || searchEnvelope(raw) || HistoryMatchPolicy.pageState(raw) >= 0;
+                    boolean recognized = out.size() > before || searchEnvelope(raw) || HistoryMatchPolicy.pageState(raw) >= 0;
+                    valid |= recognized;
+                    if (!recognized) budget.failure(route, "unrecognized catalog response");
+                } else if (raw != null) {
+                    budget.failure(route, responseProblem(raw));
                 }
                 if (!out.isEmpty()) break;
             }
             if (!out.isEmpty() || budget.remainingMillis() <= 0) break;
         }
-        SearchResult result = new SearchResult(out, valid, false);
-        if (!operation.isCancelled() && !out.isEmpty()) SEARCH.put(key, result);
+        // Reuse observed normal-search data only as suggestions, never as exhaustive proof.
+        String message = valid ? "" : budget.failureMessage();
+        boolean recent = false;
+        if (out.isEmpty() && !valid && !operation.isCancelled()) {
+            out.addAll(DownloadHistoryManager.recentSearchCandidates(clean, type));
+            recent = !out.isEmpty();
+            if (recent) message = "recent normal-search results · live refresh unavailable";
+        }
+        SearchResult result = new SearchResult(out, valid, false, message);
+        if (!operation.isCancelled() && !recent && !out.isEmpty()) SEARCH.put(key, result);
         return copy(result, false);
     }
 
@@ -74,7 +93,7 @@ final class HistoryMatcherCatalog {
             apply(item, DETAILS.get(key(item.subjectId)));
             candidates.add(item);
         }
-        return new SearchResult(candidates, source.validResponse, cached);
+        return new SearchResult(candidates, source.validResponse, cached, source.message);
     }
 
     static void enrich(final DownloadHistoryManager.CandidateSubject candidate, boolean refresh) {
@@ -168,6 +187,13 @@ final class HistoryMatcherCatalog {
         if (raw == null || raw.isEmpty()) return false;
         try { JSONObject root = new JSONObject(raw); return !root.has("code") || "0".equals(root.optString("code", "")); }
         catch (Exception e) { return false; }
+    }
+
+    private static String responseProblem(String raw) {
+        try {
+            String code = new JSONObject(raw).optString("code", "");
+            return code.matches("[A-Za-z0-9_-]{1,24}") ? "catalog error " + code : "invalid catalog response";
+        } catch (Exception e) { return "invalid catalog response"; }
     }
 
     private static String sanitizeResources(String raw, String sid, int type) {
