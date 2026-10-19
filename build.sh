@@ -117,6 +117,17 @@ if [ "$RUN_TESTS" -eq 1 ]; then
         # Separate JVM: real HTTP/JSON classes, no Android or DEX-generated API stubs.
         "$JAVA" -cp "$TEST_CLASSES:$MAIN_CLASSES:$TEST_HTTP_JAR:$VENDOR/test-json-20250517.jar:$VENDOR/junit.jar:$VENDOR/hamcrest.jar" \
             org.junit.runner.JUnitCore hx.PlayInfoInterceptorTest
+        bash "$ROOT/toolchain/setup_test_xml.sh" "$VENDOR"
+        TEST_XML_JAR="$VENDOR/test-kxml2-8ab5962-xmlpull-0856763.jar"
+        TEST_BRIDGES="$WORK/classes/test-android-bridges"
+        rm -rf "$TEST_BRIDGES" && mkdir -p "$TEST_BRIDGES"
+        "$JAVA" -jar "$ECJ" -source 8 -target 8 -proc:none -nowarn \
+            -classpath "$ANDROID_JAR:$TEST_XML_JAR" -d "$TEST_BRIDGES" \
+            "$ROOT/toolchain/test_support/android/util/Log.java" "$ROOT/toolchain/test_support/android/util/Xml.java"
+        # Real HTTP, JSON, XML and fragmented-MP4 data; only Android logging/XML entry points are bridged.
+        "$JAVA" -cp "$TEST_BRIDGES:$TEST_CLASSES:$MAIN_CLASSES:$TEST_HTTP_JAR:$VENDOR/test-json-20250517.jar:$TEST_XML_JAR:$CLASSPATH_JAR:$VENDOR/kotlin-stdlib.jar:$VENDOR/junit.jar:$VENDOR/hamcrest.jar:$ANDROID_JAR" \
+            org.junit.runner.JUnitCore hx.DownloadResourceMetadataTest hx.DownloadTransportTest
+        PYTHONDONTWRITEBYTECODE=1 python3 "$ROOT/toolchain/test_download_probe_dex.py" "$BASE_APK"
         python3 "$ROOT/toolchain/test_history_sql.py" "$JAVA" \
             "$TEST_CLASSES:$MAIN_CLASSES:$VENDOR/test-json-20250517.jar:$CLASSPATH_JAR:$VENDOR/kotlin-stdlib.jar:$ANDROID_JAR"
         python3 "$ROOT/toolchain/test_publish_apk.py"

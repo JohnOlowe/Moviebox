@@ -55,8 +55,10 @@ The generated README at the published tip records the exact APK SHA-256 and sour
 
 See [`HISTORY_RECOVERY.md`](HISTORY_RECOVERY.md) for the history implementation and
 on-device acceptance checklist. See [`CRASH_FIX.md`](CRASH_FIX.md) for the play-info
-recursion fix from `moviebox_log2.txt`. The suite now includes 46 existing Java tests,
-10 real-OkHttp interceptor tests, 6 SQLite tests, and 6 Git-publication tests. It includes:
+recursion fix from `moviebox_log2.txt`. See [`DOWNLOAD_FIX.md`](DOWNLOAD_FIX.md) for
+quality-popup metadata and the empty/one-byte download fix, including decoded MP4
+regression outputs. The suite now runs **93 tests**, covering existing Java behavior,
+real HTTP/MP4 transfers, native probe bytecode, SQLite, and APK publication. It includes:
 
 - Quality-specific native resource identities for verified history.
 - Actual per-episode catalog sizes and highest available series quality.

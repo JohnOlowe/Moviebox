@@ -654,6 +654,14 @@ def patch_classes8(path: str) -> None:
     #        - cu[159..182]: log the exception via Llg/a$a;->i (using v11 so v13 is preserved)
     #          and call this.c(v13, v6, v7) (v6:v7 = 0L) so size is set to 0L on error
     dfit_d = 0x9ABD98 + 16
+    # File-info is explicitly HEAD. GET bytes=0- is a real full-body transfer and must
+    # never be guessed to be a probe in DashServer. The downloader interceptor normalizes
+    # HEAD Content-Length for this native body.contentLength() consumer, and falls back to
+    # a one-byte GET probe only when a remote origin does not support HEAD.
+    # Reuse existing HEAD string (0x1fa5) and Request.Builder.method(String, RequestBody)
+    # method reference (0xf2f2); no method table/index changes or try-range relocation.
+    assert struct.unpack_from("<7H", buf, dfit_d + 94 * 2) == (0x0A1A, 0x57C9, 0x0B1A, 0x6934, 0x306E, 0xF2ED, 0x0BA9)
+    struct.pack_into("<7H", buf, dfit_d + 94 * 2, 0x0A1A, 0x1FA5, 0x0B12, 0x0000, 0x306E, 0xF2F2, 0x0BA9)
     assert struct.unpack_from("<H", buf, dfit_d + 125 * 2)[0] == 0x1428
     assert struct.unpack_from("<H", buf, dfit_d + 137 * 2)[0] == 0x0D0D
     assert struct.unpack_from("<2H", buf, dfit_d + 159 * 2) == (0x0862, 0x6D81)

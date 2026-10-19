@@ -115,7 +115,27 @@ public final class DashServer {
                 + "&ep=" + ep
                 + "&res=" + resolution
                 + "&size=" + size
-                + "&origin=" + encode(originUrl);
+                + "&origin=" + encode(unwrapOrigin(originUrl));
+    }
+
+    public static long knownLength(String subjectId, int se, int ep, int resolution) {
+        DashFile cached = sessions.get(subjectId + ":" + se + ":" + ep + ":" + resolution);
+        return cached != null && cached.length > 1 && matchesExpectedDuration(subjectId, cached) ? cached.length : 0L;
+    }
+
+    /** Never nest a loopback URL as another loopback server's fallback origin. */
+    static String unwrapOrigin(String origin) {
+        String value = origin == null ? "" : origin;
+        for (int i = 0; i < 5; i++) {
+            try {
+                java.net.URI uri = new java.net.URI(value);
+                if (!"127.0.0.1".equals(uri.getHost()) && !"localhost".equals(uri.getHost()) && !"::1".equals(uri.getHost())) return value;
+                String next = parseQuery(uri.getRawQuery() == null ? "" : uri.getRawQuery()).get("origin");
+                if (next == null || next.equals(value)) return "";
+                value = next;
+            } catch (Exception e) { return value; }
+        }
+        return "";
     }
 
     public static long probeExactLength(String subjectId, int se, int ep, int resolution) {
@@ -124,7 +144,8 @@ public final class DashServer {
             if (cleanSid == null || cleanSid.isEmpty() || cleanSid.startsWith("ported_")) {
                 return 0L;
             }
-            DashFile file = getOrOpen(cleanSid, se, ep, resolution > 0 ? resolution : 720);
+            if (resolution <= 0 || se < 0 || ep < 0) return 0L;
+            DashFile file = getOrOpen(cleanSid, se, ep, resolution);
             return file != null && file.length > 0 ? file.length : 0L;
         } catch (Throwable t) {
             return 0L;
@@ -132,7 +153,8 @@ public final class DashServer {
     }
 
     public static boolean isPlaceholderUrl(String url) {
-        if (url == null || url.isEmpty()) return true;
+        url = unwrapOrigin(url).toLowerCase(Locale.ROOT);
+        if (url.isEmpty()) return true;
         return url.contains("b164fbfb4347792950bdfbfb563d39d9")
                 || url.contains("1c7de0bd3393702d9191801f15f88f8d")
                 || url.contains("9a0461bc39da389663bf3dbb17091d3f")
@@ -200,6 +222,7 @@ public final class DashServer {
                     } catch (Throwable t) {
                         logE("DashServer direct interceptor error", t);
                     }
+                    if ("HEAD".equalsIgnoreCase(req.method())) return probeRemote(chain, req);
                     return chain.proceed(req);
                 }
             });
@@ -216,56 +239,98 @@ public final class DashServer {
         int se = parseIntOr(q.get("se"), 0);
         int ep = parseIntOr(q.get("ep"), 0);
         int res = parseIntOr(q.get("res"), 0);
-        if (res <= 0) res = 720;
+
         long originSize = parseLongOr(q.get("size"), 0);
-        String origin = q.get("origin");
-        if (subjectId == null || subjectId.isEmpty()) {
+        String origin = unwrapOrigin(q.get("origin"));
+        if (subjectId == null || subjectId.isEmpty() || res <= 0 || se < 0 || ep < 0) {
             return createEmptyResponse(req, 400, "Bad Request", 0L);
         }
 
         String rangeHeader = req.header("Range");
         boolean isHead = "HEAD".equalsIgnoreCase(req.method());
+        if (!isHead && !"GET".equalsIgnoreCase(req.method())) return createEmptyResponse(req, 405, "Method Not Allowed", 0L);
 
         DashFile file;
         try {
             file = getOrOpen(subjectId, se, ep, res);
         } catch (Throwable dashErr) {
             long probed = probeOriginSize(origin, originSize);
-            if (probed > 0) {
-                return chain.proceed(req);
+            if (probed > 1) {
+                if (isHead) return createEmptyResponse(req, 200, "OK", probed);
+                HttpByteRange wanted = HttpByteRange.parse(rangeHeader, probed, false);
+                if (wanted == null) return unsatisfied(req, probed);
+                Request.Builder originRequest = new Request.Builder().url(origin).header("Accept-Encoding", "identity");
+                if (rangeHeader != null) originRequest.header("Range", rangeHeader);
+                Response response = chain.proceed(originRequest.build());
+                if (validOriginResponse(response, wanted)) return response.newBuilder().request(req).build();
+                response.close();
+                return createEmptyResponse(req, 502, "Invalid origin range", 0L);
             }
             logE("DashServer direct open failed for " + subjectId, dashErr);
             return createEmptyResponse(req, 503, "Service Unavailable", 0L);
         }
 
         long total = file.length;
-        if (total <= 0) {
-            return createEmptyResponse(req, 502, "Empty DASH stream", 0L);
-        }
+        if (total <= 1) return createEmptyResponse(req, 502, "Empty DASH stream", 0L);
+        HttpByteRange range = HttpByteRange.parse(rangeHeader, total, isHead);
+        if (range == null) return unsatisfied(req, total);
+        // Only HEAD is bodyless. GET bytes=0- must work for both players and download workers.
+        InputStream stream = isHead ? new ByteArrayInputStream(new byte[0]) : lazyRange(file, range.start, range.end);
+        return createStreamResponse(req, range, stream);
+    }
 
-        long start = 0;
-        long end = total - 1;
-        if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
-            String spec = rangeHeader.substring("bytes=".length()).trim();
-            int dash = spec.indexOf('-');
-            if (dash > 0) {
-                start = parseLongOr(spec.substring(0, dash).trim(), 0L);
-                String endStr = spec.substring(dash + 1).trim();
-                if (!endStr.isEmpty()) {
-                    end = Math.min(parseLongOr(endStr, total - 1), total - 1);
-                }
+    private static InputStream lazyRange(final DashFile file, final long start, final long end) {
+        return new InputStream() {
+            private InputStream opened;
+            private boolean closed;
+            private InputStream stream() throws IOException {
+                if (closed) throw new IOException("stream closed");
+                if (opened == null) opened = file.openRangeStream(start, end);
+                return opened;
             }
-        }
-        if (start < 0 || start >= total || end < start) {
-            return createEmptyResponse(req, 416, "Range Not Satisfiable", 0L);
-        }
+            @Override public int read() throws IOException { return stream().read(); }
+            @Override public int read(byte[] b, int off, int len) throws IOException { return stream().read(b, off, len); }
+            @Override public void close() throws IOException { closed = true; if (opened != null) opened.close(); }
+        };
+    }
 
-        final long length = end - start + 1;
-        boolean isSizeProbe = isHead || (rangeHeader != null && "bytes=0-".equalsIgnoreCase(rangeHeader.trim()));
-        final InputStream stream = isSizeProbe
-                ? new ByteArrayInputStream(new byte[0])
-                : file.openRangeStream(start, end);
-        return createStreamResponse(req, start, end, total, length, stream);
+    private static Response unsatisfied(Request req, long total) {
+        return createEmptyResponse(req, 416, "Range Not Satisfiable", 0L).newBuilder()
+                .header("Content-Range", "bytes */" + total).build();
+    }
+
+    /** DownloadFileInfoTask reads body.contentLength(), even on HEAD, instead of the header. */
+    private static Response probeRemote(Interceptor.Chain chain, Request req) {
+        Response response = null;
+        try {
+            response = chain.proceed(req);
+            long total = parseLongOr(response.header("Content-Length"), -1);
+            int code = response.code();
+            if (code >= 200 && code < 300 && total > 1) {
+                return createEmptyResponse(req, 200, "OK", total);
+            }
+            if (code != 403 && code != 405 && code != 501 && (code < 200 || code >= 300)) {
+                return createEmptyResponse(req, code, "Size probe failed", 0L);
+            }
+            response.close();
+            response = chain.proceed(req.newBuilder().get().header("Range", "bytes=0-0")
+                    .header("Accept-Encoding", "identity").header("Cache-Control", "no-cache").build());
+            // A one-byte 206 is not a one-byte movie. Require its complete-object Content-Range.
+            total = response.code() == 206 ? HttpByteRange.totalFromContentRange(response.header("Content-Range"))
+                    : response.code() == 200 ? parseLongOr(response.header("Content-Length"), -1) : -1;
+            return total > 1 ? createEmptyResponse(req, 200, "OK", total)
+                    : createEmptyResponse(req, 502, "Unknown file size", 0L);
+        } catch (Throwable e) {
+            return createEmptyResponse(req, 503, "Size probe unavailable", 0L);
+        } finally { if (response != null) response.close(); }
+    }
+
+    private static boolean validOriginResponse(Response response, HttpByteRange wanted) {
+        if (response.body() == null) return false;
+        long length = response.body().contentLength();
+        if (length >= 0 && length != wanted.length()) return false;
+        return wanted.partial ? response.code() == 206 && wanted.matchesContentRange(response.header("Content-Range"))
+                : response.code() == 200 || response.code() == 206 && wanted.matchesContentRange(response.header("Content-Range"));
     }
 
     private static Response createEmptyResponse(Request req, int code, String message, final long contentLength) {
@@ -298,7 +363,7 @@ public final class DashServer {
     }
 
     private static Response createStreamResponse(
-            Request req, long start, long end, long total, final long length, final InputStream stream) {
+            Request req, final HttpByteRange range, final InputStream stream) {
         final MediaType videoMp4 = MediaType.parse("video/mp4");
         final BufferedSource directSource = wrapDirectSource(stream);
         ResponseBody body = new ResponseBody() {
@@ -309,7 +374,7 @@ public final class DashServer {
 
             @Override
             public long contentLength() {
-                return length;
+                return range.length();
             }
 
             @Override
@@ -317,17 +382,17 @@ public final class DashServer {
                 return directSource;
             }
         };
-        return new Response.Builder()
+        Response.Builder builder = new Response.Builder()
                 .request(req)
                 .protocol(Protocol.HTTP_1_1)
-                .code(206)
-                .message("Partial Content")
+                .code(range.partial ? 206 : 200)
+                .message(range.partial ? "Partial Content" : "OK")
                 .header("Content-Type", "video/mp4")
                 .header("Accept-Ranges", "bytes")
-                .header("Content-Length", String.valueOf(length))
-                .header("Content-Range", "bytes " + start + "-" + end + "/" + total)
-                .body(body)
-                .build();
+                .header("Content-Length", String.valueOf(range.length()))
+                .body(body);
+        if (range.partial) builder.header("Content-Range", range.contentRange());
+        return builder.build();
     }
 
     private static BufferedSource wrapDirectSource(final InputStream stream) {
@@ -417,13 +482,10 @@ public final class DashServer {
             String rawTarget = reqLine.substring(sp1 + 1, sp2);
 
             String rangeHeader = null;
-            String userAgent = null;
             for (int i = 1; i < lines.length; i++) {
                 String line = lines[i];
                 if (line.regionMatches(true, 0, "Range:", 0, 6)) {
                     rangeHeader = line.substring(6).trim();
-                } else if (line.regionMatches(true, 0, "User-Agent:", 0, 11)) {
-                    userAgent = line.substring(11).trim();
                 }
             }
 
@@ -437,10 +499,10 @@ public final class DashServer {
             int se = parseIntOr(q.get("se"), 0);
             int ep = parseIntOr(q.get("ep"), 0);
             int res = parseIntOr(q.get("res"), 0);
-            if (res <= 0) res = 720;
+
             long originSize = parseLongOr(q.get("size"), 0);
-            String origin = q.get("origin");
-            if (subjectId == null || subjectId.isEmpty()) {
+            String origin = unwrapOrigin(q.get("origin"));
+            if (subjectId == null || subjectId.isEmpty() || res <= 0 || se < 0 || ep < 0) {
                 sendStatus(out, 400, "Bad Request");
                 return;
             }
@@ -461,43 +523,19 @@ public final class DashServer {
                 throw dashErr;
             }
             long total = file.length;
-            if (total <= 0) {
-                sendStatus(out, 502, "Empty DASH stream");
+            if (total <= 1) { sendStatus(out, 502, "Empty DASH stream"); return; }
+            HttpByteRange range = HttpByteRange.parse(rangeHeader, total, isHead);
+            if (range == null) {
+                sendHeaders(out, "416 Range Not Satisfiable", "Content-Range: bytes */" + total,
+                        "Content-Length: 0", "Connection: close");
                 return;
             }
-
-            long start = 0;
-            long end = total - 1;
-            if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
-                String spec = rangeHeader.substring("bytes=".length()).trim();
-                int dash = spec.indexOf('-');
-                if (dash > 0) {
-                    start = Long.parseLong(spec.substring(0, dash).trim());
-                    String endStr = spec.substring(dash + 1).trim();
-                    if (!endStr.isEmpty()) {
-                        end = Math.min(Long.parseLong(endStr), total - 1);
-                    }
-                }
-            }
-            if (start < 0 || start >= total || end < start) {
-                sendHeaders(out, "416 Range Not Satisfiable",
-                        "Content-Range: bytes */" + total,
-                        "Content-Length: 0",
-                        "Connection: close");
-                return;
-            }
-            long length = end - start + 1;
-            sendHeaders(out, "206 Partial Content",
-                    "Content-Type: video/mp4",
-                    "Accept-Ranges: bytes",
-                    "Content-Length: " + length,
-                    "Content-Range: bytes " + start + "-" + end + "/" + total,
-                    "Connection: close");
-            boolean isSizeProbe = "bytes=0-".equalsIgnoreCase(rangeHeader)
-                    && userAgent != null && userAgent.startsWith("okhttp/");
-            if (!isHead && !isSizeProbe) {
-                file.write(out, start, end);
-            }
+            java.util.List<String> headers = new java.util.ArrayList<String>();
+            headers.add("Content-Type: video/mp4"); headers.add("Accept-Ranges: bytes");
+            headers.add("Content-Length: " + range.length()); headers.add("Connection: close");
+            if (range.partial) headers.add("Content-Range: " + range.contentRange());
+            sendHeaders(out, range.partial ? "206 Partial Content" : "200 OK", headers.toArray(new String[0]));
+            if (!isHead) file.write(out, range.start, range.end);
             out.flush();
         } catch (SocketException ignored) {
             // Peer closed the socket (pause, seek, range split).
@@ -529,7 +567,8 @@ public final class DashServer {
             throws Exception {
         String key = subjectId + ":" + se + ":" + ep + ":" + resolution;
         DashFile cached = sessions.get(key);
-        if (cached != null) return cached;
+        if (cached != null && matchesExpectedDuration(subjectId, cached)) return cached;
+        if (cached != null) sessions.remove(key, cached);
 
         Object newLock = new Object();
         Object existing = locks.putIfAbsent(key, newLock);
@@ -537,7 +576,7 @@ public final class DashServer {
         try {
             synchronized (lock) {
                 cached = sessions.get(key);
-                if (cached != null) return cached;
+                if (cached != null && matchesExpectedDuration(subjectId, cached)) return cached;
 
                 final CloudFrontPlayInfoClient.PlayInfo info =
                         CloudFrontPlayInfoClient.fetch(subjectId, se, ep, resolution);
@@ -569,12 +608,20 @@ public final class DashServer {
                         return currentCookie;
                     }
                 });
+                if (!matchesExpectedDuration(subjectId, opened)) {
+                    throw new IOException("DASH duration does not match the selected movie");
+                }
                 sessions.put(key, opened);
                 return opened;
             }
         } finally {
             locks.remove(key, lock);
         }
+    }
+
+    private static boolean matchesExpectedDuration(String subjectId, DashFile file) {
+        long expected = DownloadResourceMetadata.expectedDuration(subjectId);
+        return expected <= 60 || file.durationSeconds <= 0 || file.durationSeconds >= expected * 0.8;
     }
 
     private static void logI(String msg) {
@@ -600,11 +647,8 @@ public final class DashServer {
             conn.setRequestProperty("Range", "bytes=0-0");
             int code = conn.getResponseCode();
             if (code != 200 && code != 206) return -1;
-            String cr = conn.getHeaderField("Content-Range");
-            if (cr == null) return -1;
-            int slash = cr.lastIndexOf('/');
-            if (slash < 0) return -1;
-            long actual = Long.parseLong(cr.substring(slash + 1).trim());
+            long actual = code == 206 ? HttpByteRange.totalFromContentRange(conn.getHeaderField("Content-Range"))
+                    : conn.getContentLengthLong();
             if (actual < MIN_VALID_VIDEO_BYTES) return -1;
             return (originSize <= 0 || actual * 2 >= originSize) ? actual : -1;
         } catch (Throwable t) {
@@ -616,44 +660,44 @@ public final class DashServer {
 
     private static void proxyOrigin(
             String origin, String rangeHeader, long total, OutputStream out, boolean isHead) throws IOException {
+        HttpByteRange range = HttpByteRange.parse(rangeHeader, total, isHead);
+        if (range == null) {
+            sendHeaders(out, "416 Range Not Satisfiable", "Content-Range: bytes */" + total,
+                    "Content-Length: 0", "Connection: close"); return;
+        }
+        if (isHead) {
+            sendHeaders(out, "200 OK", "Content-Type: video/mp4", "Content-Length: " + total,
+                    "Accept-Ranges: bytes", "Connection: close"); return;
+        }
         HttpURLConnection conn = (HttpURLConnection) new URL(origin).openConnection();
         conn.setInstanceFollowRedirects(true);
-        conn.setConnectTimeout(15_000);
-        conn.setReadTimeout(30_000);
+        conn.setConnectTimeout(15_000); conn.setReadTimeout(30_000);
+        conn.setRequestProperty("Accept-Encoding", "identity");
         if (rangeHeader != null) conn.setRequestProperty("Range", rangeHeader);
         try {
             int code = conn.getResponseCode();
-            if (code != 200 && code != 206) {
-                sendStatus(out, code > 0 ? code : 502, "Origin error");
-                return;
-            }
             long len = conn.getContentLengthLong();
-            String cr = conn.getHeaderField("Content-Range");
-            StringBuilder sb = new StringBuilder(192);
-            sb.append("HTTP/1.1 ").append(code == 206 ? "206 Partial Content" : "200 OK").append("\r\n");
-            sb.append("Content-Type: video/mp4\r\n");
-            sb.append("Accept-Ranges: bytes\r\n");
-            if (len >= 0) sb.append("Content-Length: ").append(len).append("\r\n");
-            if (cr != null) sb.append("Content-Range: ").append(cr).append("\r\n");
-            else if (code == 200 && total > 0) {
-                sb.append("Content-Range: bytes 0-").append(total - 1).append('/').append(total).append("\r\n");
+            boolean valid = range.partial ? code == 206 && range.matchesContentRange(conn.getHeaderField("Content-Range"))
+                    : code == 200 || code == 206 && range.matchesContentRange(conn.getHeaderField("Content-Range"));
+            if (!valid || (len >= 0 && len != range.length())) {
+                sendStatus(out, 502, "Invalid origin range"); return;
             }
-            sb.append("Connection: close\r\n\r\n");
-            out.write(sb.toString().getBytes(StandardCharsets.ISO_8859_1));
-            out.flush();
-            if (!isHead) {
-                try (InputStream in = conn.getInputStream()) {
-                    byte[] buf = new byte[COPY_BUF_SIZE];
-                    int n;
-                    while ((n = in.read(buf)) > 0) {
-                        out.write(buf, 0, n);
-                    }
+            java.util.List<String> headers = new java.util.ArrayList<String>();
+            headers.add("Content-Type: video/mp4"); headers.add("Accept-Ranges: bytes");
+            headers.add("Content-Length: " + range.length()); headers.add("Connection: close");
+            if (range.partial) headers.add("Content-Range: " + range.contentRange());
+            sendHeaders(out, range.partial ? "206 Partial Content" : "200 OK", headers.toArray(new String[0]));
+            try (InputStream in = conn.getInputStream()) {
+                byte[] buf = new byte[COPY_BUF_SIZE];
+                long remaining = range.length();
+                while (remaining > 0) {
+                    int n = in.read(buf, 0, (int) Math.min(buf.length, remaining));
+                    if (n < 0) throw new IOException("Origin body ended before its advertised file size");
+                    out.write(buf, 0, n); remaining -= n;
                 }
             }
             out.flush();
-        } finally {
-            conn.disconnect();
-        }
+        } finally { conn.disconnect(); }
     }
 
     private static Map<String, String> parseQuery(String qs) {

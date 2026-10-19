@@ -207,26 +207,9 @@ public final class CloudFrontPlayInfoClient {
 
     public static PlayInfo fetch(String subjectId, int se, int ep, int targetResolution) {
         subjectId = stripRankSuffix(subjectId);
-        PlayInfo info = fetchOnce(subjectId, se, ep, targetResolution);
-        if (info != null) return info;
-        if (se > 0 || ep > 0) {
-            // Fallback if a multi-file entry was matched to a standalone Movie (se=0, ep=0)
-            info = fetchOnce(subjectId, 0, 0, targetResolution);
-            if (info != null) return info;
-            if (se == 1 && ep > 1) {
-                info = fetchOnce(subjectId, 1, 1, targetResolution);
-                if (info != null) return info;
-            }
-            if (se == 1) {
-                info = fetchOnce(subjectId, 2, ep > 0 ? ep : 1, targetResolution);
-                if (info != null) return info;
-            }
-        } else {
-            // Fallback if a single-file entry (se=0, ep=0) was matched to a TV Series (se=1, ep=1)
-            info = fetchOnce(subjectId, 1, 1, targetResolution);
-            if (info != null) return info;
-        }
-        return null;
+        // Coordinates come from the selected catalog resource. A failed episode is not the
+        // movie, pilot, or another season; silently substituting one downloads the wrong file.
+        return fetchOnce(subjectId, se, ep, targetResolution);
     }
 
     private static PlayInfo fetchOnce(String subjectId, int se, int ep, int targetResolution) {
@@ -267,17 +250,7 @@ public final class CloudFrontPlayInfoClient {
     }
 
     public static String fetchRawV2(String subjectId, int se, int ep) {
-        subjectId = stripRankSuffix(subjectId);
-        String raw = fetchRawV2Once(subjectId, se, ep);
-        if (raw != null && raw.contains("signCookie")) return raw;
-        if (se > 0 || ep > 0) {
-            String fb = fetchRawV2Once(subjectId, 0, 0);
-            if (fb != null && fb.contains("signCookie")) return fb;
-        } else {
-            String fb = fetchRawV2Once(subjectId, 1, 1);
-            if (fb != null && fb.contains("signCookie")) return fb;
-        }
-        return raw;
+        return fetchRawV2Once(stripRankSuffix(subjectId), se, ep);
     }
 
     private static String fetchRawV2Once(String subjectId, int se, int ep) {
@@ -355,6 +328,7 @@ public final class CloudFrontPlayInfoClient {
                             bytes.write(buf, 0, n);
                         }
                         String body = new String(bytes.toByteArray(), StandardCharsets.UTF_8);
+                        DownloadResourceMetadata.observeSubject(body, subjectId);
                         FileNameHelper.inspectJson(body, subjectId);
                         JSONObject va = extractCleanTrailerAddress(body);
                         if (va != null) {
@@ -378,6 +352,7 @@ public final class CloudFrontPlayInfoClient {
             try {
                 String token = getVisitorToken(host);
                 String body = sendSignedRequest("GET", host, pathAndQuery, null, token);
+                DownloadResourceMetadata.observeSubject(body, subjectId);
                 FileNameHelper.inspectJson(body, subjectId);
                 JSONObject va = extractCleanTrailerAddress(body);
                 if (va != null) {
@@ -748,8 +723,7 @@ public final class CloudFrontPlayInfoClient {
             String cookie = s.optString("signCookie", "");
             if (AppPatch.extractCookiePrefixUrl(cookie) == null) continue;
             int res = parseBestResolution(s.optString("resolutions", ""), targetResolution);
-            if (res <= 0) continue;
-            int diff = targetResolution > 0 ? Math.abs(res - targetResolution) : 0;
+            int diff = res <= 0 ? Integer.MAX_VALUE / 2 : targetResolution > 0 ? Math.abs(res - targetResolution) : 0;
             if (diff < bestDiff) {
                 bestDiff = diff;
                 chosen = s;
@@ -764,15 +738,12 @@ public final class CloudFrontPlayInfoClient {
         if (mpdUrl == null) return null;
 
         int res = chosenRes > 0 ? chosenRes : parseBestResolution(chosen.optString("resolutions", ""), targetResolution);
-        if (targetResolution > 0 && res <= 0) {
-            res = targetResolution;
-        }
         long duration = parseLongOr(chosen.optString("duration", "0"), 0L);
         return new PlayInfo(mpdUrl, cookie, res, duration);
     }
 
     static int parseBestResolution(String s, int targetResolution) {
-        if (s == null || s.isEmpty()) return targetResolution > 0 ? targetResolution : 0;
+        if (s == null || s.isEmpty()) return 0;
         String[] parts = s.split(",");
         int best = 0;
         int bestDiff = Integer.MAX_VALUE;
@@ -793,7 +764,7 @@ public final class CloudFrontPlayInfoClient {
                 }
             } catch (NumberFormatException ignored) {}
         }
-        return best > 0 ? best : (targetResolution > 0 ? targetResolution : 0);
+        return best;
     }
 
     private static int parseResolution(String s) {
@@ -1170,6 +1141,7 @@ public final class CloudFrontPlayInfoClient {
                     ResponseBody rb = resp.body();
                     if (resp.isSuccessful() && rb != null) {
                         String body = rb.string();
+                        DownloadResourceMetadata.observeSubject(body, subjectId);
                         FileNameHelper.inspectJson(body, subjectId);
                         JSONObject va = extractCleanTrailerAddress(body);
                         if (va != null) {
@@ -1216,6 +1188,7 @@ public final class CloudFrontPlayInfoClient {
                             bytes.write(buf, 0, n);
                         }
                         String body = new String(bytes.toByteArray(), StandardCharsets.UTF_8);
+                        DownloadResourceMetadata.observeSubject(body, subjectId);
                         FileNameHelper.inspectJson(body, subjectId);
                         JSONObject va = extractCleanTrailerAddress(body);
                         if (va != null) {
@@ -1241,6 +1214,7 @@ public final class CloudFrontPlayInfoClient {
             try {
                 String token = getVisitorToken(host);
                 String body = sendSignedRequest("GET", host, pathAndQuery, null, token);
+                DownloadResourceMetadata.observeSubject(body, subjectId);
                 FileNameHelper.inspectJson(body, subjectId);
                 JSONObject va = extractCleanTrailerAddress(body);
                 if (va != null) {
@@ -1289,6 +1263,7 @@ public final class CloudFrontPlayInfoClient {
                     ResponseBody body = resp.body();
                     if (resp.isSuccessful() && body != null) {
                         String str = body.string();
+                        DownloadResourceMetadata.observeSubject(str, subjectId);
                         FileNameHelper.inspectJson(str, subjectId);
                         if (hasResourceInfoInJson(str)) {
                             return str;
@@ -1307,6 +1282,7 @@ public final class CloudFrontPlayInfoClient {
             try {
                 String token = getVisitorToken(host);
                 String body = sendSignedRequest("GET", host, pathAndQuery, null, token);
+                DownloadResourceMetadata.observeSubject(body, subjectId);
                 FileNameHelper.inspectJson(body, subjectId);
                 if (hasResourceInfoInJson(body)) {
                     return body;

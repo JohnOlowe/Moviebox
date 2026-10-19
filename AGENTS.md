@@ -9,10 +9,9 @@ built using the toolchain from [`JohnOlowe/GhostHand`](https://github.com/JohnOl
 
 ## Key Directories & Files
 
-- `app/src/main/java/` — **109 decompiled & cleaned Java source files** (all 12 classes
-  from `classes.dex`, all 3 classes from `classes10.dex`, and all 94 classes of the
-  `com.transsion.subroom` application module). Every file compiles with `0` errors
-  via `ecj.jar` and `d8.jar`.
+- `app/src/main/java/` — Recompilable application source and the `hx` integration
+  helpers. The original modules and subsequent patches compile through `ecj.jar`
+  and `d8.jar` against the original APK's API definitions.
 - `app/src/main/smali/` & `app/src/main/smali_classes10/` — Disassembled Smali
   sources for `classes.dex` and `classes10.dex`.
 - `app/src/main/res/` & `app/src/main/AndroidManifest.xml` — Full decoded Android
@@ -55,3 +54,8 @@ built using the toolchain from [`JohnOlowe/GhostHand`](https://github.com/JohnOl
    Preserve the original uploads, add regression coverage, test, commit, push, and publish
    the repaired APK using this workflow. Ask only when the intended change is genuinely
    ambiguous; do not make unrelated changes. This is not a background GitHub watcher.
+7. **Test download bytes, not only labels:** For playback/download changes, run the
+   real HTTP/MP4 fixture suite as well as existing tests. Check parent/query quality
+   inheritance, per-file sizes, complete GET bodies, explicit HEAD probes, and resume
+   ranges. A one-byte partial probe is never evidence of a one-byte movie. Never
+   silently substitute another episode or a lower-quality notice clip.

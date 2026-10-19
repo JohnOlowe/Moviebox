@@ -29,6 +29,15 @@ public final class AppPatch {
     private static final String URL_PREFIX = "URLPrefix=";
     private static final AtomicBoolean INSTALLED = new AtomicBoolean(false);
 
+    private static final DownloadResourceMetadata.Routes DOWNLOAD_ROUTES = new DownloadResourceMetadata.Routes() {
+        @Override public long knownLength(String sid, int se, int ep, int quality) {
+            return DashServer.knownLength(sid, se, ep, quality);
+        }
+        @Override public String url(String sid, int se, int ep, int quality, long size, String origin) {
+            return DashServer.buildUrl(sid, se, ep, quality, size, origin);
+        }
+    };
+
     private interface BodyRewriter {
         String rewrite(String body);
     }
@@ -185,6 +194,7 @@ public final class AppPatch {
             MediaType contentType = body.contentType();
             String raw = body.string();
             if (isSearch) {
+                DownloadResourceMetadata.observeSubject(raw, "");
                 try {
                     DownloadHistoryManager.recordLiveSearchResponse(raw);
                 } catch (Throwable ignored) {}
@@ -200,7 +210,7 @@ public final class AppPatch {
                 out = rewriteResourceList(req, raw);
                 if (req.tag() != CloudFrontPlayInfoClient.HISTORY_RESOURCE_REQUEST) {
                     try {
-                        DownloadHistoryManager.observeCatalogResources(req.url().queryParameter("subjectId"), raw);
+                        DownloadHistoryManager.observeCatalogResources(req.url().queryParameter("subjectId"), out != null ? out : raw);
                     } catch (Throwable t) {
                         logE("Could not reconcile history with native resource response", t);
                     }
@@ -318,14 +328,16 @@ public final class AppPatch {
                 FileNameHelper.inspectJson(body, subjectId);
                 CloudFrontPlayInfoClient.ensureSubjectMetadata(subjectId);
             }
-            JSONArray list = data.optJSONArray("list");
-            int routed = 0;
-            if (!subjectId.isEmpty() && list != null) {
-                for (int i = 0; i < list.length(); i++) {
-                    JSONObject item = list.optJSONObject(i);
-                    if (item != null && route(subjectId, item)) routed++;
-                }
+            int quality = req != null ? parseIntOr(req.url().queryParameter("resolution"), 0) : 0;
+            int season = req != null ? parseIntOr(req.url().queryParameter("se"), -1) : -1;
+            int episode = req != null ? parseIntOr(req.url().queryParameter("ep"), -1) : -1;
+            if (req != null && episode < 0) {
+                int from = parseIntOr(req.url().queryParameter("epFrom"), -1);
+                int to = parseIntOr(req.url().queryParameter("epTo"), -1);
+                if (from >= 0 && from == to) episode = from;
             }
+            int routed = subjectId.isEmpty() ? 0 : DownloadResourceMetadata.rewriteResources(
+                    data, subjectId, quality, season, episode, DOWNLOAD_ROUTES);
             routed += rewriteSubjectDetectorsObject(data, subjectId);
             logI("resource list " + subjectId + ": routed " + routed + " items");
             return routed > 0 ? root.toString() : body;
@@ -342,6 +354,7 @@ public final class AppPatch {
     public static String rewriteSubjectResponse(Request req, String body) {
         try {
             String defaultSubjectId = req != null ? req.url().queryParameter("subjectId") : "";
+            DownloadResourceMetadata.observeSubject(body, defaultSubjectId);
             FileNameHelper.inspectJson(body, defaultSubjectId);
             if (body == null || (!body.contains("resourceDetectors") && !body.contains("trailer"))) {
                 return body;
@@ -403,29 +416,33 @@ public final class AppPatch {
                 JSONObject det = detectors.optJSONObject(i);
                 if (det == null) continue;
                 JSONArray resList = det.optJSONArray("resolutionList");
-                int defaultRes = det.optInt("resolution", 720);
-                if (defaultRes <= 0) defaultRes = 720;
-                long defaultSize = det.optLong("totalSize", det.optLong("firstSize", 0L));
+                int defaultRes = det.optInt("resolution", 0);
+                long defaultSize = det.optLong("firstSize", 0L);
+                String selectedId = det.optString("resourceId", "");
+                int kind = obj.optInt("subjectType", DownloadResourceMetadata.subjectType(subjectId));
+                int se = det.optInt("se", kind == 1 || det.optInt("type", -1) == 0 ? 0 : -1);
+                int ep = det.optInt("ep", kind == 1 || det.optInt("type", -1) == 0 ? 0 : -1);
                 if (resList != null) {
                     for (int j = 0; j < resList.length(); j++) {
                         JSONObject r = resList.optJSONObject(j);
                         if (r == null) continue;
-                        if (route(subjectId, r)) {
-                            total++;
-                            int rRes = r.optInt("resolution", 0);
-                            if (rRes > 0) defaultRes = rRes;
-                            long rSize = r.optLong("size", 0L);
-                            if (rSize > 0) defaultSize = rSize;
+                        total += DownloadResourceMetadata.routeItem(subjectId, r, defaultRes, se, ep, DOWNLOAD_ROUTES);
+                        // A detector must follow its own selected resource, not the last variant in the list.
+                        boolean selected = !selectedId.isEmpty() && selectedId.equals(r.optString("resourceId", ""));
+                        if (selected || (selectedId.isEmpty() && defaultRes > 0 && defaultRes == r.optInt("resolution", 0))
+                                || (selectedId.isEmpty() && defaultRes <= 0 && resList.length() == 1)) {
+                            defaultRes = r.optInt("resolution", 0);
+                            defaultSize = r.optLong("size", 0L);
+                            det.put("resourceLink", r.optString("resourceLink", ""));
+                            det.put("firstSize", defaultSize);
+                            if (kind == 1) det.put("totalSize", defaultSize);
                         }
                     }
                 }
                 String link = det.optString("resourceLink", "");
-                if (!link.isEmpty() && !link.startsWith("http://127.0.0.1:")) {
-                    try {
-                        det.put("resourceLink",
-                                DashServer.buildUrl(subjectId, 0, 0, defaultRes, defaultSize, link));
-                        total++;
-                    } catch (Throwable ignored) {}
+                if (!link.isEmpty() && defaultRes > 0 && se >= 0 && ep >= 0) {
+                    det.put("resourceLink", DashServer.buildUrl(subjectId, se, ep, defaultRes, defaultSize, link));
+                    total++;
                 }
             }
         }
@@ -441,36 +458,6 @@ public final class AppPatch {
             }
         }
         return total;
-    }
-
-    private static boolean route(String subjectId, JSONObject item) throws Exception {
-        int se = item.optInt("se", 0);
-        int ep = item.optInt("ep", 0);
-        boolean any = false;
-
-        JSONArray resolutions = item.optJSONArray("resolutions");
-        if (resolutions != null) {
-            for (int j = 0; j < resolutions.length(); j++) {
-                JSONObject r = resolutions.optJSONObject(j);
-                if (r == null) continue;
-                int res = r.optInt("resolution", 0);
-                long size = r.optLong("size", 0);
-                String link = r.optString("resourceLink", "");
-                if (res > 0 && !link.isEmpty() && !link.startsWith("http://127.0.0.1:")) {
-                    r.put("resourceLink", DashServer.buildUrl(subjectId, se, ep, res, size, link));
-                    any = true;
-                }
-            }
-        }
-
-        int res = item.optInt("resolution", 0);
-        String link = item.optString("resourceLink", "");
-        if (res > 0 && !link.isEmpty() && !link.startsWith("http://127.0.0.1:")) {
-            long size = item.optLong("size", 0);
-            item.put("resourceLink", DashServer.buildUrl(subjectId, se, ep, res, size, link));
-            any = true;
-        }
-        return any;
     }
 
     public static String extractCookiePrefixUrl(String signCookie) {

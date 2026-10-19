@@ -212,6 +212,7 @@ final class DashFile {
         String id;
         String type;
         int height;
+        int width;
         int bandwidth;
         String baseUrl;
         Template template;
@@ -360,9 +361,11 @@ final class DashFile {
     private final int readChunkBytes;
     private final int parallelReads;
     final long length;
+    final long durationSeconds;
 
-    private DashFile(CookieProvider cookies, byte[] head, Piece[] pieces, boolean unpaced) {
+    private DashFile(CookieProvider cookies, byte[] head, Piece[] pieces, boolean unpaced, long durationSeconds) {
         this.cookies = cookies;
+        this.durationSeconds = durationSeconds;
         this.head = head;
         this.pieces = pieces;
         this.readChunkBytes = unpaced ? UNPACED_READ_CHUNK_BYTES : PACED_READ_CHUNK_BYTES;
@@ -444,7 +447,7 @@ final class DashFile {
             pieces[i] = new Piece(offset, ordered.get(i), trackIds.get(i));
             offset += pieces[i].length;
         }
-        return new DashFile(cookies, head, pieces, isUnpacedCdn(manifestUrl));
+        return new DashFile(cookies, head, pieces, isUnpacedCdn(manifestUrl), Math.round(durationMs / 1000.0));
     }
 
     static boolean isUnpacedCdn(String manifestUrl) {
@@ -771,6 +774,7 @@ final class DashFile {
             String[] baseUrls = new String[MAX_MANIFEST_DEPTH];
             baseUrls[0] = manifestUrl.substring(0, manifestUrl.lastIndexOf('/') + 1);
             String setType = null;
+            int setHeight = 0, setWidth = 0, periods = 0;
             Template setTemplate = null;
             Template template = null;
             Representation representation = null;
@@ -785,17 +789,23 @@ final class DashFile {
                     if ("MPD".equals(name)) {
                         manifest.presentationSeconds =
                                 parseDurationSeconds(parser.getAttributeValue(null, "mediaPresentationDuration"));
+                    } else if ("Period".equals(name)) {
+                        if (++periods > 1) throw new IOException("Multi-period DASH requires a complete presentation, not one period");
+                        if (manifest.presentationSeconds <= 0) manifest.presentationSeconds = parseDurationSeconds(parser.getAttributeValue(null, "duration"));
                     } else if ("BaseURL".equals(name)) {
                         URL base = new URL(baseUrls[depth - 1]);
                         baseUrls[depth - 1] = new URL(base, parser.nextText().trim()).toString();
                         baseUrls[depth] = baseUrls[depth - 1];
                     } else if ("AdaptationSet".equals(name)) {
                         setType = readContentType(parser);
+                        setHeight = parseIntAttribute(parser, "height", 0);
+                        setWidth = parseIntAttribute(parser, "width", 0);
                         setTemplate = null;
                     } else if ("Representation".equals(name)) {
                         representation = new Representation();
                         representation.id = parser.getAttributeValue(null, "id");
-                        representation.height = parseIntAttribute(parser, "height", 0);
+                        representation.height = parseIntAttribute(parser, "height", setHeight);
+                        representation.width = parseIntAttribute(parser, "width", setWidth);
                         representation.bandwidth = parseIntAttribute(parser, "bandwidth", 0);
                         String ownType = readContentType(parser);
                         representation.type = ownType != null ? ownType : representation.height > 0 ? "video" : setType;
@@ -850,17 +860,22 @@ final class DashFile {
         return mime == null ? null : mime.substring(0, Math.max(mime.indexOf('/'), 0));
     }
 
-    private static Representation select(List<Representation> representations, String type, int maxHeight) {
+    private static Representation select(List<Representation> representations, String type, int quality) {
         Representation best = null;
-        Representation smallest = null;
         for (Representation candidate : representations) {
             if (!type.equals(candidate.type)) continue;
-            if (smallest == null || candidate.height < smallest.height) smallest = candidate;
-            boolean better = best == null || candidate.height > best.height
-                    || (candidate.height == best.height && candidate.bandwidth > best.bandwidth);
-            if (candidate.height <= maxHeight && better) best = candidate;
+            if ("video".equals(type) && !matchesQuality(candidate.width, candidate.height, quality)) continue;
+            if (best == null || candidate.bandwidth > best.bandwidth) best = candidate;
         }
-        return best != null ? best : smallest;
+        return best;
+    }
+
+    static boolean matchesQuality(int width, int height, int requested) {
+        if (requested <= 0 || height <= 0) return false;
+        // A 1920x800 cropped movie is 1080p, not a 720p rendition. Allow encoder padding,
+        // but never satisfy 1080p with a 480p notice clip just because it is the only track.
+        double raster = Math.max(height, width > 0 ? width * 9.0 / 16.0 : height);
+        return Math.abs(raster - requested) <= Math.max(8.0, requested * 0.01);
     }
 
     private static String initializationUrl(Representation representation) throws IOException {
@@ -868,7 +883,8 @@ final class DashFile {
         if (initialization == null) {
             throw new IOException("representation " + representation.id + " has no initialization");
         }
-        return representation.baseUrl + initialization.replace(REPRESENTATION_ID, representation.id);
+        return new URL(new URL(representation.baseUrl), initialization.replace(REPRESENTATION_ID, representation.id)
+                .replace("$Bandwidth$", String.valueOf(representation.bandwidth))).toString();
     }
 
     private static List<Segment> buildSegments(Representation representation, double presentationSeconds)
@@ -887,14 +903,24 @@ final class DashFile {
         List<Segment> segments = new ArrayList<>();
         long time = 0;
         int number = template.startNumber;
-        for (Interval interval : timeline) {
-            if (interval.duration <= 0 || interval.repeats < 0) {
+        for (int i = 0; i < timeline.size(); i++) {
+            Interval interval = timeline.get(i);
+            if (interval.duration <= 0 || interval.repeats < -1) {
                 throw new IOException("representation " + representation.id + " has an invalid segment timeline");
             }
             if (interval.startTime >= 0) time = interval.startTime;
-            for (long repeat = 0; repeat <= interval.repeats; repeat++) {
+            long repeats = interval.repeats;
+            if (repeats == -1) {
+                long until = i + 1 < timeline.size() ? timeline.get(i + 1).startTime : Math.round(presentationSeconds * template.timescale);
+                if (until <= time) throw new IOException("unbounded DASH timeline repetition");
+                repeats = (until - time - 1) / interval.duration;
+            }
+            if (repeats > 50_000 || segments.size() + repeats + 1 > 50_000) throw new IOException("DASH timeline too large");
+            for (long repeat = 0; repeat <= repeats; repeat++) {
                 Segment segment = new Segment();
-                segment.url = representation.baseUrl + resolveMediaUrl(template.media, representation.id, number++);
+                String media = resolveMediaUrl(template.media, representation.id, number++)
+                        .replace("$Time$", String.valueOf(time)).replace("$Bandwidth$", String.valueOf(representation.bandwidth));
+                segment.url = new URL(new URL(representation.baseUrl), media).toString();
                 segment.startTime = time;
                 segment.duration = interval.duration;
                 time += interval.duration;
