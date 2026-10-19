@@ -251,7 +251,7 @@ public class HistoryRecoveryTest {
                         return q==0 ? page(resource("low",0,0,480,100)) : page(resource("exact",0,0,1080,500));
                     }
                 });
-        assertTrue(r.complete);assertEquals(Arrays.asList(0,1080),requests);
+        assertTrue(r.complete);assertEquals(Collections.singletonList(1080),requests);
         assertEquals("exact",r.resources.get("0:0").resourceId);
     }
     @Test public void malformedHigherQualityMetadataCannotBecomeLowerQualityOwnership() {

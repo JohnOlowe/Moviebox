@@ -18,7 +18,6 @@ import android.text.Editable;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.util.DisplayMetrics;
-import android.util.LruCache;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -49,7 +48,6 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -73,9 +71,22 @@ public final class DownloadHistoryPortDialog {
     private static final int FILTER_PREVIEWS = 8;
 
     private static volatile Handler mainHandler;
-    private static final ExecutorService SEARCH_POOL = Executors.newCachedThreadPool();
-    private static final ExecutorService IO_POOL = Executors.newFixedThreadPool(8);
-    private static final Map<String, Bitmap> BITMAP_CACHE = new ConcurrentHashMap<String, Bitmap>();
+    private static final ExecutorService SEARCH_POOL = Executors.newFixedThreadPool(2);
+    private static final ExecutorService IO_POOL = Executors.newFixedThreadPool(2); // explicit saves / choices
+    private static final ExecutorService DETAILS_POOL = Executors.newFixedThreadPool(2);
+    private static final ExecutorService CATALOG_ACTIONS = Executors.newFixedThreadPool(2);
+    private static final ExecutorService IMAGE_POOL = Executors.newFixedThreadPool(4);
+    private static final ExecutorService MEDIA_POOL = Executors.newFixedThreadPool(2);
+    private static final HistoryMatcherCache<Bitmap> THUMB_CACHE = new HistoryMatcherCache<Bitmap>(48, 600000L);
+    private static final HistoryMatcherCache<Bitmap> FULL_IMAGE_CACHE = new HistoryMatcherCache<Bitmap>(2, 180000L);
+    private static final HistoryMatcherCache<Boolean> FAILED_IMAGES = new HistoryMatcherCache<Boolean>(64, 15000L);
+    private static final ConcurrentHashMap<Integer, Boolean> MATCH_SAVING = new ConcurrentHashMap<Integer, Boolean>();
+
+    private static boolean active(Context ctx, HistoryMatcherRequests.Operation operation) {
+        if (operation != null && operation.isCancelled()) return false;
+        Activity activity = unwrapActivity(ctx);
+        return activity == null || (!activity.isFinishing() && !activity.isDestroyed());
+    }
 
     private static Handler getMainHandler() {
         Handler h = mainHandler;
@@ -421,7 +432,11 @@ public final class DownloadHistoryPortDialog {
 
         // --- STATE & CALLBACKS ---
         final int[] currentRank = new int[]{Math.max(1, Math.min(allEntries.size(), initialRank))};
-        final int[] searchSeq = new int[]{0};
+        final java.util.concurrent.atomic.AtomicInteger searchSeq = new java.util.concurrent.atomic.AtomicInteger();
+        final HistoryMatcherRequests.Operation[] searchOperation = new HistoryMatcherRequests.Operation[1];
+        final boolean[] refreshNextSearch = new boolean[1];
+        final int[] historyLimit = new int[]{80};
+        final String[] historyFilterKey = new String[]{""};
         final boolean[] playerTracking = new boolean[]{false};
 
         final Runnable updateSeekLoop = new Runnable() {
@@ -613,75 +628,68 @@ public final class DownloadHistoryPortDialog {
         };
 
         runCatalogSearchRef[0] = new Runnable() {
-            @Override
-            public void run() {
+            @Override public void run() {
                 getMainHandler().removeCallbacks(debouncedSearchRunnable);
-                final DownloadHistoryManager.HistoryEntry entry =
-                        DownloadHistoryManager.getEntryByRank(currentRank[0]);
-                if (entry == null) return;
+                if (closed[0]) return;
+                final DownloadHistoryManager.HistoryEntry entry = DownloadHistoryManager.getEntryByRank(currentRank[0]);
                 final String query = etSearchCatalog.getText().toString().trim();
-                if (query.isEmpty()) return;
-
-                final int mySeq = ++searchSeq[0];
-                tvResultsHeader.setText("Searching MovieBox catalog for \"" + query + "\"...");
+                if (entry == null || query.isEmpty()) return;
+                if (searchOperation[0] != null) searchOperation[0].cancel();
+                final HistoryMatcherRequests.Operation operation = new HistoryMatcherRequests.Operation();
+                searchOperation[0] = operation;
+                final int mySeq = searchSeq.incrementAndGet();
+                final boolean refresh = refreshNextSearch[0]; refreshNextSearch[0] = false;
+                tvResultsHeader.setText("Searching MovieBox catalog for \"" + query + "\"…");
                 candidatesContainer.removeAllViews();
-
                 ProgressBar spinner = new ProgressBar(dialogCtx);
-                LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(
-                        dp(dialogCtx, 36), dp(dialogCtx, 36));
-                spLp.gravity = Gravity.CENTER_HORIZONTAL;
-                spLp.topMargin = dp(dialogCtx, 20);
+                LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(dp(dialogCtx, 36), dp(dialogCtx, 36));
+                spLp.gravity = Gravity.CENTER_HORIZONTAL; spLp.topMargin = dp(dialogCtx, 20);
                 candidatesContainer.addView(spinner, spLp);
-
                 SEARCH_POOL.execute(new Runnable() {
-                    @Override
-                    public void run() {
-                        String fallbackQuery = query.equalsIgnoreCase(entry.cleanTitle)
-                                ? entry.altSearchTitle
-                                : "";
-                        final List<DownloadHistoryManager.CandidateSubject> candidates =
-                                DownloadHistoryManager.searchCatalog(query, 0, fallbackQuery);
-                        if (searchSeq[0] != mySeq) return;
+                    @Override public void run() {
+                        if (operation.isCancelled()) return;
+                        String fallback = query.equalsIgnoreCase(entry.cleanTitle) ? entry.altSearchTitle : "";
+                        final HistoryMatcherCatalog.SearchResult result = HistoryMatcherCatalog.search(query, 0, fallback, operation, refresh);
+                        if (operation.isCancelled()) return;
                         getMainHandler().post(new Runnable() {
-                            @Override
-                            public void run() {
-                                if (searchSeq[0] != mySeq) return;
+                            @Override public void run() {
+                                if (operation.isCancelled() || closed[0] || searchSeq.get() != mySeq) return;
                                 candidatesContainer.removeAllViews();
+                                final List<DownloadHistoryManager.CandidateSubject> candidates = result.candidates;
                                 if (candidates.isEmpty()) {
-                                    tvResultsHeader.setText("No catalog matches found for \"" + query
-                                            + "\". Try editing the search name or mark as Removed.");
+                                    tvResultsHeader.setText(result.validResponse ? "No catalog matches found for \"" + query + "\". Try another title."
+                                            : "Catalog search did not complete. Check your connection and tap Search to retry.");
                                     return;
                                 }
-                                tvResultsHeader.setText("Found " + candidates.size()
-                                        + " candidate(s) for \"" + query
-                                        + "\" — Compare pictures, file sizes & trailers:");
-
-                                DownloadHistoryManager.MatchRecord currentMatch =
-                                        DownloadHistoryManager.getMatchRecord(entry.rank);
-                                String activeSid = currentMatch != null
-                                        ? CloudFrontPlayInfoClient.stripRankSuffix(currentMatch.subjectId)
-                                        : "";
-
-                                for (int i = 0; i < candidates.size(); i++) {
-                                    final DownloadHistoryManager.CandidateSubject cand = candidates.get(i);
-                                    boolean isSelected = activeSid != null && activeSid.equals(cand.subjectId);
-                                    View card = buildCandidateCard(
-                                            dialogCtx,
-                                            entry,
-                                            cand,
-                                            candidates.size(),
-                                            isSelected,
-                                            videoPlayerBox,
-                                            tvPlayerStatus,
-                                            videoView,
-                                            btnPlayPause,
-                                            playerTracking,
-                                            updateSeekLoop,
-                                            refreshEntryHeaderRef[0],
-                                            rebuildHistoryDrawerListRef[0],
-                                            runCatalogSearchRef[0]);
-                                    candidatesContainer.addView(card);
-                                }
+                                tvResultsHeader.setText("Found " + candidates.size() + " candidate(s) for \"" + query + "\""
+                                        + (result.cached ? " · cached" : "") + " — Compare and select:");
+                                DownloadHistoryManager.MatchRecord current = DownloadHistoryManager.getMatchRecord(entry.rank);
+                                final String activeSid = current == null ? "" : current.subjectId;
+                                final int[] shown = new int[]{0};
+                                final TextView more = createPillButton(dialogCtx, "More results", "#273344", "#B8DBFF");
+                                final Runnable append = new Runnable() {
+                                    @Override public void run() {
+                                        if (operation.isCancelled()) return;
+                                        candidatesContainer.removeView(more);
+                                        int start = shown[0], end = Math.min(candidates.size(), start + 8);
+                                        for (int i = start; i < end; i++) {
+                                            DownloadHistoryManager.CandidateSubject cand = candidates.get(i);
+                                            candidatesContainer.addView(buildCandidateCard(dialogCtx, entry, cand, candidates.size(),
+                                                    activeSid.equals(cand.subjectId), videoPlayerBox, tvPlayerStatus, videoView,
+                                                    btnPlayPause, playerTracking, updateSeekLoop, refreshEntryHeaderRef[0],
+                                                    rebuildHistoryDrawerListRef[0], runCatalogSearchRef[0], operation, i < start + 2));
+                                        }
+                                        shown[0] = end;
+                                        if (end < candidates.size()) {
+                                            more.setText("Show more matches (" + end + "/" + candidates.size() + ")");
+                                            candidatesContainer.addView(more);
+                                        }
+                                    }
+                                };
+                                more.setOnClickListener(new View.OnClickListener() {
+                                    @Override public void onClick(View view) { append.run(); }
+                                });
+                                append.run();
                             }
                         });
                     }
@@ -714,9 +722,13 @@ public final class DownloadHistoryPortDialog {
             @Override
             public void onTextChanged(CharSequence s, int start, int before, int count) {
                 if (suppressAutoSearch[0]) return;
+                searchSeq.incrementAndGet();
+                if (searchOperation[0] != null) searchOperation[0].cancel();
                 getMainHandler().removeCallbacks(debouncedSearchRunnable);
+                candidatesContainer.removeAllViews();
+                tvResultsHeader.setText(s != null && s.toString().trim().length() >= 2 ? "Waiting for search…" : "Enter a movie or series title.");
                 if (s != null && s.toString().trim().length() >= 2) {
-                    getMainHandler().postDelayed(debouncedSearchRunnable, 450L);
+                    getMainHandler().postDelayed(debouncedSearchRunnable, 300L);
                 }
             }
 
@@ -747,11 +759,14 @@ public final class DownloadHistoryPortDialog {
         rebuildHistoryDrawerListRef[0] = new Runnable() {
             @Override
             public void run() {
+                if (closed[0] || browserDrawer.getVisibility() != View.VISIBLE) return;
                 historyListContainer.removeAllViews();
                 String rawQ = etFilterHistory.getText().toString().trim();
                 String q = rawQ.toLowerCase(Locale.US);
                 int mode = activeFilterMode[0];
-                int shown = 0;
+                String filterKey = mode + "|" + q;
+                if (!filterKey.equals(historyFilterKey[0])) { historyLimit[0] = 80; historyFilterKey[0] = filterKey; }
+                int shown = 0, rendered = 0;
                 int firstMatchedRank = -1;
                 boolean currentInFiltered = false;
                 int[] counts = new int[filterLabels.length];
@@ -785,6 +800,8 @@ public final class DownloadHistoryPortDialog {
 
                     if (firstMatchedRank < 0) firstMatchedRank = e.rank;
                     if (e.rank == currentRank[0]) currentInFiltered = true;
+                    shown++;
+                    if (rendered >= historyLimit[0]) continue;
 
                     TextView row = new TextView(dialogCtx);
                     boolean isCurrent = e.rank == currentRank[0];
@@ -826,7 +843,14 @@ public final class DownloadHistoryPortDialog {
                         }
                     });
                     historyListContainer.addView(row, rLp);
-                    shown++;
+                    rendered++;
+                }
+                if (rendered < shown) {
+                    TextView more = createPillButton(dialogCtx, "Show next history rows (" + rendered + "/" + shown + ")", "#273344", "#B8DBFF");
+                    more.setOnClickListener(new View.OnClickListener() {
+                        @Override public void onClick(View view) { historyLimit[0] += 80; rebuildHistoryDrawerListRef[0].run(); }
+                    });
+                    historyListContainer.addView(more);
                 }
 
                 if (shown == 0 && rawQ.isEmpty()) {
@@ -840,6 +864,10 @@ public final class DownloadHistoryPortDialog {
                 }
                 if (!q.isEmpty() || mode != FILTER_ALL) {
                     if (shown > 0 && !currentInFiltered && firstMatchedRank > 0) {
+                        searchSeq.incrementAndGet();
+                        if (searchOperation[0] != null) searchOperation[0].cancel();
+                        candidatesContainer.removeAllViews();
+                        tvResultsHeader.setText("Choose a history row or tap Search to load its matches.");
                         currentRank[0] = firstMatchedRank;
                         refreshEntryHeaderRef[0].run();
                         DownloadHistoryManager.HistoryEntry matchedEntry =
@@ -853,7 +881,7 @@ public final class DownloadHistoryPortDialog {
                                 suppressAutoSearch[0] = false;
                             }
                             getMainHandler().removeCallbacks(debouncedSearchRunnable);
-                            getMainHandler().postDelayed(debouncedSearchRunnable, 350L);
+                            if (shown == 1) getMainHandler().postDelayed(debouncedSearchRunnable, 350L);
                         }
                     } else if (shown == 0 && rawQ.length() >= 2) {
                         TextView emptyRow = new TextView(dialogCtx);
@@ -894,13 +922,18 @@ public final class DownloadHistoryPortDialog {
             });
         }
 
+        final Runnable debouncedHistoryFilter = new Runnable() {
+            @Override public void run() { if (!closed[0]) rebuildHistoryDrawerListRef[0].run(); }
+        };
         etFilterHistory.addTextChangedListener(new TextWatcher() {
             @Override
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
 
             @Override
             public void onTextChanged(CharSequence s, int start, int before, int count) {
-                rebuildHistoryDrawerListRef[0].run();
+                getMainHandler().removeCallbacks(debouncedSearchRunnable);
+                getMainHandler().removeCallbacks(debouncedHistoryFilter);
+                getMainHandler().postDelayed(debouncedHistoryFilter, 180L);
             }
 
             @Override
@@ -1060,6 +1093,7 @@ public final class DownloadHistoryPortDialog {
                     browserDrawer.setVisibility(View.GONE);
                     btnToggleBrowser.setText("Browse 485 ▼");
                 }
+                refreshNextSearch[0] = true;
                 runCatalogSearchRef[0].run();
             }
         });
@@ -1068,6 +1102,13 @@ public final class DownloadHistoryPortDialog {
             @Override
             public void onDismiss(DialogInterface d) {
                 closed[0] = true;
+                searchSeq.incrementAndGet();
+                if (searchOperation[0] != null) searchOperation[0].cancel();
+                getMainHandler().removeCallbacks(debouncedSearchRunnable);
+                getMainHandler().removeCallbacks(debouncedHistoryFilter);
+                getMainHandler().removeCallbacks(updateSeekLoop);
+                HistoryMatcherCatalog.endInteractive();
+                DownloadHistoryManager.startBackgroundCoverSync(dialogCtx.getApplicationContext());
                 if (exactJob[0] != null) exactJob[0].cancel();
                 stopVideoPlayer.run();
                 DownloadHistoryManager.postDownloadRefreshEvent();
@@ -1086,8 +1127,12 @@ public final class DownloadHistoryPortDialog {
         }
 
         rebuildHistoryDrawerListRef[0].run();
-        selectRankAction.run();
+        if (startWithDrawerOpen) {
+            refreshEntryHeaderRef[0].run();
+            tvResultsHeader.setText("Choose a history item to search its catalog matches.");
+        } else selectRankAction.run();
         dialog.show();
+        HistoryMatcherCatalog.beginInteractive();
         getMainHandler().postDelayed(new Runnable() {
             @Override public void run() {
                 if (closed[0]) return;
@@ -1141,7 +1186,9 @@ public final class DownloadHistoryPortDialog {
             final Runnable updateSeekLoop,
             final Runnable refreshHeader,
             final Runnable rebuildDrawer,
-            final Runnable rerunSearch) {
+            final Runnable rerunSearch,
+            final HistoryMatcherRequests.Operation operation,
+            final boolean prefetch) {
 
         LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
@@ -1204,7 +1251,7 @@ public final class DownloadHistoryPortDialog {
         card.addView(picScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        populatePicturesStrip(ctx, picStrip, cand);
+        populatePicturesStrip(ctx, picStrip, cand, operation, false);
 
         // 4. Synopsis / Description
         final TextView tvDesc = new TextView(ctx);
@@ -1257,7 +1304,10 @@ public final class DownloadHistoryPortDialog {
 
         String keepLabel;
         if (isCurrentlyLinked) {
-            keepLabel = isSeriesCandidate ? "✓ Matched (Pick Episodes)" : "✓ Selected Match (Verified)";
+            DownloadHistoryManager.MatchRecord saved = DownloadHistoryManager.getMatchRecord(entry.rank);
+            int quality = saved == null ? 0 : DownloadHistoryManager.movieQuality(entry, saved);
+            keepLabel = isSeriesCandidate ? "✓ Matched (Pick Episodes)"
+                    : "✓ Selected Match" + (quality > 0 ? " · " + quality + "P" : " · Choose quality");
         } else {
             keepLabel = isSeriesCandidate ? "✓ Match & Pick Episodes" : "✓ Select This Match";
         }
@@ -1276,22 +1326,24 @@ public final class DownloadHistoryPortDialog {
         card.addView(selectRow, selectRowLp);
 
         // Automatically enrich candidate details asynchronously without blocking card display
-        if (cand.resolutionSummary == null || cand.resolutionSummary.isEmpty()) {
-            IO_POOL.execute(new Runnable() {
+        if (prefetch && !cand.detailsLoaded) {
+            DETAILS_POOL.execute(new Runnable() {
                 @Override
                 public void run() {
+                    if (operation.isCancelled()) return;
                     int prevPics = cand.pictureUrls.size();
                     DownloadHistoryManager.enrichCandidateDetails(cand, false);
                     final boolean picsAdded = cand.pictureUrls.size() > prevPics;
                     getMainHandler().post(new Runnable() {
                         @Override
                         public void run() {
+                            if (!active(ctx, operation)) return;
                             updateCandidateMetaText(tvSubMeta, entry, cand);
                             if (!cand.description.isEmpty()) {
                                 tvDesc.setText(cand.description);
                             }
                             if (picsAdded) {
-                                populatePicturesStrip(ctx, picStrip, cand);
+                                populatePicturesStrip(ctx, picStrip, cand, operation, false);
                             }
                         }
                     });
@@ -1304,18 +1356,20 @@ public final class DownloadHistoryPortDialog {
             @Override
             public void onClick(View v) {
                 Toast.makeText(ctx, "Loading full pictures, trailer & file sizes...", Toast.LENGTH_SHORT).show();
-                IO_POOL.execute(new Runnable() {
+                CATALOG_ACTIONS.execute(new Runnable() {
                     @Override
                     public void run() {
-                        DownloadHistoryManager.enrichCandidateDetails(cand);
+                        if (operation.isCancelled()) return;
+                        DownloadHistoryManager.enrichCandidateDetails(cand, false);
                         getMainHandler().post(new Runnable() {
                             @Override
                             public void run() {
-                                updateCandidateMetaText(tvSubMeta, entry, cand);
+                                if (!active(ctx, operation)) return;
+                            updateCandidateMetaText(tvSubMeta, entry, cand);
                                 if (!cand.description.isEmpty()) {
                                     tvDesc.setText(cand.description);
                                 }
-                                populatePicturesStrip(ctx, picStrip, cand);
+                                populatePicturesStrip(ctx, picStrip, cand, operation, true);
                             }
                         });
                     }
@@ -1328,9 +1382,10 @@ public final class DownloadHistoryPortDialog {
             public void onClick(View v) {
                 videoPlayerBox.setVisibility(View.VISIBLE);
                 tvPlayerStatus.setText("Loading trailer for " + cand.title + "...");
-                IO_POOL.execute(new Runnable() {
+                MEDIA_POOL.execute(new Runnable() {
                     @Override
                     public void run() {
+                        if (operation.isCancelled()) return;
                         String tUrl = cand.trailerUrl;
                         if (tUrl == null || tUrl.isEmpty()) {
                             JSONObject va = CloudFrontPlayInfoClient.fetchTrailerVideoAddress(cand.subjectId);
@@ -1343,6 +1398,7 @@ public final class DownloadHistoryPortDialog {
                         getMainHandler().post(new Runnable() {
                             @Override
                             public void run() {
+                                if (!active(ctx, operation)) return;
                                 if (finalTrailerUrl != null && !finalTrailerUrl.isEmpty()) {
                                     startVideoPlayback(
                                             ctx,
@@ -1398,11 +1454,11 @@ public final class DownloadHistoryPortDialog {
         btnSelectKeep.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (isSeriesCandidate) {
+                if (cand.subjectType == 2) {
                     showSeriesEpisodeSelectorDialog(
-                            ctx, entry, cand, totalCandidates, false, refreshHeader, rebuildDrawer, rerunSearch);
+                            ctx, entry, cand, totalCandidates, false, refreshHeader, rebuildDrawer, rerunSearch, operation);
                 } else {
-                    confirmMovieMatch(ctx, entry, cand, totalCandidates, false, refreshHeader, rebuildDrawer, rerunSearch);
+                    confirmMovieMatch(ctx, entry, cand, totalCandidates, false, refreshHeader, rebuildDrawer, rerunSearch, operation);
                 }
             }
         });
@@ -1410,11 +1466,11 @@ public final class DownloadHistoryPortDialog {
         btnSelectRedownload.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (isSeriesCandidate) {
+                if (cand.subjectType == 2) {
                     showSeriesEpisodeSelectorDialog(
-                            ctx, entry, cand, totalCandidates, true, refreshHeader, rebuildDrawer, rerunSearch);
+                            ctx, entry, cand, totalCandidates, true, refreshHeader, rebuildDrawer, rerunSearch, operation);
                 } else {
-                    confirmMovieMatch(ctx, entry, cand, totalCandidates, true, refreshHeader, rebuildDrawer, rerunSearch);
+                    confirmMovieMatch(ctx, entry, cand, totalCandidates, true, refreshHeader, rebuildDrawer, rerunSearch, operation);
                 }
             }
         });
@@ -1424,59 +1480,130 @@ public final class DownloadHistoryPortDialog {
 
     private static void confirmMovieMatch(final Context ctx, final DownloadHistoryManager.HistoryEntry entry,
             final DownloadHistoryManager.CandidateSubject candidate, final int totalCandidates,
-            final boolean redownload, final Runnable refreshHeader, final Runnable rebuildDrawer, final Runnable rerunSearch) {
-        DownloadHistoryManager.MatchRecord previous = DownloadHistoryManager.getMatchRecord(entry.rank);
-        if (entry.resolution > 0 || (previous != null && candidate.subjectId.equals(previous.subjectId)
-                && previous.selectedMovieResolution > 0)) {
-            commitCandidateMatch(ctx, entry, candidate, totalCandidates, "", 0, redownload, refreshHeader, rebuildDrawer, rerunSearch);
+            final boolean redownload, final Runnable refreshHeader, final Runnable rebuildDrawer, final Runnable rerunSearch,
+            final HistoryMatcherRequests.Operation operation) {
+        if (!active(ctx, operation)) return;
+        if (entry.resolution > 0) {
+            commitCandidateMatch(ctx, entry, candidate, totalCandidates, "", 0, redownload, refreshHeader, rebuildDrawer, rerunSearch, operation);
             return;
         }
-        Toast.makeText(ctx, "This history entry has no quality recorded. Loading available qualities…", Toast.LENGTH_LONG).show();
-        IO_POOL.execute(new Runnable() {
+        HistoryCatalogQualities qualities = HistoryMatcherCatalog.available(candidate);
+        DownloadHistoryManager.MatchRecord previous = DownloadHistoryManager.getMatchRecord(entry.rank);
+        int saved = previous != null && candidate.subjectId.equals(previous.subjectId) ? previous.selectedMovieResolution : 0;
+        if (!qualities.isEmpty() || saved > 0) {
+            showMovieQualityChoices(ctx, entry, candidate, qualities, saved, totalCandidates, redownload,
+                    refreshHeader, rebuildDrawer, rerunSearch, operation);
+            return;
+        }
+        final android.app.AlertDialog loading = new android.app.AlertDialog.Builder(ctx)
+                .setTitle("Loading available qualities")
+                .setMessage("Checking this movie's catalog. Your existing match is unchanged.")
+                .setNegativeButton("Cancel", null).create();
+        loading.show();
+        CATALOG_ACTIONS.execute(new Runnable() {
             @Override public void run() {
-                final HistoryResources.Page page = HistoryResources.parse(
-                        CloudFrontPlayInfoClient.fetchHistoryResourcePage(candidate.subjectId, 0, "1", 1), candidate.subjectId);
+                if (operation.isCancelled()) return;
+                // Join an existing detail request. Refresh a completed but quality-less response.
+                HistoryMatcherCatalog.enrich(candidate, candidate.detailsLoaded);
+                final HistoryCatalogQualities available = HistoryMatcherCatalog.available(candidate);
                 getMainHandler().post(new Runnable() {
                     @Override public void run() {
-                        if (ctx instanceof Activity && (((Activity) ctx).isFinishing() || ((Activity) ctx).isDestroyed())) return;
-                        if (!page.valid || page.qualities.isEmpty()) {
-                            Toast.makeText(ctx, "Could not load catalog qualities. Please retry when connected.", Toast.LENGTH_LONG).show();
-                            return;
+                        if (!active(ctx, operation) || !loading.isShowing()) { loading.dismiss(); return; }
+                        loading.dismiss();
+                        if (candidate.subjectType == 2) {
+                            showSeriesEpisodeSelectorDialog(ctx, entry, candidate, totalCandidates, redownload,
+                                    refreshHeader, rebuildDrawer, rerunSearch, operation);
+                        } else if (!available.isEmpty()) {
+                            showMovieQualityChoices(ctx, entry, candidate, available, 0, totalCandidates, redownload,
+                                    refreshHeader, rebuildDrawer, rerunSearch, operation);
+                        } else {
+                            new android.app.AlertDialog.Builder(ctx).setTitle("Catalog qualities unavailable")
+                                    .setMessage("The catalog did not return a usable quality list. Your existing selection was preserved. Retry, or verify the title now and choose its quality later.")
+                                    .setPositiveButton("Retry", new DialogInterface.OnClickListener() {
+                                        @Override public void onClick(DialogInterface dialog, int which) {
+                                            confirmMovieMatch(ctx, entry, candidate, totalCandidates, redownload,
+                                                    refreshHeader, rebuildDrawer, rerunSearch, operation);
+                                        }
+                                    }).setNeutralButton("Match title only", new DialogInterface.OnClickListener() {
+                                        @Override public void onClick(DialogInterface dialog, int which) {
+                                            commitCandidateMatch(ctx, entry, candidate, totalCandidates, "", 0, false,
+                                                    refreshHeader, rebuildDrawer, rerunSearch, operation);
+                                        }
+                                    }).setNegativeButton("Cancel", null).show();
                         }
-                        final List<Integer> qualities = new ArrayList<Integer>(page.qualities);
-                        String[] choices = new String[qualities.size()];
-                        for (int i = 0; i < choices.length; i++) choices[i] = qualities.get(i) + "P";
-                        new android.app.AlertDialog.Builder(ctx)
-                                .setTitle("Which quality did you download?")
-                                .setItems(choices, new DialogInterface.OnClickListener() {
-                                    @Override public void onClick(DialogInterface d, int which) {
-                                        commitCandidateMatch(ctx, entry, candidate, totalCandidates, "", qualities.get(which),
-                                                redownload, refreshHeader, rebuildDrawer, rerunSearch);
-                                    }
-                                }).setNegativeButton("Cancel", null).show();
                     }
                 });
             }
         });
     }
 
-    /** Network and transactional migration stay off the Android UI thread. */
+    private static void showMovieQualityChoices(final Context ctx, final DownloadHistoryManager.HistoryEntry entry,
+            final DownloadHistoryManager.CandidateSubject candidate, HistoryCatalogQualities available, int saved,
+            final int totalCandidates, final boolean redownload, final Runnable refreshHeader, final Runnable rebuildDrawer,
+            final Runnable rerunSearch, final HistoryMatcherRequests.Operation operation) {
+        if (!active(ctx, operation)) return;
+        final List<HistoryCatalogQualities.Choice> qualities = new ArrayList<HistoryCatalogQualities.Choice>(available.choices());
+        if (saved > 0 && available.get(saved) == null) qualities.add(new HistoryCatalogQualities.Choice(saved, 0, false));
+        final int[] selected = new int[]{-1};
+        String[] labels = new String[qualities.size()];
+        for (int i = 0; i < labels.length; i++) {
+            HistoryCatalogQualities.Choice choice = qualities.get(i);
+            labels[i] = choice.label() + (choice.resolution == saved ? " (saved choice)" : "");
+            if (choice.resolution == saved) selected[0] = i;
+        }
+        TextView title = new TextView(ctx);
+        title.setText("Select original download quality\n" + candidate.title + "\nHistory: " + entry.sizeText
+                + (entry.episodes > 1 ? " across " + entry.episodes + " files; individual qualities were not recorded." : "; quality was not recorded."));
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        title.setPadding(dp(ctx, 20), dp(ctx, 16), dp(ctx, 20), dp(ctx, 8));
+        android.app.AlertDialog chooser = new android.app.AlertDialog.Builder(ctx).setCustomTitle(title)
+                .setSingleChoiceItems(labels, selected[0], new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        selected[0] = which;
+                        ((android.app.AlertDialog) dialog).getButton(DialogInterface.BUTTON_POSITIVE).setEnabled(true);
+                    }
+                }).setPositiveButton(redownload ? "Confirm & re-download" : "Confirm match", new DialogInterface.OnClickListener() {
+                    @Override public void onClick(DialogInterface dialog, int which) {
+                        if (selected[0] >= 0 && active(ctx, operation)) commitCandidateMatch(ctx, entry, candidate, totalCandidates,
+                                "", qualities.get(selected[0]).resolution, redownload, refreshHeader, rebuildDrawer, rerunSearch, operation);
+                    }
+                }).setNegativeButton("Cancel", null).create();
+        chooser.show(); chooser.getButton(DialogInterface.BUTTON_POSITIVE).setEnabled(selected[0] >= 0);
+    }
+
+    /** Saving choices has its own queue and is never blocked behind image downloads. */
     private static void commitCandidateMatch(final Context ctx, final DownloadHistoryManager.HistoryEntry entry,
-            final DownloadHistoryManager.CandidateSubject candidate, final int totalCandidates,
+            DownloadHistoryManager.CandidateSubject candidate, final int totalCandidates,
             final String spec, final int movieQuality, final boolean redownload,
-            final Runnable refreshHeader, final Runnable rebuildDrawer, final Runnable rerunSearch) {
+            final Runnable refreshHeader, final Runnable rebuildDrawer, final Runnable rerunSearch,
+            final HistoryMatcherRequests.Operation operation) {
+        if (!active(ctx, operation)) return;
+        if (MATCH_SAVING.putIfAbsent(entry.rank, Boolean.TRUE) != null) {
+            Toast.makeText(ctx, "This match is already being saved…", Toast.LENGTH_SHORT).show(); return;
+        }
+        final DownloadHistoryManager.CandidateSubject snapshot = candidate.copy();
         IO_POOL.execute(new Runnable() {
             @Override public void run() {
-                DownloadHistoryManager.applyMatchToEntry(ctx.getApplicationContext(), entry.rank, candidate,
-                        totalCandidates, true, spec, movieQuality);
-                if (redownload) DownloadHistoryManager.triggerRedownload(ctx.getApplicationContext(), entry.rank);
+                boolean success = false;
+                try {
+                    DownloadHistoryManager.applyMatchToEntry(ctx.getApplicationContext(), entry.rank, snapshot,
+                            totalCandidates, true, spec, movieQuality);
+                    if (redownload) DownloadHistoryManager.triggerRedownload(ctx.getApplicationContext(), entry.rank);
+                    success = true;
+                } catch (Exception ignored) {
+                    // Leave the existing selection/files intact and allow the user to retry.
+                } finally { MATCH_SAVING.remove(entry.rank); }
+                final boolean saved = success;
                 getMainHandler().post(new Runnable() {
                     @Override public void run() {
-                        refreshHeader.run();
-                        rebuildDrawer.run();
-                        rerunSearch.run();
-                        Toast.makeText(ctx, "Verified #" + entry.rank + " · " + candidate.title
-                                + (redownload ? ". Download queued after exact files resolve." : ". Syncing native file identities and sizes…"),
+                        if (!active(ctx, operation)) return;
+                        if (!saved) {
+                            Toast.makeText(ctx, "Could not finish saving this match. Please retry.", Toast.LENGTH_LONG).show(); return;
+                        }
+                        refreshHeader.run(); rebuildDrawer.run(); rerunSearch.run();
+                        Toast.makeText(ctx, "Saved match #" + entry.rank + " · " + snapshot.title
+                                + (movieQuality > 0 ? " · " + movieQuality + "P" : "")
+                                + (redownload ? ". Download queued after exact files resolve." : ". Native sync continues in the background."),
                                 Toast.LENGTH_LONG).show();
                     }
                 });
@@ -1496,7 +1623,9 @@ public final class DownloadHistoryPortDialog {
             final boolean triggerRedownloadAfter,
             final Runnable refreshHeader,
             final Runnable rebuildDrawer,
-            final Runnable rerunSearch) {
+            final Runnable rerunSearch,
+            final HistoryMatcherRequests.Operation operation) {
+        if (!active(ctx, operation)) return;
         Activity act = unwrapActivity(ctx);
         final Context dialogCtx = (act != null && !act.isFinishing()) ? act : ctx;
         final Dialog epDialog = new Dialog(dialogCtx);
@@ -1912,7 +2041,7 @@ public final class DownloadHistoryPortDialog {
                 });
                 String spec = DownloadHistoryManager.formatEpisodesSpec(pairs);
                 commitCandidateMatch(ctx, entry, cand, totalCandidates, spec, 0, triggerRedownloadAfter,
-                        refreshHeader, rebuildDrawer, rerunSearch);
+                        refreshHeader, rebuildDrawer, rerunSearch, operation);
                 epDialog.dismiss();
             }
         });
@@ -1925,7 +2054,7 @@ public final class DownloadHistoryPortDialog {
         }
         epDialog.show();
 
-        IO_POOL.execute(new Runnable() {
+        DETAILS_POOL.execute(new Runnable() {
             @Override
             public void run() {
                 final List<DownloadHistoryManager.SeasonInfo> fetched =
@@ -1933,6 +2062,7 @@ public final class DownloadHistoryPortDialog {
                 getMainHandler().post(new Runnable() {
                     @Override
                     public void run() {
+                        if (!active(ctx, operation) || !epDialog.isShowing()) return;
                         loadedSeasons.clear();
                         loadedSeasons.addAll(fetched);
                         if (selectedSet.isEmpty()) {
@@ -1971,14 +2101,16 @@ public final class DownloadHistoryPortDialog {
 
     private static void populatePicturesStrip(
             final Context ctx,
-            LinearLayout picStrip,
-            final DownloadHistoryManager.CandidateSubject cand) {
+            final LinearLayout picStrip,
+            final DownloadHistoryManager.CandidateSubject cand,
+            final HistoryMatcherRequests.Operation operation,
+            final boolean expanded) {
         picStrip.removeAllViews();
-        if (cand.pictureUrls.isEmpty() && !cand.coverUrl.isEmpty()) {
-            cand.pictureUrls.add(cand.coverUrl);
-        }
-        for (int i = 0; i < cand.pictureUrls.size(); i++) {
-            final String imgUrl = cand.pictureUrls.get(i);
+        final List<String> pictures = new ArrayList<String>(cand.pictureUrls);
+        if (pictures.isEmpty() && !cand.coverUrl.isEmpty()) pictures.add(cand.coverUrl);
+        int limit = expanded ? pictures.size() : Math.min(3, pictures.size());
+        for (int i = 0; i < limit; i++) {
+            final String imgUrl = pictures.get(i);
             final ImageView iv = new ImageView(ctx);
             int w = (i == 0) ? dp(ctx, 82) : dp(ctx, 130);
             int h = dp(ctx, 110);
@@ -1993,12 +2125,24 @@ public final class DownloadHistoryPortDialog {
                 }
             });
             picStrip.addView(iv, lp);
-            loadImageAsync(imgUrl, iv);
+            String thumbnail = i == 0 && !cand.thumbnailUrl.isEmpty() ? cand.thumbnailUrl : imgUrl;
+            loadImageAsync(thumbnail, iv, operation, false);
+        }
+        if (limit < pictures.size()) {
+            TextView more = createPillButton(ctx, "+" + (pictures.size() - limit) + " pictures", "#273344", "#B8DBFF");
+            more.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View view) { if (active(ctx, operation)) populatePicturesStrip(ctx, picStrip, cand, operation, true); }
+            });
+            picStrip.addView(more);
         }
     }
 
     private static void showFullScreenImageDialog(Context ctx, String title, String imageUrl) {
         final Dialog d = new Dialog(ctx);
+        final HistoryMatcherRequests.Operation imageLifetime = new HistoryMatcherRequests.Operation();
+        d.setOnDismissListener(new DialogInterface.OnDismissListener() {
+            @Override public void onDismiss(DialogInterface dialog) { imageLifetime.cancel(); }
+        });
         d.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout box = new LinearLayout(ctx);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -2033,7 +2177,7 @@ public final class DownloadHistoryPortDialog {
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 420));
         ivLp.topMargin = dp(ctx, 8);
         box.addView(fullIv, ivLp);
-        loadImageAsync(imageUrl, fullIv);
+        loadImageAsync(imageUrl, fullIv, imageLifetime, true);
 
         d.setContentView(box);
         Window win = d.getWindow();
@@ -2084,56 +2228,59 @@ public final class DownloadHistoryPortDialog {
         }
     }
 
-    private static void loadImageAsync(final String url, final ImageView target) {
-        if (url == null || url.isEmpty() || target == null) return;
-        target.setTag(url);
-        Bitmap cached = BITMAP_CACHE.get(url);
-        if (cached != null && !cached.isRecycled()) {
-            target.setImageBitmap(cached);
-            return;
-        }
-        IO_POOL.execute(new Runnable() {
-            @Override
-            public void run() {
-                HttpURLConnection conn = null;
-                try {
-                    conn = (HttpURLConnection) new URL(url).openConnection();
-                    conn.setConnectTimeout(5000);
-                    conn.setReadTimeout(5000);
-                    conn.setRequestProperty("User-Agent", "Mozilla/5.0");
-                    int code = conn.getResponseCode();
-                    if (code >= 200 && code < 300) {
-                        InputStream in = conn.getInputStream();
+    private static void loadImageAsync(String url, ImageView target) {
+        loadImageAsync(url, target, null, false);
+    }
+
+    private static void loadImageAsync(final String url, ImageView target,
+            final HistoryMatcherRequests.Operation operation, final boolean full) {
+        if (url == null || url.isEmpty() || target == null || (operation != null && operation.isCancelled())) return;
+        final int edge = full ? 1024 : 192;
+        final String key = url + "|" + edge;
+        final HistoryMatcherCache<Bitmap> cache = full ? FULL_IMAGE_CACHE : THUMB_CACHE;
+        target.setTag(key);
+        Bitmap cached = cache.get(key);
+        if (cached != null && !cached.isRecycled()) { target.setImageBitmap(cached); return; }
+        if (FAILED_IMAGES.get(key) != null) return;
+        final java.lang.ref.WeakReference<ImageView> reference = new java.lang.ref.WeakReference<ImageView>(target);
+        IMAGE_POOL.execute(new Runnable() {
+            @Override public void run() {
+                if (operation != null && operation.isCancelled()) return;
+                final Bitmap bitmap = cache.getOrLoad(key, new java.util.concurrent.Callable<Bitmap>() {
+                    @Override public Bitmap call() throws Exception {
+                        HttpURLConnection conn = null;
                         try {
-                            ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                            byte[] buf = new byte[8192];
-                            int n;
-                            while ((n = in.read(buf)) > 0) {
-                                bos.write(buf, 0, n);
-                            }
-                            byte[] bytes = bos.toByteArray();
-                            BitmapFactory.Options opts = new BitmapFactory.Options();
-                            opts.inPreferredConfig = Bitmap.Config.RGB_565;
-                            final Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
-                            if (bmp != null) {
-                                BITMAP_CACHE.put(url, bmp);
-                                getMainHandler().post(new Runnable() {
-                                    @Override
-                                    public void run() {
-                                        if (url.equals(target.getTag())) {
-                                            target.setImageBitmap(bmp);
-                                        }
-                                    }
-                                });
-                            }
-                        } finally {
-                            in.close();
-                        }
+                            conn = (HttpURLConnection) new URL(url).openConnection();
+                            conn.setConnectTimeout(5000); conn.setReadTimeout(5000);
+                            conn.setRequestProperty("User-Agent", "Mozilla/5.0");
+                            if (conn.getResponseCode() < 200 || conn.getResponseCode() >= 300) return null;
+                            long deadline = System.nanoTime() + 8_000_000_000L;
+                            InputStream input = conn.getInputStream();
+                            try {
+                                ByteArrayOutputStream out = new ByteArrayOutputStream(); byte[] buffer = new byte[8192]; int n;
+                                while ((n = input.read(buffer)) >= 0) {
+                                    if (out.size() + n > 8 * 1024 * 1024 || System.nanoTime() > deadline) return null;
+                                    out.write(buffer, 0, n);
+                                }
+                                byte[] bytes = out.toByteArray();
+                                BitmapFactory.Options options = new BitmapFactory.Options(); options.inJustDecodeBounds = true;
+                                BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+                                if (options.outWidth <= 0 || options.outHeight <= 0) return null;
+                                options.inSampleSize = 1;
+                                while (options.outWidth / options.inSampleSize > edge || options.outHeight / options.inSampleSize > edge) options.inSampleSize *= 2;
+                                options.inJustDecodeBounds = false; options.inPreferredConfig = Bitmap.Config.RGB_565;
+                                return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+                            } finally { input.close(); }
+                        } finally { if (conn != null) conn.disconnect(); }
                     }
-                } catch (Throwable ignored) {
-                } finally {
-                    if (conn != null) conn.disconnect();
-                }
+                });
+                if (bitmap == null) { FAILED_IMAGES.put(key, Boolean.TRUE); return; }
+                getMainHandler().post(new Runnable() {
+                    @Override public void run() {
+                        ImageView target = reference.get();
+                        if (target != null && key.equals(target.getTag()) && active(target.getContext(), operation)) target.setImageBitmap(bitmap);
+                    }
+                });
             }
         });
     }

@@ -59,3 +59,8 @@ built using the toolchain from [`JohnOlowe/GhostHand`](https://github.com/JohnOl
    inheritance, per-file sizes, complete GET bodies, explicit HEAD probes, and resume
    ranges. A one-byte partial probe is never evidence of a one-byte movie. Never
    silently substitute another episode or a lower-quality notice clip.
+8. **Reuse matcher evidence without guessing:** Keep displayed catalog quality choices
+   as structured data and reuse them for selection. Do not infer historical qualities
+   from a grouped file count or total size. Bound/cache/coalesce foreground catalog work,
+   cancel stale searches, and keep image work off the save queue. A fast suggestion cache
+   is not exhaustive unique-exact-match proof.

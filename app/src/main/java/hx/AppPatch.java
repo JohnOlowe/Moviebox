@@ -164,7 +164,9 @@ public final class AppPatch {
             // Internal fetchRawV2/executeGet calls use this same client. Rewriting their responses
             // would recursively fetch play-info again (moviebox_log2.txt: 512-frame SIGSEGV traces).
             // The scope also protects against middleware that drops the request's tag.
-            if (PlayInfoRequestGuard.shouldBypass(req.tag())) return chain.proceed(req);
+            if (PlayInfoRequestGuard.shouldBypass(req.tag()) || req.tag() == HistoryMatcherRequests.RAW_METADATA) {
+                return chain.proceed(req);
+            }
             HttpUrl origUrl = req.url();
             String rawSid = origUrl != null ? origUrl.queryParameter("subjectId") : null;
             Request.Builder reqBuilder = req.newBuilder()

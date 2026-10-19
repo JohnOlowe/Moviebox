@@ -336,9 +336,27 @@ public final class DownloadHistoryManager {
         public int totalEpisodes = 0;
         public String coverUrl = "";
         public String thumbnailUrl = "";
-        public final List<String> pictureUrls = new ArrayList<String>();
+        public final List<String> pictureUrls = new java.util.concurrent.CopyOnWriteArrayList<String>();
         public String trailerUrl = "";
-        public String resolutionSummary = "";
+        public volatile String resolutionSummary = "";
+        volatile HistoryCatalogQualities catalogQualities = HistoryCatalogQualities.EMPTY;
+        volatile boolean detailsLoaded;
+
+        synchronized void setQualities(HistoryCatalogQualities qualities) {
+            catalogQualities = catalogQualities.merge(qualities);
+            resolutionSummary = catalogQualities.summary();
+        }
+
+        synchronized CandidateSubject copy() {
+            CandidateSubject c = new CandidateSubject();
+            c.subjectId = subjectId; c.title = title; c.subjectType = subjectType; c.subjectTypeKnown = subjectTypeKnown;
+            c.releaseDate = releaseDate; c.countryName = countryName; c.genre = genre; c.imdbRate = imdbRate;
+            c.description = description; c.durationSeconds = durationSeconds; c.totalEpisodes = totalEpisodes;
+            c.coverUrl = coverUrl; c.thumbnailUrl = thumbnailUrl; c.pictureUrls.addAll(pictureUrls);
+            c.trailerUrl = trailerUrl; c.catalogQualities = catalogQualities; c.resolutionSummary = resolutionSummary;
+            c.detailsLoaded = detailsLoaded;
+            return c;
+        }
 
         public String getYear() {
             String y = FileNameHelper.extractYear(releaseDate);
@@ -2044,20 +2062,8 @@ public final class DownloadHistoryManager {
      * Searches MovieBox's catalog for a title and returns parsed CandidateSubject items.
      */
     public static List<CandidateSubject> searchCatalog(String query, int subjectType, String fallbackQuery) {
-        List<CandidateSubject> out = new ArrayList<CandidateSubject>();
-        Set<String> seenIds = new HashSet<String>();
-        searchCatalogInto(query, subjectType, out, seenIds);
-        if (fallbackQuery != null && !fallbackQuery.isEmpty() && !fallbackQuery.equalsIgnoreCase(query)) {
-            searchCatalogInto(fallbackQuery, subjectType, out, seenIds);
-        }
-        if (out.isEmpty() && query != null) {
-            String simplified = simplifySearchQuery(query);
-            if (!simplified.isEmpty() && !simplified.equalsIgnoreCase(query)
-                    && (fallbackQuery == null || !simplified.equalsIgnoreCase(fallbackQuery))) {
-                searchCatalogInto(simplified, subjectType, out, seenIds);
-            }
-        }
-        return out;
+        return HistoryMatcherCatalog.search(query, subjectType, fallbackQuery,
+                new HistoryMatcherRequests.Operation(), false).candidates;
     }
 
     public static String simplifySearchQuery(String query) {
@@ -2657,6 +2663,7 @@ public final class DownloadHistoryManager {
                 }
             }
         }
+        c.setQualities(HistoryCatalogQualities.parse(subj.toString(), c.subjectId));
         return c;
     }
 
@@ -2665,118 +2672,11 @@ public final class DownloadHistoryManager {
      * resolution sizes from /subject-api/get and /subject-api/resource.
      */
     public static void enrichCandidateDetails(CandidateSubject candidate) {
-        enrichCandidateDetails(candidate, true);
+        HistoryMatcherCatalog.enrich(candidate, true);
     }
 
-    public static void enrichCandidateDetails(CandidateSubject candidate, boolean allowSlowFallbacks) {
-        if (candidate == null || candidate.subjectId.isEmpty()) return;
-        try {
-            String detailRaw = CloudFrontPlayInfoClient.fetchSubjectDetailJson(
-                    candidate.subjectId, allowSlowFallbacks);
-            if (detailRaw != null && !detailRaw.isEmpty()) {
-                JSONObject root = new JSONObject(detailRaw);
-                JSONObject data = root.optJSONObject("data");
-                if (data == null) data = root;
-                JSONObject subj = data.optJSONObject("subject");
-                if (subj == null) subj = data;
-                CandidateSubject detailed = parseCandidateFromSubjectJson(subj);
-                if (detailed != null) {
-                    if (candidate.description.isEmpty()) candidate.description = detailed.description;
-                    if (candidate.releaseDate.isEmpty()) candidate.releaseDate = detailed.releaseDate;
-                    if (candidate.genre.isEmpty()) candidate.genre = detailed.genre;
-                    if (candidate.imdbRate.isEmpty()) candidate.imdbRate = detailed.imdbRate;
-                    if (candidate.durationSeconds <= 0) candidate.durationSeconds = detailed.durationSeconds;
-                    if (candidate.totalEpisodes <= 0) candidate.totalEpisodes = detailed.totalEpisodes;
-                    if (candidate.trailerUrl.isEmpty()) candidate.trailerUrl = detailed.trailerUrl;
-                    for (int i = 0; i < detailed.pictureUrls.size(); i++) {
-                        String u = detailed.pictureUrls.get(i);
-                        if (!candidate.pictureUrls.contains(u)) {
-                            candidate.pictureUrls.add(u);
-                        }
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
-
-        try {
-            int se = candidate.subjectType == 2 ? 1 : 0;
-            int ep = candidate.subjectType == 2 ? 1 : 0;
-            String resRaw = CloudFrontPlayInfoClient.fetchSubjectResourceJson(
-                    candidate.subjectId, se, ep, allowSlowFallbacks);
-            if (resRaw != null && !resRaw.isEmpty()) {
-                JSONObject root = new JSONObject(resRaw);
-                JSONObject data = root.optJSONObject("data");
-                if (data == null) data = root;
-                StringBuilder sb = new StringBuilder();
-                Set<Integer> seenRes = new HashSet<Integer>();
-
-                JSONArray downloads = data.optJSONArray("downloads");
-                if (downloads != null && downloads.length() > 0) {
-                    for (int i = 0; i < downloads.length(); i++) {
-                        JSONObject d = downloads.optJSONObject(i);
-                        if (d == null) continue;
-                        int r = d.optInt("resolution", 0);
-                        long sz = parseLongSafe(d.optString("size", "0"), d.optLong("size", 0L));
-                        if (r > 0 && sz > 0 && seenRes.add(Integer.valueOf(r))) {
-                            if (sb.length() > 0) sb.append(" · ");
-                            sb.append(r).append("P: ").append(formatBytes(sz));
-                        }
-                    }
-                }
-
-                JSONArray list = data.optJSONArray("list");
-                if (list != null && list.length() > 0) {
-                    for (int i = 0; i < list.length(); i++) {
-                        JSONObject item = list.optJSONObject(i);
-                        if (item == null) continue;
-                        JSONArray resolutions = item.optJSONArray("resolutions");
-                        if (resolutions != null) {
-                            for (int j = 0; j < resolutions.length(); j++) {
-                                JSONObject ro = resolutions.optJSONObject(j);
-                                if (ro == null) continue;
-                                int r = ro.optInt("resolution", 0);
-                                long sz = parseLongSafe(ro.optString("size", "0"), ro.optLong("size", 0L));
-                                if (r > 0 && sz > 0 && seenRes.add(Integer.valueOf(r))) {
-                                    if (sb.length() > 0) sb.append(" · ");
-                                    sb.append(r).append("P: ").append(formatBytes(sz));
-                                }
-                            }
-                        }
-                        int r = item.optInt("resolution", 0);
-                        long sz = parseLongSafe(item.optString("size", "0"), item.optLong("size", 0L));
-                        if (r > 0 && sz > 0 && seenRes.add(Integer.valueOf(r))) {
-                            if (sb.length() > 0) sb.append(" · ");
-                            sb.append(r).append("P: ").append(formatBytes(sz));
-                        }
-                    }
-                }
-
-                JSONArray detectors = data.optJSONArray("resourceDetectors");
-                if (detectors != null && detectors.length() > 0) {
-                    for (int i = 0; i < detectors.length(); i++) {
-                        JSONObject det = detectors.optJSONObject(i);
-                        if (det == null) continue;
-                        JSONArray resList = det.optJSONArray("resolutionList");
-                        if (resList != null) {
-                            for (int j = 0; j < resList.length(); j++) {
-                                JSONObject ro = resList.optJSONObject(j);
-                                if (ro == null) continue;
-                                int r = ro.optInt("resolution", 0);
-                                long sz = parseLongSafe(ro.optString("size", "0"), ro.optLong("size", 0L));
-                                if (r > 0 && sz > 0 && seenRes.add(Integer.valueOf(r))) {
-                                    if (sb.length() > 0) sb.append(" · ");
-                                    sb.append(r).append("P: ").append(formatBytes(sz));
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (sb.length() > 0) {
-                    candidate.resolutionSummary = sb.toString();
-                }
-            }
-        } catch (Throwable ignored) {}
+    public static void enrichCandidateDetails(CandidateSubject candidate, boolean refresh) {
+        HistoryMatcherCatalog.enrich(candidate, refresh);
     }
 
     public static boolean isUniqueExactMatch(HistoryEntry entry, MatchRecord match) {
@@ -3246,7 +3146,12 @@ public final class DownloadHistoryManager {
                 episodes, movieQuality(entry, original), original.matchedSubjectType == 2,
                 new HistoryResourceResolver.Source() {
                     @Override public HistoryResources.Page fetch(String sid, int quality, String page, int start) {
-                        return HistoryResources.parse(CloudFrontPlayInfoClient.fetchHistoryResourcePage(sid, quality, page, start), sid);
+                        if (original.matchedSubjectType == 1 && "1".equals(page)) {
+                            HistoryResources.Page cached = HistoryMatcherCatalog.cachedMovieResources(sid, quality);
+                            if (cached != null) return cached;
+                        }
+                        return HistoryResources.parse(CloudFrontPlayInfoClient.fetchHistoryResourcePage(
+                                sid, quality, page, start, original.matchedSubjectType == 2), sid);
                     }
                     @Override public boolean cancelled() {
                         return !identity.equals(selectionIdentity(MATCH_BY_RANK.get(Integer.valueOf(rank))))
@@ -3340,7 +3245,9 @@ public final class DownloadHistoryManager {
                     ensureLoaded(context);
                     Map<String, List<CandidateSubject>> queryCache =
                             new HashMap<String, List<CandidateSubject>>();
+                    int failures = 0;
                     for (int i = 0; i < ENTRIES.size(); i++) {
+                        if (HistoryMatcherCatalog.interactive()) break; // foreground matching has priority
                         HistoryEntry entry = ENTRIES.get(i);
                         MatchRecord existing = MATCH_BY_RANK.get(Integer.valueOf(entry.rank));
                         if (existing != null && (!existing.coverUrl.isEmpty() || existing.userConfirmed || existing.markedRemoved)) {
@@ -3349,7 +3256,11 @@ public final class DownloadHistoryManager {
                         String cacheKey = entry.cleanTitle.toLowerCase(Locale.US);
                         List<CandidateSubject> candidates = queryCache.get(cacheKey);
                         if (candidates == null) {
-                            candidates = searchCatalog(entry.cleanTitle, 0, entry.altSearchTitle);
+                            HistoryMatcherCatalog.SearchResult result = HistoryMatcherCatalog.search(entry.cleanTitle, 0,
+                                    entry.altSearchTitle, new HistoryMatcherRequests.Operation(), false);
+                            candidates = result.candidates;
+                            failures = result.validResponse ? 0 : failures + 1;
+                            if (failures >= 3) break;
                             if (candidates != null && !candidates.isEmpty()) {
                                 queryCache.put(cacheKey, candidates);
                             }

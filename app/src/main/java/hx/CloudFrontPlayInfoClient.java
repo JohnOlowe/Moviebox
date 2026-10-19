@@ -1298,6 +1298,11 @@ public final class CloudFrontPlayInfoClient {
     /** Same positional resource API as qy.a.g / DownloadMultiListFragment, including quality. */
     public static String fetchHistoryResourcePage(String subjectId, int resolution, String page,
                                                  int startPosition) {
+        return fetchHistoryResourcePage(subjectId, resolution, page, startPosition, true);
+    }
+
+    public static String fetchHistoryResourcePage(String subjectId, int resolution, String page,
+                                                 int startPosition, boolean series) {
         subjectId = stripRankSuffix(subjectId);
         if (subjectId == null || subjectId.isEmpty() || subjectId.startsWith("ported_")) return null;
         OkHttpClient client = getOrResolveHttpClient();
@@ -1316,9 +1321,9 @@ public final class CloudFrontPlayInfoClient {
                     .addQueryParameter("endPosition", String.valueOf(startPosition + HistoryResourceResolver.PAGE_SIZE - 1))
                     .addQueryParameter("pagerMode", "1")
                     .addQueryParameter("resolution", String.valueOf(resolution))
-                    .addQueryParameter("se", "1")
-                    .addQueryParameter("epFrom", "1")
-                    .addQueryParameter("epTo", "1")
+                    .addQueryParameter("se", series ? "1" : "0")
+                    .addQueryParameter("epFrom", series ? "1" : "0")
+                    .addQueryParameter("epTo", series ? "1" : "0")
                     .build();
             Request req = new Request.Builder().url(url).tag(HISTORY_RESOURCE_REQUEST)
                     .header("X-Client-Build", CLIENT_BUILD).get().build();

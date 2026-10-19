@@ -1,0 +1,333 @@
+package hx;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.After;
+import org.junit.Before;
+import org.junit.Test;
+
+import java.io.IOException;
+import java.lang.reflect.Field;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+import okhttp3.Call;
+import okhttp3.HttpUrl;
+import okhttp3.Interceptor;
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Protocol;
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
+import okio.Buffer;
+
+import static org.junit.Assert.*;
+
+/** Measure of Revenge reproduction, request-count performance contracts, and cache/cancellation safety. */
+public class HistoryMatcherTest {
+    private static final String SID = "3749351465513533688";
+    private static final String TITLE = "Measure of Revenge";
+    private final List<Request> requests = Collections.synchronizedList(new ArrayList<Request>());
+    private final AtomicInteger detailCalls = new AtomicInteger(), resourceCalls = new AtomicInteger(), searchCalls = new AtomicInteger();
+    private final AtomicReference<Call> running = new AtomicReference<Call>();
+    private volatile CountDownLatch entered, release;
+    private volatile boolean searchFail, emptySearch, detailWithoutQualities, resourceFail;
+    private OkHttpClient client;
+    private Method patch;
+
+    static JSONObject resource(int quality, long bytes) throws Exception {
+        return new JSONObject().put("resourceId", "resource-" + quality).put("postId", "post")
+                .put("se", 0).put("ep", 0).put("resolution", quality).put("size", bytes)
+                .put("resourceLink", "https://cdn.example.test/notice.mp4");
+    }
+    static String detail(boolean qualities) throws Exception {
+        JSONObject subject = new JSONObject().put("subjectId", SID).put("title", TITLE).put("subjectType", 1)
+                .put("releaseDate", "2022-06-06").put("description", "Synthetic matcher fixture")
+                .put("trailer", new JSONObject().put("videoAddress", new JSONObject().put("url", "https://cdn.example.test/notice.mp4")));
+        if (qualities) subject.put("resourceDetectors", new JSONArray().put(new JSONObject().put("type", 0)
+                .put("resolutionList", new JSONArray().put(resource(480, 370000000)).put(resource(720, 605000000)))));
+        return new JSONObject().put("code", 0).put("data", new JSONObject().put("subject", subject)).toString();
+    }
+    static DownloadHistoryManager.CandidateSubject candidate() {
+        DownloadHistoryManager.CandidateSubject candidate = new DownloadHistoryManager.CandidateSubject();
+        candidate.subjectId = SID; candidate.title = TITLE; candidate.subjectType = 1; candidate.subjectTypeKnown = true;
+        return candidate;
+    }
+    private static Field field(Class<?> owner, String name) throws Exception {
+        Field f = owner.getDeclaredField(name); f.setAccessible(true); return f;
+    }
+    @Before public void setup() throws Exception {
+        HistoryMatcherCatalog.clear(); DownloadResourceMetadata.clear();
+        patch = AppPatch.class.getDeclaredMethod("intercept", Interceptor.Chain.class); patch.setAccessible(true);
+        client = new OkHttpClient.Builder().addInterceptor(new Interceptor() {
+            @Override public Response intercept(Chain chain) throws IOException {
+                try { return (Response) patch.invoke(null, chain); }
+                catch (InvocationTargetException e) { throw new IOException(e.getCause()); }
+                catch (Exception e) { throw new IOException(e); }
+            }
+        }).addInterceptor(new Interceptor() {
+            @Override public Response intercept(Chain chain) throws IOException {
+                Request request = chain.request(); requests.add(request); running.set(chain.call());
+                if (request.tag() == HistoryMatcherRequests.RAW_METADATA) {
+                    assertTrue(chain.connectTimeoutMillis() <= 4000); assertTrue(chain.readTimeoutMillis() <= 7000);
+                    assertTrue(chain.call().timeout().timeoutNanos() <= TimeUnit.SECONDS.toNanos(8));
+                }
+                CountDownLatch gate = release;
+                if (gate != null) {
+                    entered.countDown();
+                    try { if (!gate.await(4, TimeUnit.SECONDS)) throw new IOException("Fixture release timeout"); }
+                    catch (InterruptedException e) { throw new IOException(e); }
+                }
+                try {
+                    String path = request.url().encodedPath();
+                    if (path.contains("/search")) {
+                        searchCalls.incrementAndGet();
+                        Buffer buffer = new Buffer(); request.body().writeTo(buffer);
+                        JSONObject query = new JSONObject(buffer.readUtf8());
+                        assertFalse(query.has("tabId"));
+                        if (searchFail) return json(request, 503, "{}");
+                        if (emptySearch) return json(request, 200, "{\"code\":0,\"data\":{\"results\":[]}}");
+                        JSONObject subject = new JSONObject().put("subjectId", SID).put("title", TITLE).put("subjectType", 1);
+                        JSONObject group = new JSONObject().put("subjects", new JSONArray().put(subject));
+                        JSONObject data = new JSONObject().put("results", new JSONArray().put(group));
+                        return json(request, 200, new JSONObject().put("code", 0).put("data", data).toString());
+                    }
+                    if (path.endsWith("/get")) { detailCalls.incrementAndGet(); return json(request, 200, detail(!detailWithoutQualities)); }
+                    if (path.endsWith("/resource")) {
+                        resourceCalls.incrementAndGet();
+                        // Reproduce the reported mismatch: quality=0 discovery fails, despite the detail card's choices.
+                        if (resourceFail || "0".equals(request.url().queryParameter("resolution"))) return json(request, 400, "{\"code\":400}");
+                        return json(request, 200, new JSONObject().put("code", 0).put("data", new JSONObject()
+                                .put("subjectId", SID).put("subjectType", 1).put("releaseDate", "2022-06-06")
+                                .put("list", new JSONArray().put(resource(480, 370000000)).put(resource(720, 605000000)))
+                                .put("collectionResolutions", new JSONArray().put(480).put(720))
+                                .put("pager", new JSONObject().put("hasMore", false))).toString());
+                    }
+                    throw new IOException("Unexpected fixture path");
+                } catch (Exception e) { throw new IOException(e); }
+            }
+        }).build();
+        CloudFrontPlayInfoClient.init(client, HttpUrl.parse("https://matcher.example.test/"));
+        field(CloudFrontPlayInfoClient.class, "signerProbed").setBoolean(null, true);
+        field(CloudFrontPlayInfoClient.class, "signMethod").set(null, null);
+    }
+    @After public void close() {
+        if (release != null) release.countDown();
+        client.connectionPool().evictAll(); client.dispatcher().executorService().shutdownNow();
+        HistoryMatcherCatalog.clear();
+    }
+    private static Response json(Request request, int code, String raw) {
+        return new Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("fixture")
+                .body(ResponseBody.create(MediaType.parse("application/json"), raw)).build();
+    }
+
+    @Test public void measureOfRevengeRecordHasTwoFilesButNoPerFileQuality() throws Exception {
+        JSONArray records = new JSONArray(new String(Files.readAllBytes(Paths.get("download_history.json")), StandardCharsets.UTF_8));
+        JSONObject record = null;
+        for (int i = 0; i < records.length(); i++) if (records.getJSONObject(i).getInt("rank") == 70) record = records.getJSONObject(i);
+        assertNotNull(record); assertEquals(TITLE, record.getString("title")); assertTrue(record.isNull("resolution"));
+        assertEquals(2, record.getInt("episodes")); assertEquals("930.2MB", record.getString("size"));
+        assertEquals(0, DownloadHistoryManager.movieQuality(HistoryRecoveryTest.entry(TITLE, 0, "Movie (Multi-file)"), new DownloadHistoryManager.MatchRecord()));
+    }
+
+    @Test public void displayed480And720ChoicesAreReusableWithoutASecondRequest() {
+        DownloadHistoryManager.CandidateSubject candidate = candidate();
+        HistoryMatcherCatalog.enrich(candidate, false);
+        assertTrue(candidate.resolutionSummary.contains("480P")); assertTrue(candidate.resolutionSummary.contains("720P"));
+        for (int i = 0; i < 5; i++) {
+            HistoryCatalogQualities choices = HistoryMatcherCatalog.available(candidate);
+            assertEquals(2, choices.choices().size()); assertEquals(370000000L, choices.get(480).size); assertEquals(605000000L, choices.get(720).size);
+        }
+        assertEquals(1, detailCalls.get()); assertEquals(0, resourceCalls.get());
+        assertSame(HistoryMatcherRequests.RAW_METADATA, requests.get(0).tag());
+    }
+
+    @Test public void selectedMovieCanSyncFromTheAlreadyLoadedExactResource() {
+        HistoryMatcherCatalog.enrich(candidate(), false);
+        HistoryResourceResolver.Result result = HistoryResourceResolver.resolve(SID, Collections.singletonList(new int[]{0, 0}), 720, false,
+                new HistoryResourceResolver.Source() {
+                    @Override public boolean cancelled() { return false; }
+                    @Override public HistoryResources.Page fetch(String sid, int quality, String page, int start) {
+                        assertEquals(720, quality); return HistoryMatcherCatalog.cachedMovieResources(sid, quality);
+                    }
+                });
+        assertTrue(result.complete); assertEquals("resource-720", result.resources.get("0:0").resourceId);
+        assertEquals(605000000L, result.resources.get("0:0").size);
+        assertEquals(1, detailCalls.get()); assertEquals(0, resourceCalls.get());
+    }
+
+    @Test public void exactMovieSelectionDoesNotDependOnQualityZeroDiscovery() {
+        final List<Integer> qualities = new ArrayList<Integer>();
+        HistoryResourceResolver.Result result = HistoryResourceResolver.resolve("subject", Collections.singletonList(new int[]{0, 0}), 720, false,
+                new HistoryResourceResolver.Source() {
+                    @Override public boolean cancelled() { return false; }
+                    @Override public HistoryResources.Page fetch(String sid, int quality, String page, int start) {
+                        qualities.add(quality);
+                        return quality == 0 ? null : HistoryRecoveryTest.page(HistoryRecoveryTest.resource("exact", 0, 0, 720, 123456));
+                    }
+                });
+        assertTrue(result.complete); assertEquals(Collections.singletonList(720), qualities);
+    }
+
+    @Test public void movieResourceRequestUsesMovieCoordinatesAndSelectedQuality() {
+        String raw = CloudFrontPlayInfoClient.fetchHistoryResourcePage(SID, 720, "1", 1, false);
+        assertNotNull(raw); Request request = requests.get(0);
+        assertEquals("720", request.url().queryParameter("resolution"));
+        assertEquals("0", request.url().queryParameter("se")); assertEquals("0", request.url().queryParameter("epFrom"));
+        assertEquals("0", request.url().queryParameter("epTo"));
+    }
+
+    @Test public void cardResourceFallbackUsesTheSameMovieEndpointNotBrokenDiscovery() {
+        detailWithoutQualities = true;
+        DownloadHistoryManager.CandidateSubject candidate = candidate(); HistoryMatcherCatalog.enrich(candidate, false);
+        assertEquals(2, HistoryMatcherCatalog.available(candidate).choices().size());
+        assertEquals(1, detailCalls.get()); assertEquals(1, resourceCalls.get());
+        Request resource = requests.get(requests.size() - 1);
+        assertNull(resource.url().queryParameter("resolution")); assertEquals("0", resource.url().queryParameter("se"));
+        assertEquals("0", resource.url().queryParameter("ep"));
+    }
+
+    @Test public void metadataFailureCannotEraseAlreadyLoadedChoices() throws Exception {
+        DownloadHistoryManager.CandidateSubject candidate = candidate();
+        candidate.setQualities(HistoryCatalogQualities.parse(detail(true), SID));
+        detailWithoutQualities = true; resourceFail = true;
+        HistoryMatcherCatalog.enrich(candidate, true);
+        assertNotNull(HistoryMatcherCatalog.available(candidate).get(480)); assertNotNull(candidate.catalogQualities.get(720));
+    }
+
+    @Test public void repeatedSearchUsesCacheAndReturnsIndependentCandidateObjects() {
+        HistoryMatcherCatalog.SearchResult first = HistoryMatcherCatalog.search(TITLE, 0, "", new HistoryMatcherRequests.Operation(), false);
+        assertEquals(1, first.candidates.size()); assertFalse(first.cached);
+        first.candidates.get(0).title = "locally edited";
+        HistoryMatcherCatalog.SearchResult second = HistoryMatcherCatalog.search(TITLE, 0, "", new HistoryMatcherRequests.Operation(), false);
+        assertTrue(second.cached); assertEquals(TITLE, second.candidates.get(0).title); assertEquals(1, searchCalls.get());
+        HistoryMatcherCatalog.search(TITLE, 0, "", new HistoryMatcherRequests.Operation(), true);
+        assertEquals(2, searchCalls.get());
+    }
+
+    @Test public void failedSearchIsNotCachedAsNoMatches() {
+        searchFail = true;
+        assertFalse(HistoryMatcherCatalog.search(TITLE, 0, "", new HistoryMatcherRequests.Operation(), false).validResponse);
+        assertEquals(2, searchCalls.get()); searchFail = false; emptySearch = true;
+        assertTrue(HistoryMatcherCatalog.search(TITLE, 0, "", new HistoryMatcherRequests.Operation(), false).validResponse);
+        assertEquals(4, searchCalls.get()); emptySearch = false;
+        assertEquals(1, HistoryMatcherCatalog.search(TITLE, 0, "", new HistoryMatcherRequests.Operation(), false).candidates.size());
+        assertEquals(5, searchCalls.get());
+    }
+
+    @Test public void staleSearchCancellationCancelsTheActualHttpCallAndSkipsFallbacks() throws Exception {
+        entered = new CountDownLatch(1); release = new CountDownLatch(1);
+        final HistoryMatcherRequests.Operation operation = new HistoryMatcherRequests.Operation();
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            Future<HistoryMatcherCatalog.SearchResult> result = worker.submit(new Callable<HistoryMatcherCatalog.SearchResult>() {
+                @Override public HistoryMatcherCatalog.SearchResult call() { return HistoryMatcherCatalog.search(TITLE, 0, "alias", operation, false); }
+            });
+            assertTrue(entered.await(2, TimeUnit.SECONDS)); operation.cancel();
+            assertTrue(running.get().isCanceled()); release.countDown();
+            assertTrue(result.get(2, TimeUnit.SECONDS).candidates.isEmpty()); assertEquals(1, requests.size());
+        } finally { release.countDown(); worker.shutdownNow(); }
+    }
+
+    @Test public void alreadyCancelledOperationMakesNoRequestAndRejectsLateRegistrations() {
+        HistoryMatcherRequests.Operation operation = new HistoryMatcherRequests.Operation(); operation.cancel();
+        assertTrue(HistoryMatcherCatalog.search(TITLE, 0, "", operation, false).candidates.isEmpty());
+        Call late = client.newCall(new Request.Builder().url("https://matcher.example.test/get").build());
+        assertFalse(operation.register(late)); assertTrue(late.isCanceled()); assertEquals(0, requests.size());
+    }
+
+    @Test public void parallelDetailRequestsCoalesceAndDoNotBlockOtherCacheKeys() throws Exception {
+        entered = new CountDownLatch(1); release = new CountDownLatch(1);
+        ExecutorService workers = Executors.newFixedThreadPool(3);
+        final DownloadHistoryManager.CandidateSubject first = candidate(), second = candidate();
+        try {
+            Future<?> a = workers.submit(new Runnable() { @Override public void run() { HistoryMatcherCatalog.enrich(first, false); } });
+            assertTrue(entered.await(2, TimeUnit.SECONDS));
+            Future<?> b = workers.submit(new Runnable() { @Override public void run() { HistoryMatcherCatalog.enrich(second, false); } });
+            Future<HistoryCatalogQualities> peek = workers.submit(new Callable<HistoryCatalogQualities>() {
+                @Override public HistoryCatalogQualities call() { return HistoryMatcherCatalog.available(candidate()); }
+            });
+            assertTrue(peek.get(1, TimeUnit.SECONDS).isEmpty()); release.countDown();
+            a.get(2, TimeUnit.SECONDS); b.get(2, TimeUnit.SECONDS);
+            assertEquals(1, detailCalls.get()); assertEquals(2, first.catalogQualities.choices().size()); assertEquals(2, second.catalogQualities.choices().size());
+        } finally { release.countDown(); workers.shutdownNow(); }
+    }
+
+    @Test public void boundedCacheExpiresAndEvictsLeastRecentlyUsedEntries() {
+        final long[] time = {0};
+        HistoryMatcherCache<String> cache = new HistoryMatcherCache<String>(2, 100, new HistoryMatcherCache.Clock() {
+            @Override public long now() { return time[0]; }
+        });
+        cache.put("a", "A"); cache.put("b", "B"); assertEquals("A", cache.get("a")); cache.put("c", "C");
+        assertNull(cache.get("b")); assertEquals("A", cache.get("a")); time[0] = 100; assertNull(cache.get("a")); assertNull(cache.get("c"));
+    }
+
+    @Test public void cacheFailuresDoNotPoisonFutureLoads() {
+        HistoryMatcherCache<String> cache = new HistoryMatcherCache<String>(2, 1000);
+        assertNull(cache.getOrLoad("key", new Callable<String>() { @Override public String call() { throw new IllegalStateException("offline"); } }));
+        assertEquals("recovered", cache.getOrLoad("key", new Callable<String>() { @Override public String call() { return "recovered"; } }));
+    }
+
+    @Test public void parserSupportsVisibleChoiceSchemasAndScopesTheSubject() throws Exception {
+        for (String shape : new String[]{"downloads", "list", "resolutionList"}) {
+            String json = new JSONObject().put("code", 0).put("data", new JSONObject().put("subjectId", SID)
+                    .put(shape, new JSONArray().put(resource(480, 123)).put(resource(720, 456)))).toString();
+            HistoryCatalogQualities parsed = HistoryCatalogQualities.parse(json, SID);
+            assertEquals(2, parsed.choices().size()); assertEquals(456, parsed.get(720).size);
+            assertTrue(HistoryCatalogQualities.parse(json, "another-subject").isEmpty());
+        }
+        assertTrue(HistoryCatalogQualities.parse("{\"code\":500,\"data\":{\"collectionResolutions\":[480,720]}}", SID).isEmpty());
+        HistoryCatalogQualities declarations = HistoryCatalogQualities.parse("{\"data\":{\"collectionResolutions\":[480,720]}}", SID);
+        assertEquals(2, declarations.choices().size()); assertEquals(0, declarations.get(480).size);
+    }
+
+    @Test public void ambiguousEpisodeSizesAreNotDisplayedAsOneFilesSize() throws Exception {
+        JSONObject data = new JSONObject().put("list", new JSONArray().put(resource(720, 100))
+                .put(resource(720, 200)).put(resource(720, 300)));
+        HistoryCatalogQualities choices = HistoryCatalogQualities.parse(new JSONObject().put("data", data).toString(), SID);
+        assertNotNull(choices.get(720)); assertEquals(0, choices.get(720).size);
+        HistoryCatalogQualities oneEpisode = HistoryCatalogQualities.parse(new JSONObject().put("list", new JSONArray().put(resource(720, 300))).toString(), SID);
+        assertEquals(0, choices.merge(oneEpisode).get(720).size);
+    }
+
+    @Test public void explicitSavedQualityRoundTripsWithoutGuessingFromTheGroupSize() throws Exception {
+        DownloadHistoryManager.MatchRecord match = new DownloadHistoryManager.MatchRecord(); match.subjectId = SID;
+        match.selectedMovieResolution = 720; match.userConfirmed = true;
+        DownloadHistoryManager.MatchRecord read = DownloadHistoryManager.MatchRecord.fromJson(match.toJson().toString());
+        assertEquals(720, read.selectedMovieResolution); assertTrue(read.userConfirmed);
+        assertEquals(720, DownloadHistoryManager.movieQuality(HistoryRecoveryTest.entry(TITLE, 0, "Movie (Multi-file)"), read));
+    }
+
+    @Test public void suggestionCacheIsNotProofOfUniqueExhaustiveMatching() {
+        HistoryMatcherCatalog.SearchResult suggestions = HistoryMatcherCatalog.search(TITLE, 0, "", new HistoryMatcherRequests.Operation(), false);
+        assertEquals(1, suggestions.candidates.size());
+        assertFalse(HistoryMatchPolicy.assess(TITLE, 1, "", suggestions.candidates, false).safe);
+    }
+
+    @Test public void dialogWiringUsesLoadedChoicesAndSeparatesImagesFromSaves() throws Exception {
+        String ui = new String(Files.readAllBytes(Paths.get("app/src/main/java/hx/DownloadHistoryPortDialog.java")), StandardCharsets.UTF_8);
+        assertFalse(ui.contains("Could not load catalog qualities")); assertFalse(ui.contains("This history entry has no quality recorded"));
+        String confirmation = ui.substring(ui.indexOf("private static void confirmMovieMatch"), ui.indexOf("private static void showMovieQualityChoices"));
+        assertTrue(confirmation.contains("HistoryMatcherCatalog.available(candidate)")); assertFalse(confirmation.contains("fetchHistoryResourcePage"));
+        assertTrue(ui.contains("IMAGE_POOL.execute")); assertTrue(ui.contains("CATALOG_ACTIONS.execute"));
+        assertTrue(ui.contains("searchOperation[0].cancel()")); assertTrue(ui.contains("inSampleSize"));
+        assertTrue(ui.contains("historyLimit[0]")); assertTrue(ui.contains("Show more matches"));
+    }
+}

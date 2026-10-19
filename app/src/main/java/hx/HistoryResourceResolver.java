@@ -34,7 +34,9 @@ public final class HistoryResourceResolver {
             result.message = "Select the movie's original download quality first.";
             return result;
         }
-        HistoryResources.Page first = source.fetch(subjectId, 0, "1", 1);
+        // A movie's explicit quality is enough to ask for its exact file. Quality=0 discovery
+        // can fail even when the card already displayed valid 480p/720p choices.
+        HistoryResources.Page first = source.fetch(subjectId, series ? 0 : historicalQuality, "1", 1);
         if (first == null || !first.valid || source.cancelled()) return result;
 
         if (series && !first.qualitiesKnown) {
@@ -60,8 +62,8 @@ public final class HistoryResourceResolver {
             boolean exhausted = false;
             for (int pageIndex = 0; pageIndex < MAX_PAGES; pageIndex++) {
                 if (source.cancelled()) return result;
-                HistoryResources.Page page = source.fetch(subjectId, quality.intValue(), pageToken,
-                        pageIndex * PAGE_SIZE + 1);
+                HistoryResources.Page page = !series && pageIndex == 0 ? first
+                        : source.fetch(subjectId, quality.intValue(), pageToken, pageIndex * PAGE_SIZE + 1);
                 if (page == null || !page.valid) {
                     allResponsesComplete = false;
                     break;
