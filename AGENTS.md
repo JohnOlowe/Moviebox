@@ -3,7 +3,7 @@
 ## Overview
 
 This repository contains the decompiled source code, resources, manifest, SDK-less
-build pipeline, unit tests, signing keystore, and orphan-branch publisher for
+build pipeline, unit tests, signing keystore, and replaceable-tip APK publisher for
 **MovieBox** (`com.community.oneroon`, v4.0.20.0813.05, `versionCode=50020121`),
 built using the toolchain from [`JohnOlowe/GhostHand`](https://github.com/JohnOlowe/GhostHand).
 
@@ -25,15 +25,27 @@ built using the toolchain from [`JohnOlowe/GhostHand`](https://github.com/JohnOl
   classpath stub generator (`make_dex_stubs.py`), API-34 Apktool framework patcher
   (`patch_framework.py`), and static APK verifier (`verify_apk.py`).
 - `build.sh` — End-to-end build script (`./build.sh`, `./build.sh test`, `./build.sh clean`).
-- `publish-apk.sh` — Publishes **only the debug APK** (`MovieBox-debug.apk`) and
-  `README.md` to the single-commit orphan `apk` branch via `git hash-object`,
-  `git mktree`, and `git commit-tree`.
+- `publish-apk.sh` — By default preserves source history on the current branch and adds
+  `MovieBox-debug.apk` plus a generated `README.md` in one replaceable `[apk-publish]`
+  tip commit. The script keeps the local branch at its pure-source commit. A legacy
+  explicit orphan mode also exists; it is not the default workflow.
 
 ## Standing Rules
 
 1. **Keep vendor caches in `/tmp`:** Never vendor the ~120 MB JRE/JAR toolchain inside
    the repository working tree; `build.sh` uses `/tmp/ghosthand-tools/vendor` and
    `/tmp/moviebox-build`.
-2. **Debug APK only on the `apk` branch:** `publish-apk.sh` publishes only the signed
-   debug APK (`MovieBox-debug.apk`) and `README.md` as a single parentless commit on
-   the `apk` branch — never include a release APK.
+2. **Always commit and push completed work:** Commit source changes to the session's
+   working branch and push that same branch to GitHub. Do not finish with source changes
+   only saved in the workspace. Never switch to or publish another branch in a branch-fixed session.
+3. **Source has history; built APKs do not:** Keep `*.apk` out of source commits. Use the
+   default `publish-apk.sh` workflow on the current branch: the built debug APK and its
+   generated README live only in the replaceable `[apk-publish]` tip. Do not commit new
+   source work on top of that synthetic tip; use its source parent. Never publish a release APK.
+   "Historyless APK" refers to Git artifact history, not the app's download-history feature.
+4. **Safe publication:** Commit before building/publishing. The publisher rejects dirty
+   source, retained built-APK ancestry, and unrelated remote changes; tip replacement uses
+   an explicit force-with-lease. Verify the remote parent is the intended source commit and
+   only the latest `MovieBox-debug.apk` appears in that branch's artifact history.
+5. **Keep diagnostics intact:** Rewriting an obsolete synthetic artifact commit must not
+   discard source or backup changes. The original upstream branches must not be changed.

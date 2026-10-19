@@ -114,6 +114,7 @@ if [ "$RUN_TESTS" -eq 1 ]; then
             org.junit.runner.JUnitCore com.community.oneroon.MovieBoxDecompileTest hx.HistoryRecoveryTest
         python3 "$ROOT/toolchain/test_history_sql.py" "$JAVA" \
             "$TEST_CLASSES:$MAIN_CLASSES:$VENDOR/test-json-20250517.jar:$CLASSPATH_JAR:$VENDOR/kotlin-stdlib.jar:$ANDROID_JAR"
+        python3 "$ROOT/toolchain/test_publish_apk.py"
     fi
 fi
 

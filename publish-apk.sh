@@ -3,7 +3,7 @@
 #
 #   bash publish-apk.sh [--debug-apk FILE] [--branch BRANCH] [--remote origin] [--orphan] [--no-push]
 #
-# By default, publishes to the current branch (arena/3f264a52-moviebox):
+# By default, publishes to the current working branch:
 #   - All project/source files remain tracked in Git as normal.
 #   - *.apk files are ignored in .gitignore and untracked in the local index/source commits.
 #   - The synthetic publish commit attaches MovieBox-debug.apk (no release APK) and README.md
@@ -16,7 +16,10 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$HERE"
 
-CURRENT_BRANCH="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo arena/3f264a52-moviebox)"
+CURRENT_BRANCH="$(git symbolic-ref --quiet --short HEAD)" || {
+  echo "refusing to publish from a detached HEAD; use the working source branch" >&2
+  exit 1
+}
 BRANCH="$CURRENT_BRANCH"
 REMOTE="origin"
 DEBUG_APK="app/build/outputs/apk/debug/app-debug.apk"
@@ -46,6 +49,19 @@ done
   echo "  bash build.sh" >&2
   exit 1
 }
+
+# Publish only committed source. Otherwise the APK can silently differ from its reported source revision.
+if [ -n "$(git status --porcelain --untracked-files=normal)" ]; then
+  echo "refusing to publish: commit source changes first (do not add ignored APK files)" >&2
+  exit 1
+fi
+
+# Snapshot the remote tip before verification/upload. A concurrent update must never be overwritten.
+EXPECTED_REMOTE=""
+if [ "$PUSH" = "1" ]; then
+  REMOTE_REF="$(git ls-remote --heads "$REMOTE" "refs/heads/$BRANCH")"
+  EXPECTED_REMOTE="$(printf '%s' "$REMOTE_REF" | cut -f1)"
+fi
 
 VENDOR="${ANDROID_VENDOR:-/tmp/ghosthand-tools/vendor}"
 JAVA=""
@@ -112,6 +128,37 @@ if git log -1 --pretty=%B "$BASE_COMMIT" 2>/dev/null | grep -q '\[apk-publish\]'
   fi
 fi
 
+if [ "$ORPHAN" != "1" ]; then
+  # A source commit made on top of an artifact tip would retain old binary builds forever.
+  if [ -n "$(git rev-list "$BASE_COMMIT" -- "$DEBUG_NAME")" ]; then
+    echo "refusing to publish: $DEBUG_NAME is already in source ancestry" >&2
+    echo "Keep source commits on the source parent of [apk-publish], not on the artifact commit." >&2
+    exit 1
+  fi
+  if [ -n "$EXPECTED_REMOTE" ]; then
+    if ! git cat-file -e "$EXPECTED_REMOTE^{commit}" 2>/dev/null; then
+      git fetch --no-tags --filter=blob:none "$REMOTE" "$EXPECTED_REMOTE"
+    fi
+    if ! git merge-base --is-ancestor "$EXPECTED_REMOTE" "$BASE_COMMIT"; then
+      REMOTE_SUBJECT="$(git log -1 --format=%s "$EXPECTED_REMOTE")"
+      REMOTE_PARENT="$(git log -1 --format=%P "$EXPECTED_REMOTE")"
+      if [[ "$REMOTE_SUBJECT" != *"[apk-publish]" ]] || [ -z "$REMOTE_PARENT" ] \
+          || [[ "$REMOTE_PARENT" == *" "* ]] \
+          || ! git merge-base --is-ancestor "$REMOTE_PARENT" "$BASE_COMMIT"; then
+        echo "refusing to replace remote source changes; fetch and reconcile them first" >&2
+        exit 1
+      fi
+      REMOTE_DELTA="$(git diff --name-only "$REMOTE_PARENT" "$EXPECTED_REMOTE")"
+      while IFS= read -r changed; do
+        case "$changed" in
+          "$DEBUG_NAME"|README.md|"") ;;
+          *) echo "refusing to replace a publish tip containing source changes: $changed" >&2; exit 1 ;;
+        esac
+      done <<< "$REMOTE_DELTA"
+    fi
+  fi
+fi
+
 SOURCE_REV="$(git rev-parse --short "$BASE_COMMIT" 2>/dev/null || echo unknown)"
 SOURCE_DESC="$(git log -1 --pretty=%s "$BASE_COMMIT" 2>/dev/null || echo unknown)"
 STAMP="$(date -u '+%Y-%m-%d %H:%M UTC')"
@@ -160,7 +207,7 @@ uninstalling or losing app data.
 ## Build it yourself
 
 \`\`\`bash
-bash build.sh                  # compile 109 Java sources + run JUnit tests + build debug APK
+bash build.sh                  # compile source, run tests, and build the signed debug APK
 bash build.sh --publish        # build debug APK and publish to this branch
 \`\`\`
 
@@ -208,8 +255,16 @@ echo "base   : $BASE_COMMIT"
 echo "commit : $COMMIT"
 
 if [ "$PUSH" = "1" ]; then
-  echo "pushing -> $REMOTE $BRANCH (force: replaces any previous [apk-publish] tip commit)"
-  git push --force "$REMOTE" "$COMMIT:refs/heads/$BRANCH"
+  # Push updates remote-tracking refs too. Retain their tiny commit/tree/README objects,
+  # but promise the large APK from the remote so cleaning /tmp does not leave broken refs
+  # or accumulate ~58 MB APK blobs in the local source object store.
+  git config "remote.$REMOTE.promisor" true
+  git config "remote.$REMOTE.partialclonefilter" blob:none
+  mkdir -p "$REAL_OBJ_DIR/pack"
+  META_PACK="$(printf '%s\n' "$COMMIT" "$TREE" "$README_BLOB" | git pack-objects "$REAL_OBJ_DIR/pack/pack")"
+  : > "$REAL_OBJ_DIR/pack/pack-$META_PACK.promisor"
+  echo "pushing -> $REMOTE $BRANCH (lease-checked replacement of the prior [apk-publish] tip)"
+  git push --force-with-lease="refs/heads/$BRANCH:$EXPECTED_REMOTE" "$REMOTE" "$COMMIT:refs/heads/$BRANCH"
   echo
   echo "Published $DEBUG_NAME to $REMOTE/$BRANCH without tracking *.apk in local working tree."
 else

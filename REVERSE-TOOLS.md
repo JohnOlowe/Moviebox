@@ -60,6 +60,10 @@ on `./build.sh`) installs the self-contained toolchain outside the git tree:
 # Run only Java compilation + JUnit 4 unit tests (~3s):
 ./build.sh test
 
-# Publish the signed debug APK (MovieBox-debug.apk) to the single-commit orphan `apk` branch:
+# After committing source changes, publish the signed debug APK on the current branch.
+# Source history is preserved; only the replaceable [apk-publish] tip contains the built APK.
 ./publish-apk.sh
+
+# Verify the Git publishing contracts (no Android runtime required):
+python3 toolchain/test_publish_apk.py
 ```
