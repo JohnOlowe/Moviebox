@@ -547,9 +547,11 @@ public class MovieBoxDecompileTest {
         assertTrue("Must never call writableDb.Y() (beginTransactionReadOnly)",
                 !mgrSrc.contains("writableDb.Y()"));
 
-        // 2. Verify DownloadEsHelper.e (subjectId -> List<DownloadBean>) is rebuilt and my.a is posted
-        assertTrue("Must clear and rebuild DownloadEsHelper.e",
-                mgrSrc.contains("new String[]{\"c\", \"e\"}"));
+        // 2. Native q uses resourceId; K uses subjectId+se+ep, NOT subjectId -> List.
+        assertTrue("Must clear and rebuild all native indexes",
+                mgrSrc.contains("new String[]{\"c\", \"d\", \"e\"}"));
+        assertTrue("Must use the actual native episode cache key",
+                mgrSrc.contains("HistoryResources.episodeCacheKey(sid, bean.getSe(), bean.getEp())"));
         assertTrue("Must post my.a to FlowEventBus for DownloadedListFragment.n1()",
                 mgrSrc.contains("my.a.class.getName()"));
         assertTrue("Must invoke native SearchApi (yq.g) for exact catalog search parity",

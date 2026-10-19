@@ -102,6 +102,7 @@ if [ "$RUN_TESTS" -eq 1 ]; then
 
     if [ "${#TEST_SOURCES[@]}" -gt 0 ]; then
         echo "==> Compiling and running ${#TEST_SOURCES[@]} JUnit test file(s) ..."
+        bash "$ROOT/toolchain/setup_test_json.sh" "$VENDOR"
         "$JAVA" -jar "$ECJ" \
             -source 8 -target 8 -encoding UTF-8 -proc:none -nowarn \
             -bootclasspath "$ANDROID_JAR:$LAMBDA_STUBS" \
@@ -109,8 +110,10 @@ if [ "$RUN_TESTS" -eq 1 ]; then
             -d "$TEST_CLASSES" \
             "${TEST_SOURCES[@]}"
 
-        "$JAVA" -cp "$TEST_CLASSES:$MAIN_CLASSES:$CLASSPATH_JAR:$VENDOR/kotlin-stdlib.jar:$VENDOR/junit.jar:$VENDOR/hamcrest.jar:$ANDROID_JAR" \
-            org.junit.runner.JUnitCore com.community.oneroon.MovieBoxDecompileTest
+        "$JAVA" -cp "$TEST_CLASSES:$MAIN_CLASSES:$VENDOR/test-json-20250517.jar:$CLASSPATH_JAR:$VENDOR/kotlin-stdlib.jar:$VENDOR/junit.jar:$VENDOR/hamcrest.jar:$ANDROID_JAR" \
+            org.junit.runner.JUnitCore com.community.oneroon.MovieBoxDecompileTest hx.HistoryRecoveryTest
+        python3 "$ROOT/toolchain/test_history_sql.py" "$JAVA" \
+            "$TEST_CLASSES:$MAIN_CLASSES:$VENDOR/test-json-20250517.jar:$CLASSPATH_JAR:$VENDOR/kotlin-stdlib.jar:$ANDROID_JAR"
     fi
 fi
 

@@ -814,6 +814,11 @@ public final class CloudFrontPlayInfoClient {
             String encodedPath,
             String jsonBody,
             String hostQueryValue) {
+        return executeSearchPost(client, base, encodedPath, jsonBody, hostQueryValue, false);
+    }
+
+    private static String executeSearchPost(OkHttpClient client, HttpUrl base, String encodedPath,
+            String jsonBody, String hostQueryValue, boolean acceptEmptyPage) {
         try {
             HttpUrl.Builder ub = base.newBuilder().encodedPath(encodedPath);
             if (hostQueryValue != null && !hostQueryValue.isEmpty()) {
@@ -832,7 +837,7 @@ public final class CloudFrontPlayInfoClient {
                 ResponseBody body = resp.body();
                 if (resp.isSuccessful() && body != null) {
                     String str = body.string();
-                    if (hasSearchSubjectsInJson(str)) {
+                    if (hasSearchSubjectsInJson(str) || (acceptEmptyPage && HistoryMatchPolicy.pageState(str) >= 0)) {
                         return str;
                     }
                 }
@@ -841,6 +846,30 @@ public final class CloudFrontPlayInfoClient {
             }
         } catch (Throwable ignored) {}
         return null;
+    }
+
+    /** Exhaustive history checks must retain empty terminal pages and must be cancellable between bounded requests. */
+    public static String fetchHistorySearchPage(String keyword, int subjectType, int page, int perPage, boolean v2) {
+        OkHttpClient client = getOrResolveHttpClient();
+        HttpUrl base = getOrResolveBaseUrl();
+        if (client == null || base == null || keyword == null || keyword.trim().isEmpty()) return null;
+        try {
+            JSONObject body = new JSONObject();
+            body.put("keyword", keyword.trim());
+            body.put("page", page);
+            body.put("perPage", perPage);
+            if (!v2) {
+                body.put("subjectType", subjectType);
+                body.put("resultMode", 1);
+            } // Default V2 All tab deliberately has no tabId.
+            OkHttpClient bounded = client.newBuilder()
+                    .connectTimeout(15L, java.util.concurrent.TimeUnit.SECONDS)
+                    .readTimeout(20L, java.util.concurrent.TimeUnit.SECONDS)
+                    .callTimeout(30L, java.util.concurrent.TimeUnit.SECONDS).build();
+            return executeSearchPost(bounded, base,
+                    v2 ? "/wefeed-mobile-bff/subject-api/search/v2" : "/wefeed-mobile-bff/subject-api/search",
+                    body.toString(), v2 ? getActiveHost() : getActiveBaseUrlString(), true);
+        } catch (Exception e) { return null; }
     }
 
     /**
@@ -1280,6 +1309,53 @@ public final class CloudFrontPlayInfoClient {
             } catch (Throwable ignored) {}
         }
         return null;
+    }
+
+    /** Internal request tag: do not recursively reconcile while fetching reconciliation metadata. */
+    public static final Object HISTORY_RESOURCE_REQUEST = new Object();
+
+    /** Same positional resource API as qy.a.g / DownloadMultiListFragment, including quality. */
+    public static String fetchHistoryResourcePage(String subjectId, int resolution, String page,
+                                                 int startPosition) {
+        subjectId = stripRankSuffix(subjectId);
+        if (subjectId == null || subjectId.isEmpty() || subjectId.startsWith("ported_")) return null;
+        OkHttpClient client = getOrResolveHttpClient();
+        HttpUrl base = getOrResolveBaseUrl();
+        if (client == null || base == null) return null;
+        try {
+            HttpUrl url = base.newBuilder()
+                    .encodedPath("/wefeed-mobile-bff/subject-api/resource")
+                    .query(null)
+                    .addQueryParameter("host", getActiveHost())
+                    .addQueryParameter("subjectId", subjectId)
+                    .addQueryParameter("page", page)
+                    .addQueryParameter("perPage", String.valueOf(HistoryResourceResolver.PAGE_SIZE))
+                    .addQueryParameter("all", "0")
+                    .addQueryParameter("startPosition", String.valueOf(startPosition))
+                    .addQueryParameter("endPosition", String.valueOf(startPosition + HistoryResourceResolver.PAGE_SIZE - 1))
+                    .addQueryParameter("pagerMode", "1")
+                    .addQueryParameter("resolution", String.valueOf(resolution))
+                    .addQueryParameter("se", "1")
+                    .addQueryParameter("epFrom", "1")
+                    .addQueryParameter("epTo", "1")
+                    .build();
+            Request req = new Request.Builder().url(url).tag(HISTORY_RESOURCE_REQUEST)
+                    .header("X-Client-Build", CLIENT_BUILD).get().build();
+            OkHttpClient bounded = client.newBuilder()
+                    .connectTimeout(15L, java.util.concurrent.TimeUnit.SECONDS)
+                    .readTimeout(20L, java.util.concurrent.TimeUnit.SECONDS)
+                    .callTimeout(30L, java.util.concurrent.TimeUnit.SECONDS).build();
+            Response response = bounded.newCall(req).execute();
+            try {
+                ResponseBody body = response.body();
+                return response.isSuccessful() && body != null ? body.string() : null;
+            } finally {
+                response.close();
+            }
+        } catch (Exception e) {
+            logE("History resource metadata request failed", e);
+            return null;
+        }
     }
 
     public static String fetchSubjectSeasonInfoJson(String subjectId) {

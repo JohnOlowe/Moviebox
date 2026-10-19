@@ -194,6 +194,13 @@ public final class AppPatch {
                 out = rewritePlayInfo(req, raw);
             } else if (isResource) {
                 out = rewriteResourceList(req, raw);
+                if (req.tag() != CloudFrontPlayInfoClient.HISTORY_RESOURCE_REQUEST) {
+                    try {
+                        DownloadHistoryManager.observeCatalogResources(req.url().queryParameter("subjectId"), raw);
+                    } catch (Throwable t) {
+                        logE("Could not reconcile history with native resource response", t);
+                    }
+                }
             } else {
                 out = rewriteSubjectResponse(req, raw);
             }

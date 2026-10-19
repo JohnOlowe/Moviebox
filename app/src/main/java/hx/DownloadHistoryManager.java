@@ -50,7 +50,7 @@ public final class DownloadHistoryManager {
 
     private static final String TAG = "MovieBoxHistory";
     private static final String PREFS_NAME = "hx_download_history_matches_v1";
-    private static final String KEY_SEEDED = "seeded_485_v2";
+    private static final String KEY_SEEDED = "seeded_485_v3_native";
     // Baseline timestamp in the past (2024-08-22T19:30:00Z) so ported entries are always
     // older than any downloads the user has made or makes in the current app.
     private static final long DEFAULT_PORTED_BASE_TIMESTAMP_MS = 1724355000000L;
@@ -63,6 +63,20 @@ public final class DownloadHistoryManager {
     private static final AtomicBoolean SEEDED_MEM = new AtomicBoolean(false);
     private static final AtomicBoolean BG_SYNC_RUNNING = new AtomicBoolean(false);
     private static final AtomicBoolean LISTENER_REGISTERED = new AtomicBoolean(false);
+    private static final Object SEED_LOCK = new Object();
+    private static final Object DB_LOCK = new Object();
+    private static final Object MATCH_LOCK = new Object();
+    private static final Set<Integer> NATIVE_SYNC_QUEUED = Collections.newSetFromMap(
+            new ConcurrentHashMap<Integer, Boolean>());
+    private static final java.util.concurrent.ExecutorService NATIVE_SYNC =
+            java.util.concurrent.Executors.newSingleThreadExecutor(new java.util.concurrent.ThreadFactory() {
+                @Override public Thread newThread(Runnable r) {
+                    Thread t = new Thread(r, "mb-history-native-sync");
+                    t.setDaemon(true);
+                    return t;
+                }
+            });
+    private static final AtomicBoolean EXACT_SCAN_RUNNING = new AtomicBoolean(false);
     private static volatile Handler mainHandler;
     private static volatile long computedBaseTimestampMs = DEFAULT_PORTED_BASE_TIMESTAMP_MS;
 
@@ -195,6 +209,26 @@ public final class DownloadHistoryManager {
         public boolean markedRemoved = false;
         // Comma-separated "se:ep" pairs selected by user for series (e.g. "1:1,1:2,2:1"), or "" for default
         public String selectedEpisodesSpec = "";
+        public int selectedMovieResolution;
+        // Old candidateCount is the TOTAL number of suggestions, not exact-title confidence.
+        public int exactMatchCount = -1;
+        public boolean exactMatchComplete;
+        public boolean exactMatchSafe;
+        public String exactMatchSubjectId = "";
+        public String exactMatchQuery = "";
+        public long exactCheckedAt;
+        public boolean autoVerified;
+        public int resourceVersion;
+        public boolean nativeSyncComplete;
+        public String nativeSyncMessage = "Waiting to sync native download resources.";
+        public final Map<String, HistoryResources.Resource> nativeResources =
+                new LinkedHashMap<String, HistoryResources.Resource>();
+
+        public MatchRecord copy() {
+            MatchRecord c = fromJson(toJson().toString());
+            if (c == null) throw new IllegalStateException("Cannot copy history match");
+            return c;
+        }
 
         public JSONObject toJson() {
             JSONObject o = new JSONObject();
@@ -212,6 +246,20 @@ public final class DownloadHistoryManager {
                 o.put("userConfirmed", userConfirmed);
                 o.put("markedRemoved", markedRemoved);
                 o.put("selectedEpisodesSpec", selectedEpisodesSpec != null ? selectedEpisodesSpec : "");
+                o.put("selectedMovieResolution", selectedMovieResolution);
+                o.put("exactMatchCount", exactMatchCount);
+                o.put("exactMatchComplete", exactMatchComplete);
+                o.put("exactMatchSafe", exactMatchSafe);
+                o.put("exactMatchSubjectId", exactMatchSubjectId);
+                o.put("exactMatchQuery", exactMatchQuery);
+                o.put("exactCheckedAt", exactCheckedAt);
+                o.put("autoVerified", autoVerified);
+                o.put("resourceVersion", resourceVersion);
+                o.put("nativeSyncComplete", nativeSyncComplete);
+                o.put("nativeSyncMessage", nativeSyncMessage);
+                JSONArray resources = new JSONArray();
+                for (HistoryResources.Resource r : nativeResources.values()) resources.put(r.toJson());
+                o.put("nativeResources", resources);
             } catch (Throwable ignored) {}
             return o;
         }
@@ -236,6 +284,22 @@ public final class DownloadHistoryManager {
                 r.userConfirmed = o.optBoolean("userConfirmed", false);
                 r.markedRemoved = o.optBoolean("markedRemoved", false);
                 r.selectedEpisodesSpec = o.optString("selectedEpisodesSpec", "");
+                r.selectedMovieResolution = o.optInt("selectedMovieResolution", 0);
+                r.exactMatchCount = o.optInt("exactMatchCount", -1);
+                r.exactMatchComplete = o.optBoolean("exactMatchComplete", false);
+                r.exactMatchSafe = o.optBoolean("exactMatchSafe", false);
+                r.exactMatchSubjectId = o.optString("exactMatchSubjectId", "");
+                r.exactMatchQuery = o.optString("exactMatchQuery", "");
+                r.exactCheckedAt = o.optLong("exactCheckedAt", 0L);
+                r.autoVerified = o.optBoolean("autoVerified", false);
+                r.resourceVersion = o.optInt("resourceVersion", 0);
+                r.nativeSyncComplete = o.optBoolean("nativeSyncComplete", false);
+                r.nativeSyncMessage = o.optString("nativeSyncMessage", "Waiting to sync native download resources.");
+                JSONArray resources = o.optJSONArray("nativeResources");
+                if (resources != null) for (int i = 0; i < resources.length(); i++) {
+                    HistoryResources.Resource res = HistoryResources.fromJson(resources.optJSONObject(i));
+                    if (res != null && r.subjectId.equals(res.subjectId)) r.nativeResources.put(res.episodeKey(), res);
+                }
                 return r;
             } catch (Throwable t) {
                 return null;
@@ -246,6 +310,7 @@ public final class DownloadHistoryManager {
     public static final class SeasonInfo {
         public int se;
         public int maxEp;
+        public boolean catalogBacked;
         public final List<Integer> episodes = new ArrayList<Integer>();
 
         public SeasonInfo(int se, int maxEp) {
@@ -261,6 +326,7 @@ public final class DownloadHistoryManager {
         public String subjectId = "";
         public String title = "";
         public int subjectType = 1; // 1=Movie, 2=TV Series
+        public boolean subjectTypeKnown;
         public String releaseDate = "";
         public String countryName = "";
         public String genre = "";
@@ -306,6 +372,7 @@ public final class DownloadHistoryManager {
                         ensureSeeded(ctx, false);
                         registerDownloadCompletionListener();
                         startBackgroundCoverSync(ctx);
+                        queueVerifiedNativeSync(false);
                     }
                 } catch (Throwable tr) {
                     Log.e(TAG, "ensureInitializedAsync failed", tr);
@@ -320,57 +387,36 @@ public final class DownloadHistoryManager {
         if (!LISTENER_REGISTERED.compareAndSet(false, true)) return;
         try {
             Application app = com.blankj.utilcode.util.Utils.a();
-            if (app == null) {
-                LISTENER_REGISTERED.set(false);
-                return;
-            }
-            final ClassLoader cl = DownloadHistoryManager.class.getClassLoader();
-            Class<?> listenerInterface = Class.forName("lj.a", true, cl);
-            Object proxy = Proxy.newProxyInstance(
-                    cl,
-                    new Class<?>[]{listenerInterface},
-                    new InvocationHandler() {
-                        @Override
-                        public Object invoke(Object proxyObj, Method method, Object[] args) throws Throwable {
-                            String mName = method.getName();
-                            if ("j".equals(mName) && args != null && args.length >= 1
-                                    && args[0] instanceof com.transsion.baselib.db.download.DownloadBean) {
-                                com.transsion.baselib.db.download.DownloadBean completed =
-                                        (com.transsion.baselib.db.download.DownloadBean) args[0];
-                                onDownloadFinished(completed);
-                            }
-                            Class<?> ret = method.getReturnType();
-                            if (ret == boolean.class) return Boolean.FALSE;
-                            if (ret == int.class) return Integer.valueOf(0);
-                            if (ret == long.class) return Long.valueOf(0L);
-                            return null;
-                        }
-                    });
-            Object mgr = com.transsnet.downloader.manager.p.a.a(app);
-            Method addListener = mgr.getClass().getMethod("e", listenerInterface);
-            addListener.invoke(mgr, proxy);
+            if (app == null) { LISTENER_REGISTERED.set(false); return; }
+            // lj.a is an abstract adapter, not a Proxy interface; completion is m0.e(bean, name).
+            com.transsnet.downloader.manager.p.a.a(app).e(new lj.a() {
+                @Override public void e(com.transsion.baselib.db.download.DownloadBean bean, String name) {
+                    onDownloadFinished(bean);
+                }
+            });
         } catch (Throwable t) {
             LISTENER_REGISTERED.set(false);
+            Log.e(TAG, "Could not register native download completion listener", t);
         }
     }
 
     private static void onDownloadFinished(final com.transsion.baselib.db.download.DownloadBean completed) {
         if (completed == null) return;
         try {
-            ConcurrentHashMap<Object, Object> esMap = getEsHelperMainMap();
-            if (esMap != null) {
-                String resId = completed.getResourceId();
-                if (resId != null && !resId.isEmpty()) {
-                    esMap.put(resId, completed);
-                }
-                String u = completed.getUrl();
-                if (u != null && !u.isEmpty()) {
-                    esMap.put(u, completed);
+            if (isHistoryBean(completed)) {
+                int rank = extractRankFromBean(completed);
+                if (rank > 0) {
+                    // Native persistence runs after the callback; keep the screenshot order in its own write.
+                    long ts = computedBaseTimestampMs - rank * 60000L;
+                    completed.setUpdateTimeStamp(Long.valueOf(ts));
+                    completed.setCreateAt(ts);
                 }
             }
+            ConcurrentHashMap<Object, Object> esMap = getEsHelperMainMap();
+            if (esMap != null && completed.getResourceId() != null) esMap.put(completed.getResourceId(), completed);
             clearEsHelperSeriesMap();
             postDownloadRefreshEvent();
-        } catch (Throwable ignored) {}
+        } catch (Throwable t) { Log.e(TAG, "History completion refresh failed", t); }
     }
 
     public static Context getAppContext() {
@@ -413,7 +459,7 @@ public final class DownloadHistoryManager {
         for (int i = 0; i < ENTRIES.size(); i++) {
             int r = ENTRIES.get(i).rank;
             MatchRecord m = MATCH_BY_RANK.get(Integer.valueOf(r));
-            if (m != null && !m.markedRemoved && clean.equals(CloudFrontPlayInfoClient.stripRankSuffix(m.subjectId))) {
+            if (m != null && m.userConfirmed && !m.markedRemoved && clean.equals(CloudFrontPlayInfoClient.stripRankSuffix(m.subjectId))) {
                 out.add(Integer.valueOf(r));
             }
         }
@@ -631,7 +677,7 @@ public final class DownloadHistoryManager {
      */
     public static String getBeanSubjectIdForRank(HistoryEntry entry, MatchRecord match) {
         if (entry == null) return "ported_0";
-        if (match != null && match.subjectId != null && !match.subjectId.isEmpty()
+        if (match != null && match.userConfirmed && match.subjectId != null && !match.subjectId.isEmpty()
                 && !match.markedRemoved && !match.subjectId.startsWith("ported_")) {
             String cleanSid = match.subjectId.trim();
             int hash = cleanSid.indexOf('#');
@@ -641,12 +687,20 @@ public final class DownloadHistoryManager {
         return "ported_" + entry.rank;
     }
 
+    private static boolean isHistoryBean(com.transsion.baselib.db.download.DownloadBean bean) {
+        return bean != null && ((bean.getResourceId() != null && bean.getResourceId().startsWith("ported_res_"))
+                || (bean.getTaskId() != null && bean.getTaskId().startsWith("ported_res_"))
+                || (bean.getUrl() != null && bean.getUrl().contains("&histRank=")));
+    }
+
     public static int extractRankFromBean(Object beanObj) {
         if (beanObj == null) return -1;
         try {
             com.transsion.baselib.db.download.DownloadBean bean =
                     (com.transsion.baselib.db.download.DownloadBean) beanObj;
             String resId = bean.getResourceId();
+            if ((resId == null || !resId.startsWith("ported_res_")) && bean.getTaskId() != null
+                    && bean.getTaskId().startsWith("ported_res_")) resId = bean.getTaskId();
             if (resId != null && resId.startsWith("ported_res_")) {
                 String rest = resId.substring("ported_res_".length());
                 int us = rest.indexOf('_');
@@ -683,7 +737,7 @@ public final class DownloadHistoryManager {
                 int bestRank = Integer.MAX_VALUE;
                 for (Map.Entry<Integer, MatchRecord> me : MATCH_BY_RANK.entrySet()) {
                     MatchRecord mr = me.getValue();
-                    if (mr != null && !mr.markedRemoved && cleanSid.equals(mr.subjectId)) {
+                    if (mr != null && mr.userConfirmed && !mr.markedRemoved && cleanSid.equals(mr.subjectId)) {
                         int r = me.getKey().intValue();
                         if (r > 0 && r < bestRank) {
                             bestRank = r;
@@ -705,6 +759,10 @@ public final class DownloadHistoryManager {
         List<int[]> out = new ArrayList<int[]>();
         if (entry == null) return out;
 
+        if (match != null && match.matchedSubjectType == 1 && !match.markedRemoved) {
+            out.add(new int[]{0, 0});
+            return out;
+        }
         if (match != null && match.selectedEpisodesSpec != null && !match.selectedEpisodesSpec.trim().isEmpty()) {
             String[] parts = match.selectedEpisodesSpec.trim().split(",");
             Set<Integer> seen = new HashSet<Integer>();
@@ -816,8 +874,7 @@ public final class DownloadHistoryManager {
         try {
             cursor = writableDb.i0(
                     "SELECT MIN(updateTimeStamp) FROM download_table "
-                            + "WHERE (resourceId IS NULL OR resourceId NOT LIKE 'ported_res_%') "
-                            + "AND (postId IS NULL OR postId NOT LIKE 'ported_post_%') "
+                            + "WHERE NOT " + HistoryResources.ownedPredicate() + " "
                             + "AND updateTimeStamp > 1000000000000");
             if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) {
                 long minExisting = cursor.getLong(0);
@@ -835,349 +892,293 @@ public final class DownloadHistoryManager {
         return base;
     }
 
-    /**
-     * Seeds all 485 entries into Room's oneroom-db (download_table) and DownloadEsHelper's cache.
-     */
-    public static synchronized void ensureSeeded(Context context, boolean forceReseed) {
+    /** Idempotent v3 repair of the app's OWN database. The diagnostic backup is never imported. */
+    public static boolean ensureSeeded(Context context, boolean forceReseed) {
         recordActivityContext(context);
         if (context == null) context = getAppContext();
-        if (context == null) return;
+        if (context == null) return false;
         ensureLoaded(context);
-        if (ENTRIES.isEmpty()) return;
-        if (!forceReseed && SEEDED_MEM.get()) return;
-
-        try {
-            SharedPreferences sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-            boolean alreadySeededV2 = sp.getBoolean(KEY_SEEDED, false);
-
-            com.transsion.baselib.db.AppDatabase appDb =
-                    com.transsion.baselib.db.AppDatabase.p.b(context);
-            a4.d writableDb = appDb.z().getWritableDatabase();
-            endAnyDanglingTransactions(writableDb);
-            long baseTs = computePortedBaseTimestampMs(writableDb);
-
-            int existingPorted = 0;
-            android.database.Cursor cursor = null;
+        if (ENTRIES.isEmpty()) return false;
+        // Do not hold the class/ensureLoaded monitor during the multi-row repair: the UI reads matches through it.
+        synchronized (SEED_LOCK) {
+            if (!forceReseed && SEEDED_MEM.get()) return true;
             try {
-                cursor = writableDb.i0(
-                        "SELECT COUNT(*) FROM download_table WHERE resourceId LIKE 'ported_res_%'");
-                if (cursor != null && cursor.moveToFirst()) {
-                    existingPorted = cursor.getInt(0);
+                SharedPreferences sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+                if (!forceReseed && sp.getBoolean(KEY_SEEDED, false)) {
+                    SEEDED_MEM.set(true);
+                    queueVerifiedNativeSync(false);
+                    return true;
                 }
-            } catch (Throwable ignored) {
-            } finally {
-                if (cursor != null) {
-                    try { cursor.close(); } catch (Throwable ignored) {}
-                }
-            }
-
-            if (!forceReseed && alreadySeededV2 && existingPorted > 0) {
-                SEEDED_MEM.set(true);
-                return;
-            }
-
-            if (forceReseed) {
-                for (Map.Entry<Integer, MatchRecord> me : MATCH_BY_RANK.entrySet()) {
-                    MatchRecord mr = me.getValue();
-                    if (mr != null && mr.markedRemoved) {
-                        mr.markedRemoved = false;
-                        saveMatchRecord(context, me.getKey().intValue(), mr);
-                    }
-                }
-            }
-
-            String rootDir = "/storage/emulated/0/Android/data/com.community.oneroon/files/Download/d";
-            try {
-                String d = lj.b.a.e();
-                if (d != null && !d.isEmpty()) rootDir = d;
-            } catch (Throwable ignored) {}
-
-            ConcurrentHashMap<Object, Object> esMap = getEsHelperMainMap();
-            if (forceReseed && esMap != null) {
-                List<Object> keysToRemove = new ArrayList<Object>();
-                for (Object k : esMap.keySet()) {
-                    if (k instanceof String && ((String) k).startsWith("ported_res_")) {
-                        keysToRemove.add(k);
-                    }
-                }
-                for (int i = 0; i < keysToRemove.size(); i++) {
-                    esMap.remove(keysToRemove.get(i));
-                }
-            }
-            Set<String> matchedSubjectIds = new HashSet<String>();
-
-            boolean inTx = false;
-            try {
-                writableDb.A(); // beginTransaction()
-                inTx = true;
-            } catch (Throwable ignored) {}
-            try {
-                for (int i = 0; i < ENTRIES.size(); i++) {
-                    HistoryEntry entry = ENTRIES.get(i);
-                    MatchRecord match = MATCH_BY_RANK.get(Integer.valueOf(entry.rank));
-                    writeEntryRowsToDb(writableDb, esMap, rootDir, entry, match, baseTs);
-                    if (match != null && match.subjectId != null && !match.subjectId.isEmpty()
-                            && !match.markedRemoved && !match.subjectId.startsWith("ported_")) {
-                        matchedSubjectIds.add(CloudFrontPlayInfoClient.stripRankSuffix(match.subjectId));
-                    }
-                }
-                for (String cleanSid : matchedSubjectIds) {
-                    mergeDuplicatesForSubjectId(writableDb, esMap, cleanSid);
-                }
-                if (inTx) {
-                    writableDb.I(); // setTransactionSuccessful()
-                }
-            } finally {
-                if (inTx) {
+                synchronized (DB_LOCK) {
+                    a4.d writableDb = com.transsion.baselib.db.AppDatabase.p.b(context).z().getWritableDatabase();
+                    CacheChanges changes = new CacheChanges();
+                    long baseTs = computePortedBaseTimestampMs(writableDb);
+                    String rootDir = currentHistoryRoot(context);
+                    writableDb.A(); // beginTransaction()
                     try {
-                        writableDb.L(); // endTransaction()
-                    } catch (Throwable ignored) {}
+                        Set<String> subjects = new HashSet<String>();
+                        for (HistoryEntry entry : ENTRIES) {
+                            MatchRecord match = MATCH_BY_RANK.get(Integer.valueOf(entry.rank));
+                            writeEntryRowsToDb(writableDb, changes, rootDir, entry, match, baseTs);
+                            if (match != null && !match.markedRemoved && !match.subjectId.startsWith("ported_")) {
+                                subjects.add(match.subjectId);
+                            }
+                        }
+                        for (String sid : subjects) mergeDuplicatesForSubjectId(writableDb, changes, sid);
+                        writableDb.I(); // setTransactionSuccessful()
+                    } finally {
+                        writableDb.L(); // endTransaction() -- never end a transaction owned by Room/another caller
+                    }
+                    changes.publish(); // Do not publish uncommitted rows into the native resource lookup.
                 }
+                sp.edit().putBoolean(KEY_SEEDED, true).apply();
+                SEEDED_MEM.set(true);
+                queueVerifiedNativeSync(forceReseed);
+                postDownloadRefreshEvent();
+                return true;
+            } catch (Throwable t) {
+                Log.e(TAG, "History repair failed; migration will retry", t);
+                return false;
             }
-
-            clearEsHelperSeriesMap();
-            sp.edit().putBoolean(KEY_SEEDED, true).apply();
-            SEEDED_MEM.set(true);
-            Log.i(TAG, "Seeded all 485 download history entries (before existing downloads) into download_table");
-            postDownloadRefreshEvent();
-        } catch (Throwable t) {
-            Log.e(TAG, "ensureSeeded failed", t);
         }
     }
 
-    private static void endAnyDanglingTransactions(a4.d writableDb) {
-        if (writableDb == null) return;
-        try {
-            int guard = 0;
-            while (writableDb.s0() && guard++ < 4) {
-                writableDb.L();
-            }
-        } catch (Throwable ignored) {}
+    private static String currentHistoryRoot(Context context) {
+        String root = DownloadPathInputView.getCurrentOutputDir(context);
+        if (root == null || root.isEmpty()) root = lj.b.a.e();
+        return root;
     }
 
     private static boolean isFileOnDisk(String path) {
         if (path == null || path.isEmpty()) return false;
+        try { return new File(path).isFile() && new File(path).length() > 0L; }
+        catch (Exception e) { return false; }
+    }
+
+    private static final class CacheChanges {
+        final Map<String, String> removed = new HashMap<String, String>();
+        final Map<String, com.transsion.baselib.db.download.DownloadBean> added =
+                new LinkedHashMap<String, com.transsion.baselib.db.download.DownloadBean>();
+        final Map<String, Long> watchProgress = new HashMap<String, Long>();
+        void remove(ContentValues row) {
+            String id = value(row, "resourceId");
+            com.transsion.baselib.db.download.DownloadBean pending = added.get(id);
+            if (pending != null && value(row, "url").equals(pending.getUrl())) added.remove(id);
+            removed.put(value(row, "resourceId"), value(row, "url"));
+            removed.put(value(row, "url"), value(row, "url"));
+        }
+        void put(com.transsion.baselib.db.download.DownloadBean bean) {
+            String id = bean.getResourceId();
+            if (id != null && !id.isEmpty()) added.put(id, bean);
+        }
+        void publish() {
+            ConcurrentHashMap<Object, Object> cache = getEsHelperMainMap();
+            if (cache == null) return;
+            for (Map.Entry<String, String> removedItem : removed.entrySet()) {
+                Object old = cache.get(removedItem.getKey());
+                if (old instanceof com.transsion.baselib.db.download.DownloadBean
+                        && removedItem.getValue().equals(((com.transsion.baselib.db.download.DownloadBean) old).getUrl())) {
+                    cache.remove(removedItem.getKey(), old);
+                }
+            }
+            for (Map.Entry<String, com.transsion.baselib.db.download.DownloadBean> item : added.entrySet()) {
+                Object current = cache.get(item.getKey());
+                if (current instanceof com.transsion.baselib.db.download.DownloadBean) {
+                    com.transsion.baselib.db.download.DownloadBean live = (com.transsion.baselib.db.download.DownloadBean) current;
+                    if (item.getValue().getUrl().equals(live.getUrl()) && ((live.getStatus() >= 1 && live.getStatus() <= 4)
+                            || (live.getStatus() != 5 && live.getProgress() > 0))) continue;
+                }
+                cache.put(item.getKey(), item.getValue());
+            }
+            for (Object value : cache.values()) {
+                if (value instanceof com.transsion.baselib.db.download.DownloadBean) {
+                    com.transsion.baselib.db.download.DownloadBean bean = (com.transsion.baselib.db.download.DownloadBean) value;
+                    Long progress = watchProgress.get(bean.getUrl());
+                    if (progress != null) bean.setReadProgress(progress.longValue());
+                }
+            }
+            clearEsHelperSeriesMap();
+        }
+    }
+
+    private static String value(ContentValues row, String key) {
+        String s = row.getAsString(key);
+        return s == null ? "" : s;
+    }
+
+    private static long number(ContentValues row, String key) {
+        Long n = row.getAsLong(key);
+        return n == null ? 0L : n.longValue();
+    }
+
+    private static boolean owned(ContentValues row) {
+        return value(row, "resourceId").startsWith("ported_res_")
+                || value(row, "taskId").startsWith("ported_res_")
+                || value(row, "url").contains("&histRank=");
+    }
+
+    private static boolean protectedDownload(ContentValues row) {
+        long status = number(row, "status");
+        return HistoryResources.protectsFileOrTask((int) status, number(row, "progress"), isFileOnDisk(value(row, "path")));
+    }
+
+    private static List<ContentValues> readRows(a4.d db, String predicate) {
+        List<ContentValues> rows = new ArrayList<ContentValues>();
+        android.database.Cursor c = db.i0("SELECT * FROM download_table WHERE " + predicate);
         try {
-            File f = new File(path);
-            return f.exists() && f.length() > 0L;
-        } catch (Throwable t) {
-            return false;
-        }
-    }
-
-    private static void writeEntryRowsToDb(
-            a4.d writableDb,
-            ConcurrentHashMap<Object, Object> esMap,
-            String rootDir,
-            HistoryEntry entry,
-            MatchRecord match,
-            long baseTimestampMs) {
-        if (writableDb == null || entry == null) return;
-
-        // 1. Check existing rows for this rank so we never clobber an already re-downloaded file
-        Map<String, String> existingDownloadedPaths = new HashMap<String, String>();
-        List<String> oldUrlsToDelete = new ArrayList<String>();
-        List<String> oldResIdsToDelete = new ArrayList<String>();
-        android.database.Cursor c = null;
-        try {
-            c = writableDb.i0(
-                    "SELECT url, resourceId, path, se, ep, status FROM download_table WHERE resourceId LIKE 'ported_res_"
-                            + entry.rank + "_%'");
-            if (c != null) {
-                while (c.moveToNext()) {
-                    String u = c.isNull(0) ? "" : c.getString(0);
-                    String rId = c.isNull(1) ? "" : c.getString(1);
-                    String p = c.isNull(2) ? "" : c.getString(2);
-                    int se = c.getInt(3);
-                    int ep = c.getInt(4);
-                    int st = c.getInt(5);
-                    if (isFileOnDisk(p) || (st >= 1 && st <= 4)) {
-                        existingDownloadedPaths.put(se + ":" + ep, rId);
-                    } else {
-                        if (!u.isEmpty()) oldUrlsToDelete.add(u);
-                        if (!rId.isEmpty()) oldResIdsToDelete.add(rId);
+            while (c != null && c.moveToNext()) {
+                ContentValues row = new ContentValues();
+                for (int i = 0; i < c.getColumnCount(); i++) {
+                    String name = c.getColumnName(i);
+                    switch (c.getType(i)) {
+                        case android.database.Cursor.FIELD_TYPE_NULL: row.putNull(name); break;
+                        case android.database.Cursor.FIELD_TYPE_INTEGER: row.put(name, Long.valueOf(c.getLong(i))); break;
+                        case android.database.Cursor.FIELD_TYPE_FLOAT: row.put(name, Double.valueOf(c.getDouble(i))); break;
+                        case android.database.Cursor.FIELD_TYPE_BLOB: row.put(name, c.getBlob(i)); break;
+                        default: row.put(name, c.getString(i));
                     }
                 }
+                rows.add(row);
             }
-        } catch (Throwable ignored) {
-        } finally {
-            if (c != null) {
-                try { c.close(); } catch (Throwable ignored) {}
-            }
-        }
+        } finally { if (c != null) c.close(); }
+        return rows;
+    }
 
-        for (int i = 0; i < oldUrlsToDelete.size(); i++) {
-            String u = oldUrlsToDelete.get(i);
+    /** Decode stored values into a template for the native cache; no rewriting of native database rows. */
+    private static com.transsion.baselib.db.download.DownloadBean storedBean(
+            ContentValues row, com.transsion.baselib.db.download.DownloadBean template) {
+        for (Method m : template.getClass().getMethods()) {
+            if (!m.getName().startsWith("set") || m.getParameterTypes().length != 1) continue;
+            String field = m.getName().substring(3);
+            if (field.isEmpty()) continue;
+            String key = Character.toLowerCase(field.charAt(0)) + field.substring(1);
+            if ("epse".equals(key)) key = "episode";
+            if ("read".equals(key)) key = "isRead";
+            if ("transferFailed".equals(key)) key = "isTransferFailed";
+            if ("closedTransferFailed".equals(key)) key = "isClosedTransferFailed";
+            if (!row.containsKey(key)) continue;
+            Class<?> type = m.getParameterTypes()[0];
+            Object v = row.get(key);
             try {
-                writableDb.J("DELETE FROM download_table WHERE url = ?", new Object[]{u});
-            } catch (Throwable ignored) {}
-            if (esMap != null) esMap.remove(u);
+                if (v == null) { if (!type.isPrimitive()) m.invoke(template, new Object[]{null}); }
+                else if (type == String.class) m.invoke(template, String.valueOf(v));
+                else if (type == int.class || type == Integer.class) m.invoke(template, row.getAsInteger(key));
+                else if (type == long.class || type == Long.class) m.invoke(template, row.getAsLong(key));
+                else if (type == boolean.class || type == Boolean.class) m.invoke(template, Boolean.valueOf(number(row, key) != 0));
+                else if (type == double.class || type == Double.class) m.invoke(template, row.getAsDouble(key));
+            } catch (Exception ignored) { /* Optional native-only metadata is not a reason to discard the row. */ }
         }
-        for (int i = 0; i < oldResIdsToDelete.size(); i++) {
-            String rId = oldResIdsToDelete.get(i);
-            try {
-                writableDb.J("DELETE FROM download_table WHERE resourceId = ?", new Object[]{rId});
-            } catch (Throwable ignored) {}
-            if (esMap != null) esMap.remove(rId);
-        }
+        return template;
+    }
 
-        List<int[]> epPairs = resolveEpisodesForEntry(entry, match);
-        int epCount = epPairs.size();
-        for (int idx = 0; idx < epCount; idx++) {
-            int se = epPairs.get(idx)[0];
-            int ep = epPairs.get(idx)[1];
-            if (existingDownloadedPaths.containsKey(se + ":" + ep)) {
-                // Already downloaded on disk; just ensure its subjectId is normalized
-                String existingResId = existingDownloadedPaths.get(se + ":" + ep);
-                String beanSid = getBeanSubjectIdForRank(entry, match);
-                try {
-                    writableDb.J(
-                            "UPDATE download_table SET subjectId = ? WHERE resourceId = ?",
-                            new Object[]{beanSid, existingResId});
-                } catch (Throwable ignored) {}
-                continue;
+    private static void writeEntryRowsToDb(a4.d db, CacheChanges changes, String rootDir,
+            HistoryEntry entry, MatchRecord match, long baseTimestampMs) {
+        if (entry == null) return;
+        // Exact rank ownership includes taskId after the resource ID has been made canonical.
+        List<ContentValues> oldRows = readRows(db, HistoryResources.rankPredicate(entry.rank));
+        List<ContentValues> protectedRows = new ArrayList<ContentValues>();
+        for (ContentValues row : oldRows) {
+            if (protectedDownload(row)) {
+                protectedRows.add(row);
+            } else {
+                db.J("DELETE FROM download_table WHERE url = ?", new Object[]{value(row, "url")});
+                changes.remove(row);
             }
-            com.transsion.baselib.db.download.DownloadBean bean =
-                    buildDownloadBeanForEpisode(rootDir, entry, match, idx + 1, epCount, se, ep, baseTimestampMs);
-            ContentValues cv = toContentValues(bean);
-            writableDb.j0("download_table", 5, cv); // 5 = CONFLICT_REPLACE
-            if (esMap != null) {
-                esMap.put(bean.getResourceId(), bean);
+        }
+        List<int[]> pairs = resolveEpisodesForEntry(entry, match);
+        for (int i = 0; i < pairs.size(); i++) {
+            int se = pairs.get(i)[0], ep = pairs.get(i)[1];
+            com.transsion.baselib.db.download.DownloadBean bean = buildDownloadBeanForEpisode(
+                    rootDir, entry, match, i + 1, pairs.size(), se, ep, baseTimestampMs);
+            String resourceId = bean.getResourceId();
+            List<ContentValues> existing = readRows(db, "resourceId = " + HistoryResources.quote(resourceId));
+            ContentValues keeper = null;
+            for (ContentValues row : existing) {
+                if (protectedDownload(row) || number(row, "status") == 5) {
+                    if (keeper == null || (isFileOnDisk(value(row, "path")) && !isFileOnDisk(value(keeper, "path")))) keeper = row;
+                }
             }
+            if (keeper != null && !isFileOnDisk(value(keeper, "path")) && number(keeper, "status") == 5) {
+                for (ContentValues local : protectedRows) {
+                    if (value(local, "url").equals(value(keeper, "url"))
+                            || !isFileOnDisk(value(local, "path")) || number(local, "status") != 5
+                            || number(local, "se") != se || number(local, "ep") != ep
+                            || number(local, "resolution") != bean.getResolution()
+                            || !value(local, "subjectId").equals(bean.getSubjectId())) continue;
+                    db.J("UPDATE download_table SET path=?, size=?, sizeFormat=?, progress=?, rootPath=?, rootPathType=? WHERE url=?",
+                            new Object[]{value(local, "path"), local.get("size"), local.get("sizeFormat"), local.get("progress"),
+                                    local.get("rootPath"), local.get("rootPathType"), value(keeper, "url")});
+                    for (String k : new String[]{"path", "sizeFormat", "rootPath"}) keeper.put(k, value(local, k));
+                    for (String k : new String[]{"size", "progress", "rootPathType"}) keeper.put(k, Long.valueOf(number(local, k)));
+                    db.J("DELETE FROM download_table WHERE url=?", new Object[]{value(local, "url")});
+                    changes.remove(local); // Metadata only. No physical file is deleted or moved.
+                    break;
+                }
+            }
+            if (keeper != null) {
+                changes.put(storedBean(keeper, bean));
+                continue; // Includes native rows at this quality, even when their file has been removed.
+            }
+            boolean activeLegacy = false;
+            for (ContentValues row : protectedRows) {
+                if (number(row, "se") != se || number(row, "ep") != ep
+                        || !value(row, "subjectId").equals(bean.getSubjectId())) continue;
+                if (number(row, "status") != 5) {
+                    activeLegacy = true; // Do not change resource IDs/ranges under a running/paused download.
+                    break;
+                }
+                if (number(row, "resolution") == bean.getResolution()) {
+                    // Re-key our own completed row, retaining the actual file, bytes and watch position.
+                    ContentValues preserved = new ContentValues(row);
+                    preserved.put("resourceId", bean.getResourceId());
+                    preserved.put("postId", bean.getPostId());
+                    preserved.put("name", bean.getName());
+                    preserved.put("subjectName", bean.getSubjectName());
+                    changes.remove(row);
+                    bean = storedBean(preserved, bean);
+                    break;
+                }
+            }
+            if (activeLegacy) continue;
+            // Any status-0 catalog shells with this ID are replaced, not native downloads at other qualities.
+            for (ContentValues row : existing) {
+                if (!protectedDownload(row) && number(row, "status") == 0) {
+                    db.J("DELETE FROM download_table WHERE url = ?", new Object[]{value(row, "url")});
+                    changes.remove(row);
+                }
+            }
+            if (db.j0("download_table", 5, toContentValues(bean)) < 0) {
+                throw new IllegalStateException("Could not insert repaired history rank " + entry.rank);
+            }
+            changes.put(bean);
         }
     }
 
-    /**
-     * Merges duplicate rows in download_table and DownloadEsHelper that share the same
-     * canonical subjectId and (se, ep), preferring any row whose file exists on disk
-     * (e.g. an existing app download) and preserving the highest watch progress and timestamp.
-     */
-    private static void mergeDuplicatesForSubjectId(
-            a4.d writableDb,
-            ConcurrentHashMap<Object, Object> esMap,
-            String cleanSid) {
-        if (writableDb == null || cleanSid == null || cleanSid.isEmpty() || cleanSid.startsWith("ported_")) {
-            return;
-        }
-        try {
-            // Normalize any legacy "cleanSid#<rank>" subjectId rows to cleanSid
-            writableDb.J(
-                    "UPDATE download_table SET subjectId = ? WHERE subjectId LIKE ?",
-                    new Object[]{cleanSid, cleanSid + "#%"});
-
-            android.database.Cursor c = null;
-            Map<String, List<DbRowSummary>> bySeEp = new LinkedHashMap<String, List<DbRowSummary>>();
-            try {
-                c = writableDb.i0(
-                        "SELECT url, resourceId, path, se, ep, status, readProgress, updateTimeStamp "
-                                + "FROM download_table WHERE subjectId = '" + cleanSid.replace("'", "''") + "'");
-                if (c != null) {
-                    while (c.moveToNext()) {
-                        DbRowSummary row = new DbRowSummary();
-                        row.url = c.isNull(0) ? "" : c.getString(0);
-                        row.resourceId = c.isNull(1) ? "" : c.getString(1);
-                        row.path = c.isNull(2) ? "" : c.getString(2);
-                        row.se = c.getInt(3);
-                        row.ep = c.getInt(4);
-                        row.status = c.getInt(5);
-                        row.readProgress = c.getLong(6);
-                        row.updateTimeStamp = c.getLong(7);
-                        row.fileExists = isFileOnDisk(row.path);
-                        row.isNativeRow = row.resourceId == null || !row.resourceId.startsWith("ported_res_");
-                        String key = row.se + ":" + row.ep;
-                        List<DbRowSummary> group = bySeEp.get(key);
-                        if (group == null) {
-                            group = new ArrayList<DbRowSummary>();
-                            bySeEp.put(key, group);
-                        }
-                        group.add(row);
-                    }
-                }
-            } finally {
-                if (c != null) {
-                    try { c.close(); } catch (Throwable ignored) {}
-                }
+    private static void mergeDuplicatesForSubjectId(a4.d db, CacheChanges changes, String sid) {
+        if (sid == null || sid.isEmpty() || sid.startsWith("ported_")) return;
+        Map<String, ContentValues> winners = new LinkedHashMap<String, ContentValues>();
+        for (ContentValues row : readRows(db, "subjectId = " + HistoryResources.quote(sid))) {
+            String key = HistoryResources.duplicateKey(value(row, "resourceId"),
+                    (int) number(row, "se"), (int) number(row, "ep"), (int) number(row, "resolution"));
+            ContentValues winner = winners.get(key);
+            if (winner == null) { winners.put(key, row); continue; }
+            // Never delete real files, active tasks, or native rows. Only redundant history metadata.
+            if ((!owned(row) || protectedDownload(row)) && owned(winner) && !protectedDownload(winner)) {
+                ContentValues tmp = winner; winner = row; row = tmp;
+                winners.put(key, winner);
             }
-
-            for (Map.Entry<String, List<DbRowSummary>> me : bySeEp.entrySet()) {
-                List<DbRowSummary> group = me.getValue();
-                if (group == null || group.size() <= 1) continue;
-
-                DbRowSummary winner = group.get(0);
-                long maxProgress = winner.readProgress;
-                long maxPortedTs = winner.updateTimeStamp;
-
-                for (int i = 1; i < group.size(); i++) {
-                    DbRowSummary cand = group.get(i);
-                    if (cand.readProgress > maxProgress) maxProgress = cand.readProgress;
-                    if (!cand.isNativeRow && cand.updateTimeStamp > maxPortedTs) {
-                        maxPortedTs = cand.updateTimeStamp;
-                    }
-                    if (isBetterDuplicateWinner(cand, winner)) {
-                        winner = cand;
-                    }
-                }
-
-                long finalTs = winner.isNativeRow ? winner.updateTimeStamp : Math.max(winner.updateTimeStamp, maxPortedTs);
-                for (int i = 0; i < group.size(); i++) {
-                    DbRowSummary item = group.get(i);
-                    if (item == winner) continue;
-                    if (!item.url.isEmpty()) {
-                        writableDb.J("DELETE FROM download_table WHERE url = ?", new Object[]{item.url});
-                        if (esMap != null) esMap.remove(item.url);
-                    }
-                    if (item.resourceId != null && !item.resourceId.isEmpty()) {
-                        writableDb.J("DELETE FROM download_table WHERE resourceId = ?", new Object[]{item.resourceId});
-                        if (esMap != null) esMap.remove(item.resourceId);
-                    }
-                }
-
-                writableDb.J(
-                        "UPDATE download_table SET readProgress = ?, isRead = ?, updateTimeStamp = ? WHERE url = ?",
-                        new Object[]{
-                                Long.valueOf(maxProgress),
-                                Integer.valueOf(maxProgress > 0 ? 1 : 0),
-                                Long.valueOf(finalTs),
-                                winner.url
-                        });
-                if (esMap != null && winner.resourceId != null) {
-                    Object bObj = esMap.get(winner.resourceId);
-                    if (bObj instanceof com.transsion.baselib.db.download.DownloadBean) {
-                        com.transsion.baselib.db.download.DownloadBean wb =
-                                (com.transsion.baselib.db.download.DownloadBean) bObj;
-                        wb.setSubjectId(cleanSid);
-                        wb.setReadProgress(maxProgress);
-                        wb.setRead(maxProgress > 0 ? 1 : 0);
-                        wb.setUpdateTimeStamp(Long.valueOf(finalTs));
-                    }
-                }
-            }
-        } catch (Throwable t) {
-            Log.e(TAG, "mergeDuplicatesForSubjectId failed for " + cleanSid, t);
+            if (!owned(row) || protectedDownload(row)) continue;
+            long watched = number(row, "readProgress");
+            long duration = number(row, "duration"), winnerDuration = number(winner, "duration");
+            if (duration > 0 && winnerDuration > 0) watched = (long) (Math.min(1.0d, (double) watched / duration) * winnerDuration);
+            long progress = Math.max(watched, number(winner, "readProgress"));
+            winner.put("readProgress", Long.valueOf(progress));
+            changes.watchProgress.put(value(winner, "url"), Long.valueOf(progress));
+            db.J("UPDATE download_table SET readProgress = ? WHERE url = ?",
+                    new Object[]{Long.valueOf(progress), value(winner, "url")});
+            db.J("DELETE FROM download_table WHERE url = ?", new Object[]{value(row, "url")});
+            changes.remove(row);
         }
-    }
-
-    private static boolean isBetterDuplicateWinner(DbRowSummary cand, DbRowSummary current) {
-        if (cand.fileExists != current.fileExists) return cand.fileExists;
-        if (cand.isNativeRow != current.isNativeRow) return cand.isNativeRow;
-        if ((cand.status != 5) != (current.status != 5)) return cand.status != 5;
-        if (cand.updateTimeStamp != current.updateTimeStamp) {
-            return cand.updateTimeStamp > current.updateTimeStamp;
-        }
-        return cand.readProgress > current.readProgress;
-    }
-
-    private static final class DbRowSummary {
-        String url = "";
-        String resourceId = "";
-        String path = "";
-        int se;
-        int ep;
-        int status;
-        long readProgress;
-        long updateTimeStamp;
-        boolean fileExists;
-        boolean isNativeRow;
     }
 
     public static com.transsion.baselib.db.download.DownloadBean buildDownloadBeanForEpisode(
@@ -1208,8 +1209,9 @@ public final class DownloadHistoryManager {
             int ep,
             long baseTimestampMs) {
         String beanSubjectId = getBeanSubjectIdForRank(entry, match);
-        boolean isSeries = (se > 0 || ep > 0 || epCount > 1 || entry.isSeriesType()
-                || (match != null && match.matchedSubjectType == 2));
+        boolean isSeries = match != null && match.matchedSubjectType > 0
+                ? match.matchedSubjectType == 2
+                : (se > 0 || ep > 0 || entry.isSeriesType());
         if (isSeries) {
             if (se <= 0) se = 1;
             if (ep <= 0) ep = epIdx;
@@ -1224,12 +1226,23 @@ public final class DownloadHistoryManager {
             epSize = (epIdx == 1) ? (base + rem) : base;
         }
 
-        int res = entry.resolution;
+        HistoryResources.Resource nativeResource = match != null && match.userConfirmed && !match.markedRemoved
+                ? match.nativeResources.get(HistoryResources.key(se, ep)) : null;
+        if (nativeResource != null && (!beanSubjectId.equals(nativeResource.subjectId) || !nativeResource.isUsable())) {
+            nativeResource = null;
+        }
+        boolean unresolvedSelection = nativeResource == null && match != null && match.userConfirmed
+                && !match.markedRemoved && isSeries && !match.selectedEpisodesSpec.isEmpty();
+        if (unresolvedSelection) epSize = 0; // The screenshot total divided by episode count is not a real file size.
+        if (nativeResource != null) epSize = nativeResource.size;
+        int res = nativeResource != null ? nativeResource.resolution
+                : (isSeries ? entry.resolution : movieQuality(entry, match));
         int dlRes = res > 0 ? res : 720;
         String url = DashServer.buildUrl(beanSubjectId, se, ep, dlRes, epSize, "")
                 + "&histRank=" + entry.rank + "&histEp=" + epIdx;
-        String resourceId = "ported_res_" + entry.rank + "_" + epIdx;
-        String postId = "ported_post_" + entry.rank + "_" + epIdx;
+        String historyTaskId = "ported_res_" + entry.rank + "_" + epIdx;
+        String resourceId = nativeResource != null ? nativeResource.resourceId : historyTaskId;
+        String postId = nativeResource != null ? nativeResource.postId : "ported_post_" + entry.rank + "_" + epIdx;
         String cover = (match != null && match.coverUrl != null) ? match.coverUrl : "";
         String releaseDate = (match != null && match.releaseDate != null && !match.releaseDate.isEmpty())
                 ? match.releaseDate
@@ -1249,6 +1262,15 @@ public final class DownloadHistoryManager {
                 ? (safeFileToken + "_S" + se + "E" + ep + "_rank" + entry.rank + ".mp4")
                 : (safeFileToken + "_rank" + entry.rank + ".mp4");
         String path = new File(rootDir, fileName).getAbsolutePath();
+        if (nativeResource != null) {
+            String nativeName = FileNameHelper.formatVideoFileName(isSeries, se, ep,
+                    isSeries ? se * 100 + ep : 0, res, beanSubjectId, displayTitle,
+                    nativeResource.title, releaseDate, resourceId) + ".mp4";
+            File existing = new File(rootDir, nativeName);
+            // Series filenames omit quality: only reuse an unindexed file when the catalog size agrees.
+            if (existing.isFile() && existing.length() > 0
+                    && (!isSeries || existing.length() == nativeResource.size)) path = existing.getAbsolutePath();
+        }
 
         long baseTs = baseTimestampMs > 0 ? baseTimestampMs : DEFAULT_PORTED_BASE_TIMESTAMP_MS;
         long updateTs = baseTs - (entry.rank * 60000L) - epIdx;
@@ -1266,7 +1288,7 @@ public final class DownloadHistoryManager {
                         cover,                      // cover
                         Long.valueOf(epSize),       // size
                         postId,                     // postId (non-empty -> isInnerRes() == true)
-                        entry.sizeText,             // sizeFormat
+                        unresolvedSelection ? "Resolving…" : formatBytes(epSize), // per-file size, never an episode average
                         path,                       // path (non-existent -> "The video doesn't exist")
                         Long.valueOf(entry.duration), // duration (100000L)
                         Long.valueOf(updateTs),     // updateTimeStamp
@@ -1298,12 +1320,12 @@ public final class DownloadHistoryManager {
                         url,                        // sourceUrl
                         updateTs,                   // urlCreateAt
                         "",                         // subtitleSelectId
-                        resourceId,                 // taskId
+                        historyTaskId,              // taskId (ownership survives canonical resource IDs)
                         0L,                         // sessionTime
                         1,                          // reportStatus
                         0L,                         // downloadHeaderSize
                         rootDir,                    // rootPath
-                        0,                          // rootPathType
+                        1,                          // rootPathType (native direct-to-selected-directory)
                         cover,                      // thumbnail
                         "",                         // averageHueLight
                         false,                      // isTransferFailed
@@ -1341,6 +1363,24 @@ public final class DownloadHistoryManager {
                         null,                       // originData
                         ""                          // kidId
                 );
+        if (nativeResource != null) {
+            bean.setName(nativeResource.title.isEmpty() ? displayTitle : nativeResource.title);
+            bean.setSourceUrl(nativeResource.sourceUrl);
+            bean.setUploadBy(nativeResource.uploadBy);
+            bean.setResourcePosition(nativeResource.position);
+            bean.setMultiresolution(nativeResource.multiresolution);
+            bean.setTotalEpisode(nativeResource.totalEpisode);
+            bean.setReportStatus(5);
+            if (nativeResource.duration > 0) {
+                bean.setDuration(Long.valueOf(nativeResource.duration));
+                // Historical watch progress is a percentage, not 100-second media duration.
+                bean.setReadProgress(Math.round((double) entry.readProgress / Math.max(1L, entry.duration)
+                        * nativeResource.duration));
+            }
+            if (!nativeResource.releaseDate.isEmpty()) bean.setReleaseDate(nativeResource.releaseDate);
+            FileNameHelper.recordMetadata(beanSubjectId, displayTitle, bean.getReleaseDate(),
+                    nativeResource.resourceId, se, ep, nativeResource.title);
+        }
         return bean;
     }
 
@@ -1442,39 +1482,47 @@ public final class DownloadHistoryManager {
         }
     }
 
-    @SuppressWarnings("unchecked")
+    @SuppressWarnings({"unchecked", "rawtypes"})
     private static void clearEsHelperSeriesMap() {
         try {
-            com.transsnet.downloader.manager.DownloadEsHelper helper =
-                    com.transsnet.downloader.manager.DownloadEsHelper.m.a();
-            for (String fieldName : new String[]{"c", "e"}) {
-                try {
-                    Field f = helper.getClass().getDeclaredField(fieldName);
-                    f.setAccessible(true);
-                    Object m = f.get(helper);
-                    if (m instanceof Map) {
-                        ((Map<?, ?>) m).clear();
-                    }
-                } catch (Throwable ignored) {}
+            Object helper = com.transsnet.downloader.manager.DownloadEsHelper.m.a();
+            // q(resourceId) reads a; K(subjectId,se,ep) reads e; x(subjectId,ep) reads d.
+            // e is NOT subjectId -> List<DownloadBean>. The old reflective V() call built wrong keys.
+            Map<String, Map> indexes = new HashMap<String, Map>();
+            for (String fieldName : new String[]{"c", "d", "e"}) {
+                Field f = helper.getClass().getDeclaredField(fieldName);
+                f.setAccessible(true);
+                Map m = (Map) f.get(helper);
+                m.clear();
+                indexes.put(fieldName, m);
             }
-            // Rebuild helper.e (subjectId -> List<DownloadBean>) from helper.a (resourceId -> DownloadBean)
-            ConcurrentHashMap<Object, Object> esMap = getEsHelperMainMap();
-            if (esMap != null) {
-                Method vMethod = helper.getClass().getDeclaredMethod(
-                        "V", String.class, com.transsion.baselib.db.download.DownloadBean.class);
-                vMethod.setAccessible(true);
-                for (Object val : esMap.values()) {
-                    if (val instanceof com.transsion.baselib.db.download.DownloadBean) {
-                        com.transsion.baselib.db.download.DownloadBean bean =
-                                (com.transsion.baselib.db.download.DownloadBean) val;
-                        String sid = bean.getSubjectId();
-                        if (sid != null && !sid.isEmpty()) {
-                            vMethod.invoke(helper, sid, bean);
-                        }
-                    }
-                }
+            ConcurrentHashMap<Object, Object> cache = getEsHelperMainMap();
+            if (cache == null) return;
+            Set<String> seen = new HashSet<String>();
+            for (Object value : cache.values()) {
+                if (!(value instanceof com.transsion.baselib.db.download.DownloadBean)) continue;
+                com.transsion.baselib.db.download.DownloadBean bean =
+                        (com.transsion.baselib.db.download.DownloadBean) value;
+                String id = bean.getResourceId(), sid = bean.getSubjectId();
+                if (id == null || sid == null || sid.isEmpty() || !seen.add(id)
+                        || bean.getStatus() == 10 || bean.getStatus() == 0) continue;
+                putBestCached(indexes.get("e"), HistoryResources.episodeCacheKey(sid, bean.getSe(), bean.getEp()), bean);
+                putBestCached(indexes.get("d"), sid + bean.getEp(), bean);
             }
-        } catch (Throwable ignored) {}
+        } catch (Exception e) {
+            Log.e(TAG, "Cannot rebuild native download indexes", e);
+        }
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static void putBestCached(Map index, String key,
+            com.transsion.baselib.db.download.DownloadBean bean) {
+        if (index == null) return;
+        com.transsion.baselib.db.download.DownloadBean old =
+                (com.transsion.baselib.db.download.DownloadBean) index.get(key);
+        if (old == null || bean.getResolution() > old.getResolution()
+                || (bean.getResolution() == old.getResolution() && isFileOnDisk(bean.getPath())
+                    && !isFileOnDisk(old.getPath()))) index.put(key, bean);
     }
 
     /**
@@ -1520,9 +1568,7 @@ public final class DownloadHistoryManager {
         int rank = extractRankFromBean(bean);
         MatchRecord match = rank > 0 ? getMatchRecord(rank) : null;
 
-        boolean isUnmatched = (sid == null || sid.isEmpty() || sid.startsWith("ported_"))
-                && (match == null || match.subjectId == null || match.subjectId.isEmpty()
-                        || match.subjectId.startsWith("ported_") || match.markedRemoved);
+        boolean isUnmatched = rank > 0 && !verifiedCatalogMatch(match);
 
         if (isUnmatched && rank > 0) {
             bean.setFroYouList(true);
@@ -1559,7 +1605,7 @@ public final class DownloadHistoryManager {
      * when the user clicks "Re-download" inside LocalFileErrorDialog.
      */
     public static void prepareBeanForRedownload(com.transsion.baselib.db.download.DownloadBean bean) {
-        if (bean == null) return;
+        if (bean == null || !isHistoryBean(bean)) return; // Native downloads keep their original re-download path.
         registerDownloadCompletionListener();
         try {
             int rank = extractRankFromBean(bean);
@@ -1617,15 +1663,8 @@ public final class DownloadHistoryManager {
             String newUrl = DashServer.buildUrl(cleanSid, se, ep, res, sizeForUrl, "")
                     + (rank > 0 ? ("&histRank=" + rank + "&histEp=" + Math.max(1, ep)) : "");
             bean.setUrl(newUrl);
-            bean.setSourceUrl(newUrl);
-
-            String rootDir = "/storage/emulated/0/Android/data/com.community.oneroon/files/Download/d";
-            try {
-                String d = lj.b.a.e();
-                if (d != null && !d.isEmpty()) rootDir = d;
-            } catch (Throwable ignored) {}
-            bean.setRootPath(rootDir);
-            bean.setRootPathType(0);
+            bean.setRootPath(currentHistoryRoot(getAppContext()));
+            bean.setRootPathType(1);
             bean.setPath("");
             bean.setProgress(0L);
             bean.setStatus(0);
@@ -1634,27 +1673,23 @@ public final class DownloadHistoryManager {
 
             Context ctx = getAppContext();
             if (ctx != null) {
-                com.transsion.baselib.db.AppDatabase appDb =
-                        com.transsion.baselib.db.AppDatabase.p.b(ctx);
-                a4.d writableDb = appDb.z().getWritableDatabase();
-                if (oldUrl != null && !oldUrl.isEmpty() && !oldUrl.equals(newUrl)) {
+                synchronized (DB_LOCK) {
+                    a4.d writableDb = com.transsion.baselib.db.AppDatabase.p.b(ctx).z().getWritableDatabase();
+                    writableDb.A(); // beginTransaction()
                     try {
-                        writableDb.J("DELETE FROM download_table WHERE url = ?", new Object[]{oldUrl});
-                    } catch (Throwable ignored) {}
-                }
-                writableDb.j0("download_table", 5, toContentValues(bean));
-            }
-
-            ConcurrentHashMap<Object, Object> esMap = getEsHelperMainMap();
-            if (esMap != null) {
-                if (oldUrl != null && !oldUrl.equals(newUrl)) {
-                    esMap.remove(oldUrl);
-                }
-                if (bean.getResourceId() != null && !bean.getResourceId().isEmpty()) {
-                    esMap.put(bean.getResourceId(), bean);
+                        if (oldUrl != null && !oldUrl.isEmpty() && !oldUrl.equals(newUrl)) {
+                            writableDb.J("DELETE FROM download_table WHERE url = ?", new Object[]{oldUrl});
+                        }
+                        if (writableDb.j0("download_table", 5, toContentValues(bean)) < 0) {
+                            throw new IllegalStateException("Could not prepare history re-download");
+                        }
+                        writableDb.I(); // setTransactionSuccessful()
+                    } finally { writableDb.L(); }
+                    ConcurrentHashMap<Object, Object> esMap = getEsHelperMainMap();
+                    if (esMap != null && bean.getResourceId() != null) esMap.put(bean.getResourceId(), bean);
+                    clearEsHelperSeriesMap();
                 }
             }
-            clearEsHelperSeriesMap();
         } catch (Throwable t) {
             Log.e(TAG, "prepareBeanForRedownload error", t);
         }
@@ -1849,11 +1884,13 @@ public final class DownloadHistoryManager {
             HistoryEntry entry,
             MatchRecord match) {
         if (bean == null || entry == null || match == null) return;
+        if (!isHistoryBean(bean) && bean.getStatus() != 10 && !bean.isSeriesCollection()) return;
+        if (isFileOnDisk(bean.getPath()) || (bean.getStatus() >= 1 && bean.getStatus() <= 4)) return;
         String expectedSid = getBeanSubjectIdForRank(entry, match);
         bean.setSubjectId(expectedSid);
         if (match.matchedTitle != null && !match.matchedTitle.isEmpty() && !match.markedRemoved) {
             bean.setSubjectName(match.matchedTitle);
-            bean.setName(match.matchedTitle);
+            if (!bean.isSeries()) bean.setName(match.matchedTitle);
         }
         if (match.coverUrl != null && !match.coverUrl.isEmpty()) {
             bean.setCover(match.coverUrl);
@@ -1878,11 +1915,11 @@ public final class DownloadHistoryManager {
         if (seriesList != null && !seriesList.isEmpty()) {
             for (int i = 0; i < seriesList.size(); i++) {
                 com.transsion.baselib.db.download.DownloadBean child = seriesList.get(i);
-                if (child != null) {
+                if (child != null && isHistoryBean(child)) {
                     child.setSubjectId(expectedSid);
                     if (match.matchedTitle != null && !match.matchedTitle.isEmpty() && !match.markedRemoved) {
                         child.setSubjectName(match.matchedTitle);
-                        child.setName(match.matchedTitle);
+                        if (!child.isSeries()) child.setName(match.matchedTitle);
                     }
                     if (match.coverUrl != null && !match.coverUrl.isEmpty()) {
                         child.setCover(match.coverUrl);
@@ -1962,6 +1999,7 @@ public final class DownloadHistoryManager {
                 if (maxEp <= 0) maxEp = 1;
                 if (seenSe.add(Integer.valueOf(se))) {
                     SeasonInfo info = new SeasonInfo(se, maxEp);
+                    info.catalogBacked = true;
                     if (!epNums.isEmpty()) {
                         info.episodes.clear();
                         Collections.sort(epNums);
@@ -2368,6 +2406,7 @@ public final class DownloadHistoryManager {
                     c.subjectId = sid;
                     c.title = title;
                     c.subjectType = extractJsonIntField(slice, "subjectType", 1);
+                    c.subjectTypeKnown = extractJsonIntField(slice, "subjectType", 0) > 0;
                     c.releaseDate = extractJsonStringField(slice, "releaseDate");
                     c.countryName = extractJsonStringField(slice, "countryName");
                     c.genre = extractJsonStringField(slice, "genre");
@@ -2520,6 +2559,15 @@ public final class DownloadHistoryManager {
         }
         if (seenIds.add(c.subjectId)) {
             out.add(c);
+        } else {
+            for (CandidateSubject existing : out) if (c.subjectId.equals(existing.subjectId)) {
+                if (!existing.subjectTypeKnown && c.subjectTypeKnown) {
+                    existing.subjectType = c.subjectType;
+                    existing.subjectTypeKnown = true;
+                }
+                if (existing.releaseDate.isEmpty()) existing.releaseDate = c.releaseDate;
+                break;
+            }
         }
     }
 
@@ -2536,6 +2584,7 @@ public final class DownloadHistoryManager {
         c.title = title;
         int defaultType = subj.optBoolean("series", false) ? 2 : 1;
         c.subjectType = subj.optInt("subjectType", defaultType);
+        c.subjectTypeKnown = subj.optInt("subjectType", 0) > 0 || subj.has("series");
         if (c.subjectType <= 0) c.subjectType = defaultType;
         c.releaseDate = subj.optString("releaseDate", "").trim();
         c.countryName = subj.optString("countryName", "").trim();
@@ -2730,6 +2779,141 @@ public final class DownloadHistoryManager {
         } catch (Throwable ignored) {}
     }
 
+    public static boolean isUniqueExactMatch(HistoryEntry entry, MatchRecord match) {
+        return entry != null && match != null && !match.markedRemoved && match.exactMatchComplete
+                && match.exactMatchSafe && match.exactMatchCount == 1 && !match.exactMatchSubjectId.isEmpty()
+                && HistoryMatchPolicy.normalize(entry.cleanTitle).equals(match.exactMatchQuery)
+                && (!match.userConfirmed || match.subjectId.equals(match.exactMatchSubjectId));
+    }
+
+    public static boolean needsManualReview(HistoryEntry entry, MatchRecord match) {
+        return (match == null || !match.userConfirmed) && !isUniqueExactMatch(entry, match);
+    }
+
+    public interface ExactScanListener {
+        void onProgress(int checked, int total, int unique, int verified, int incomplete, boolean finished, boolean cancelled);
+    }
+
+    public static final class ExactScanJob {
+        private final AtomicBoolean cancelled = new AtomicBoolean(false);
+        public void cancel() { cancelled.set(true); }
+        public boolean isCancelled() { return cancelled.get(); }
+    }
+
+    private static final class ExactSearch {
+        final List<CandidateSubject> candidates = new ArrayList<CandidateSubject>();
+        boolean complete;
+    }
+
+    private static ExactSearch searchForExactAssessment(HistoryEntry entry, ExactScanJob job) {
+        ExactSearch result = new ExactSearch();
+        Set<String> seen = new HashSet<String>();
+        // V2 groups can be truncated (showMore/moreTabId). V1 supplies a fully paged subject list.
+        for (int api = 0; api < 2 && !job.isCancelled(); api++) {
+            Set<String> responses = new HashSet<String>();
+            for (int page = 1; page <= 20 && !job.isCancelled(); page++) {
+                String raw = CloudFrontPlayInfoClient.fetchHistorySearchPage(entry.cleanTitle,
+                        entry.getSubjectType(), page, 50, api == 0);
+                if (raw == null || raw.isEmpty() || !responses.add(raw)) break;
+                parseSearchResponseInto(raw, result.candidates, seen);
+                int state = HistoryMatchPolicy.pageState(raw);
+                if (state == 1) { result.complete = true; return result; }
+                if (state < 0) break;
+            }
+        }
+        return result;
+    }
+
+    private static void saveExactAssessment(Context context, HistoryEntry entry, ExactSearch search) {
+        HistoryMatchPolicy.Assessment a = HistoryMatchPolicy.assess(entry.cleanTitle, entry.getSubjectType(),
+                entry.hintYear, search.candidates, search.complete);
+        synchronized (MATCH_LOCK) {
+            MatchRecord old = MATCH_BY_RANK.get(Integer.valueOf(entry.rank));
+            MatchRecord rec = old == null ? new MatchRecord() : old.copy();
+            rec.exactMatchCount = a.exactCount;
+            rec.exactMatchComplete = a.complete;
+            rec.exactMatchSafe = a.safe;
+            rec.exactMatchSubjectId = a.unique == null ? "" : a.unique.subjectId;
+            rec.exactMatchQuery = HistoryMatchPolicy.normalize(entry.cleanTitle);
+            rec.exactCheckedAt = System.currentTimeMillis();
+            saveMatchRecord(context, entry.rank, rec);
+        }
+    }
+
+    /** User-triggered only. Never silently confirms a fuzzy, paginated, failed, or ambiguous result. */
+    public static ExactScanJob startExactScan(Context context, final boolean verify, final ExactScanListener listener) {
+        if (!EXACT_SCAN_RUNNING.compareAndSet(false, true)) return null;
+        final Context app = context == null ? getAppContext() : context.getApplicationContext();
+        final ExactScanJob job = new ExactScanJob();
+        final List<HistoryEntry> entries = getEntries(app);
+        Thread worker = new Thread(new Runnable() {
+            @Override public void run() {
+                int checked = 0, unique = 0, verified = 0, incomplete = 0;
+                try {
+                    int consecutiveFailures = 0;
+                    for (HistoryEntry entry : entries) {
+                        if (job.isCancelled()) break;
+                        MatchRecord before = MATCH_BY_RANK.get(Integer.valueOf(entry.rank));
+                        if (before != null && (before.markedRemoved || (verify && before.userConfirmed))) {
+                            checked++;
+                            if (isUniqueExactMatch(entry, before)) unique++;
+                            notifyExactScan(listener, checked, entries.size(), unique, verified, incomplete, false, false);
+                            continue;
+                        }
+                        ExactSearch search = searchForExactAssessment(entry, job);
+                        if (job.isCancelled()) break;
+                        saveExactAssessment(app, entry, search);
+                        checked++;
+                        if (!search.complete) incomplete++;
+                        consecutiveFailures = search.candidates.isEmpty() && !search.complete ? consecutiveFailures + 1 : 0;
+                        synchronized (MATCH_LOCK) {
+                            MatchRecord current = MATCH_BY_RANK.get(Integer.valueOf(entry.rank));
+                            if (isUniqueExactMatch(entry, current)) {
+                                unique++;
+                                if (verify && !current.userConfirmed && !current.markedRemoved) {
+                                    HistoryMatchPolicy.Assessment a = HistoryMatchPolicy.assess(entry.cleanTitle,
+                                            entry.getSubjectType(), entry.hintYear, search.candidates, search.complete);
+                                    if (a.safe && a.unique != null) {
+                                        // A title match does not invent which seasons the user owned.
+                                        String spec = current.subjectId.equals(a.unique.subjectId) ? current.selectedEpisodesSpec : "";
+                                        applyMatchToEntry(app, entry.rank, a.unique, search.candidates.size(), true, spec);
+                                        MatchRecord confirmed = MATCH_BY_RANK.get(Integer.valueOf(entry.rank)).copy();
+                                        confirmed.autoVerified = true;
+                                        saveMatchRecord(app, entry.rank, confirmed);
+                                        verified++;
+                                    }
+                                }
+                            }
+                        }
+                        notifyExactScan(listener, checked, entries.size(), unique, verified, incomplete, false, false);
+                        // Avoid hammering a disconnected service for all 485 titles. Results already checked remain saved.
+                        if (consecutiveFailures >= 3) break;
+                    }
+                } catch (Exception e) {
+                    Log.e(TAG, "Exact-title scan stopped", e);
+                    incomplete++;
+                } finally {
+                    EXACT_SCAN_RUNNING.set(false);
+                    notifyExactScan(listener, checked, entries.size(), unique, verified, incomplete, true, job.isCancelled());
+                    if (verify) postDownloadRefreshEvent();
+                }
+            }
+        }, "mb-history-exact-scan");
+        worker.setDaemon(true);
+        worker.start();
+        return job;
+    }
+
+    private static void notifyExactScan(final ExactScanListener listener, final int checked, final int total,
+            final int unique, final int verified, final int incomplete, final boolean finished, final boolean cancelled) {
+        if (listener == null) return;
+        postMain(new Runnable() {
+            @Override public void run() {
+                listener.onProgress(checked, total, unique, verified, incomplete, finished, cancelled);
+            }
+        });
+    }
+
     public static CandidateSubject pickBestCandidate(HistoryEntry entry, List<CandidateSubject> candidates) {
         if (entry == null || candidates == null || candidates.isEmpty()) return null;
         CandidateSubject best = null;
@@ -2791,45 +2975,60 @@ public final class DownloadHistoryManager {
      * and merges any duplicates sharing the same canonical subjectId.
      */
     public static void applyMatchToEntry(
-            Context context,
-            final int rank,
-            CandidateSubject candidate,
-            int candidateCount,
-            boolean userConfirmed,
-            String selectedEpisodesSpec) {
+            Context context, final int rank, CandidateSubject candidate, int candidateCount,
+            boolean userConfirmed, String selectedEpisodesSpec) {
+        applyMatchToEntry(context, rank, candidate, candidateCount, userConfirmed, selectedEpisodesSpec, 0);
+    }
+
+    public static void applyMatchToEntry(Context context, final int rank, CandidateSubject candidate,
+            int candidateCount, boolean userConfirmed, String selectedEpisodesSpec, int selectedQuality) {
         if (context == null) context = getAppContext();
         HistoryEntry entry = getEntryByRank(rank);
         if (entry == null || candidate == null) return;
-
-        MatchRecord rec = new MatchRecord();
-        rec.subjectId = CloudFrontPlayInfoClient.stripRankSuffix(candidate.subjectId);
-        rec.matchedTitle = candidate.title;
-        rec.matchedSubjectType = candidate.subjectType;
-        rec.coverUrl = candidate.coverUrl;
-        rec.releaseDate = candidate.releaseDate;
-        rec.genre = candidate.genre;
-        rec.countryName = candidate.countryName;
-        rec.imdbRate = candidate.imdbRate;
-        rec.durationSeconds = candidate.durationSeconds;
-        rec.candidateCount = Math.max(1, candidateCount);
-        rec.userConfirmed = userConfirmed;
-        rec.markedRemoved = false;
-        rec.selectedEpisodesSpec = selectedEpisodesSpec != null ? selectedEpisodesSpec : "";
-
-        saveMatchRecord(context, rank, rec);
-        if (!rec.subjectId.isEmpty() && !rec.releaseDate.isEmpty()) {
-            FileNameHelper.recordMetadata(
-                    rec.subjectId,
-                    rec.matchedTitle != null && !rec.matchedTitle.isEmpty() ? rec.matchedTitle : entry.cleanTitle,
-                    rec.releaseDate,
-                    null, 0, 0, null);
-        }
-
-        updateRankInDbAndCache(context, entry, rec);
-        if (userConfirmed) {
-            postDownloadRefreshEvent();
-        } else {
-            refreshVisibleAdapterRowOnMainThread(rank, entry, rec);
+        synchronized (MATCH_LOCK) {
+            MatchRecord previous = MATCH_BY_RANK.get(Integer.valueOf(rank));
+            if (!userConfirmed && previous != null && (previous.userConfirmed || previous.markedRemoved)) return;
+            MatchRecord rec = previous == null ? new MatchRecord() : previous.copy();
+            String sid = CloudFrontPlayInfoClient.stripRankSuffix(candidate.subjectId);
+            String spec = candidate.subjectType == 2 && selectedEpisodesSpec != null ? selectedEpisodesSpec : "";
+            if (!sid.equals(rec.subjectId)) rec.selectedMovieResolution = 0;
+            boolean qualityChanged = selectedQuality > 0 && selectedQuality != rec.selectedMovieResolution;
+            if (!sid.equals(rec.subjectId) || !spec.equals(rec.selectedEpisodesSpec) || qualityChanged) {
+                rec.nativeResources.clear();
+                rec.nativeSyncComplete = false;
+                rec.resourceVersion = 0;
+            }
+            if (selectedQuality > 0 && candidate.subjectType == 1 && entry.resolution <= 0) {
+                rec.selectedMovieResolution = selectedQuality;
+            }
+            rec.subjectId = sid;
+            rec.matchedTitle = candidate.title;
+            rec.matchedSubjectType = candidate.subjectType;
+            rec.coverUrl = candidate.coverUrl;
+            rec.releaseDate = candidate.releaseDate;
+            rec.genre = candidate.genre;
+            rec.countryName = candidate.countryName;
+            rec.imdbRate = candidate.imdbRate;
+            rec.durationSeconds = candidate.durationSeconds;
+            rec.candidateCount = Math.max(1, candidateCount);
+            rec.userConfirmed = userConfirmed;
+            rec.autoVerified = false;
+            rec.markedRemoved = false;
+            rec.selectedEpisodesSpec = spec;
+            if (!rec.nativeSyncComplete) rec.nativeSyncMessage = "Syncing catalog resource IDs and per-file sizes…";
+            saveMatchRecord(context, rank, rec);
+            if (!rec.releaseDate.isEmpty()) {
+                FileNameHelper.recordMetadata(rec.subjectId, rec.matchedTitle, rec.releaseDate, null, 0, 0, null);
+            }
+            if (!updateRankInDbAndCache(context, entry, rec)) {
+                rec.nativeSyncComplete = false;
+                rec.nativeSyncMessage = "Could not save native download rows. Retry Sync.";
+                saveMatchRecord(context, rank, rec);
+            }
+            if (userConfirmed) {
+                postDownloadRefreshEvent();
+                queueNativeSync(rank, false);
+            } else refreshVisibleAdapterRowOnMainThread(rank, entry, rec);
         }
     }
 
@@ -2837,57 +3036,44 @@ public final class DownloadHistoryManager {
         if (context == null) context = getAppContext();
         HistoryEntry entry = getEntryByRank(rank);
         if (entry == null) return;
-        MatchRecord rec = new MatchRecord();
-        rec.subjectId = "ported_" + rank;
-        rec.matchedTitle = entry.cleanTitle;
-        rec.userConfirmed = true;
-        rec.markedRemoved = true;
-        saveMatchRecord(context, rank, rec);
-        updateRankInDbAndCache(context, entry, rec);
-        refreshVisibleAdapterRowOnMainThread(rank, entry, rec);
+        synchronized (MATCH_LOCK) {
+            MatchRecord old = MATCH_BY_RANK.get(Integer.valueOf(rank));
+            MatchRecord rec = old == null ? new MatchRecord() : old.copy();
+            rec.subjectId = "ported_" + rank;
+            rec.matchedTitle = entry.cleanTitle;
+            rec.userConfirmed = true;
+            rec.markedRemoved = true;
+            rec.nativeResources.clear();
+            rec.nativeSyncComplete = false;
+            rec.nativeSyncMessage = "Catalog entry marked removed.";
+            saveMatchRecord(context, rank, rec);
+            updateRankInDbAndCache(context, entry, rec);
+            refreshVisibleAdapterRowOnMainThread(rank, entry, rec);
+        }
     }
 
-    private static void updateRankInDbAndCache(Context context, HistoryEntry entry, MatchRecord rec) {
-        if (context == null || entry == null || rec == null) return;
+    private static boolean updateRankInDbAndCache(Context context, HistoryEntry entry, MatchRecord rec) {
+        if (context == null || entry == null || rec == null) return false;
         recordActivityContext(context);
         try {
-            String rootDir = "/storage/emulated/0/Android/data/com.community.oneroon/files/Download/d";
-            try {
-                String d = lj.b.a.e();
-                if (d != null && !d.isEmpty()) rootDir = d;
-            } catch (Throwable ignored) {}
-
-            com.transsion.baselib.db.AppDatabase appDb =
-                    com.transsion.baselib.db.AppDatabase.p.b(context);
-            a4.d writableDb = appDb.z().getWritableDatabase();
-            endAnyDanglingTransactions(writableDb);
-            long baseTs = computePortedBaseTimestampMs(writableDb);
-            ConcurrentHashMap<Object, Object> esMap = getEsHelperMainMap();
-
-            boolean inTx = false;
-            try {
+            synchronized (DB_LOCK) {
+                a4.d writableDb = com.transsion.baselib.db.AppDatabase.p.b(context).z().getWritableDatabase();
+                CacheChanges changes = new CacheChanges();
+                long baseTs = computePortedBaseTimestampMs(writableDb);
                 writableDb.A(); // beginTransaction()
-                inTx = true;
-            } catch (Throwable ignored) {}
-            try {
-                writeEntryRowsToDb(writableDb, esMap, rootDir, entry, rec, baseTs);
-                String beanSid = getBeanSubjectIdForRank(entry, rec);
-                if (beanSid != null && !beanSid.startsWith("ported_")) {
-                    mergeDuplicatesForSubjectId(writableDb, esMap, beanSid);
-                }
-                if (inTx) {
+                try {
+                    writeEntryRowsToDb(writableDb, changes, currentHistoryRoot(context), entry, rec, baseTs);
+                    mergeDuplicatesForSubjectId(writableDb, changes, getBeanSubjectIdForRank(entry, rec));
                     writableDb.I(); // setTransactionSuccessful()
+                } finally {
+                    writableDb.L(); // endTransaction()
                 }
-            } finally {
-                if (inTx) {
-                    try {
-                        writableDb.L(); // endTransaction()
-                    } catch (Throwable ignored) {}
-                }
+                changes.publish();
             }
-            clearEsHelperSeriesMap();
+            return true;
         } catch (Throwable t) {
             Log.e(TAG, "updateRankInDbAndCache failed for rank " + entry.rank, t);
+            return false;
         }
     }
 
@@ -2941,14 +3127,20 @@ public final class DownloadHistoryManager {
             public void run() {
                 try {
                     MatchRecord match = getMatchRecord(rank);
-                    if (match == null || match.subjectId == null || match.subjectId.isEmpty() || match.subjectId.startsWith("ported_")) {
-                        String resolved = resolveOrAutoMatchSubjectId("ported_" + rank);
-                        match = getMatchRecord(rank);
-                        if (resolved == null || resolved.startsWith("ported_")) {
-                            return;
-                        }
+                    if (!verifiedCatalogMatch(match) || needsEpisodeSelection(entry, match)) return;
+                    String selection = selectionIdentity(match);
+                    if (!match.nativeSyncComplete && !syncNativeResources(rank, false)) {
+                        postMain(new Runnable() {
+                            @Override public void run() {
+                                android.widget.Toast.makeText(ctx, "Could not resolve exact catalog files yet. Check connection and retry Sync.",
+                                        android.widget.Toast.LENGTH_LONG).show();
+                            }
+                        });
+                        return;
                     }
-                    String rootDir = lj.b.a.e();
+                    match = getMatchRecord(rank);
+                    if (!selection.equals(selectionIdentity(match))) return;
+                    String rootDir = currentHistoryRoot(ctx);
                     List<int[]> epPairs = resolveEpisodesForEntry(entry, match);
                     int epCount = epPairs.size();
                     Application app = com.blankj.utilcode.util.Utils.a();
@@ -2958,6 +3150,14 @@ public final class DownloadHistoryManager {
                         com.transsion.baselib.db.download.DownloadBean bean =
                                 buildDownloadBeanForEpisode(
                                         rootDir, entry, match, idx + 1, epCount, se, ep, computedBaseTimestampMs);
+                        ConcurrentHashMap<Object, Object> cache = getEsHelperMainMap();
+                        Object known = cache == null ? null : cache.get(bean.getResourceId());
+                        if (known instanceof com.transsion.baselib.db.download.DownloadBean) {
+                            com.transsion.baselib.db.download.DownloadBean existing = (com.transsion.baselib.db.download.DownloadBean) known;
+                            if (isFileOnDisk(existing.getPath()) || (existing.getStatus() >= 1 && existing.getStatus() <= 4)
+                                    || (existing.getStatus() != 5 && existing.getProgress() > 0)) continue;
+                            bean = existing;
+                        }
                         prepareBeanForRedownload(bean);
                         String createdPath = com.transsnet.downloader.util.DownloadUtil.a.s(bean);
                         bean.setPath(createdPath);
@@ -2972,6 +3172,158 @@ public final class DownloadHistoryManager {
         t.setDaemon(true);
         t.start();
         return true;
+    }
+
+    public static int movieQuality(HistoryEntry entry, MatchRecord match) {
+        return entry.resolution > 0 ? entry.resolution : (match == null ? 0 : match.selectedMovieResolution);
+    }
+
+    public static boolean needsEpisodeSelection(HistoryEntry entry, MatchRecord match) {
+        return entry != null && match != null && match.matchedSubjectType == 2
+                && !"TV Episode".equals(entry.type) && match.selectedEpisodesSpec.trim().isEmpty();
+    }
+
+    private static boolean verifiedCatalogMatch(MatchRecord match) {
+        return match != null && match.userConfirmed && !match.markedRemoved
+                && !match.subjectId.isEmpty() && !match.subjectId.startsWith("ported_");
+    }
+
+    private static String selectionIdentity(MatchRecord match) {
+        return match == null ? "" : match.subjectId + "|" + match.matchedSubjectType + "|"
+                + match.selectedEpisodesSpec + "|" + match.selectedMovieResolution
+                + "|" + match.userConfirmed + "|" + match.markedRemoved;
+    }
+
+    public static void queueVerifiedNativeSync(boolean force) {
+        for (Map.Entry<Integer, MatchRecord> e : MATCH_BY_RANK.entrySet()) {
+            if (verifiedCatalogMatch(e.getValue())) queueNativeSync(e.getKey().intValue(), force);
+        }
+    }
+
+    private static void queueNativeSync(final int rank, final boolean force) {
+        MatchRecord record = MATCH_BY_RANK.get(Integer.valueOf(rank));
+        if (!verifiedCatalogMatch(record) || (!force && record.nativeSyncComplete
+                && record.resourceVersion == HistoryResources.SCHEMA_VERSION)) return;
+        if (!NATIVE_SYNC_QUEUED.add(Integer.valueOf(rank))) return;
+        final String requestedSelection = selectionIdentity(record);
+        NATIVE_SYNC.execute(new Runnable() {
+            @Override public void run() {
+                try { syncNativeResources(rank, force); }
+                catch (Exception e) { Log.e(TAG, "Native history sync failed for rank " + rank, e); }
+                finally {
+                    NATIVE_SYNC_QUEUED.remove(Integer.valueOf(rank));
+                    // A user changed the selection while a request was in flight: reconcile the new one.
+                    if (!requestedSelection.equals(selectionIdentity(MATCH_BY_RANK.get(Integer.valueOf(rank))))) {
+                        queueNativeSync(rank, false);
+                    }
+                }
+            }
+        });
+    }
+
+    /** Network work is bounded and always outside the DB transaction / UI thread. */
+    private static boolean syncNativeResources(final int rank, boolean force) {
+        final HistoryEntry entry = ENTRY_BY_RANK.get(Integer.valueOf(rank));
+        final MatchRecord original = MATCH_BY_RANK.get(Integer.valueOf(rank));
+        if (entry == null || !verifiedCatalogMatch(original)) return false;
+        if (!force && original.nativeSyncComplete && original.resourceVersion == HistoryResources.SCHEMA_VERSION) return true;
+        if (needsEpisodeSelection(entry, original) || (original.matchedSubjectType == 1 && movieQuality(entry, original) <= 0)) {
+            synchronized (MATCH_LOCK) {
+                MatchRecord current = MATCH_BY_RANK.get(Integer.valueOf(rank));
+                if (current != null && selectionIdentity(original).equals(selectionIdentity(current))) {
+                    MatchRecord pending = current.copy();
+                    pending.nativeSyncMessage = original.matchedSubjectType == 2
+                            ? "Title verified. Choose seasons/episodes to sync their highest qualities."
+                            : "Title verified. Select its original quality to sync the native download.";
+                    saveMatchRecord(getAppContext(), rank, pending);
+                }
+            }
+            return false;
+        }
+        final String identity = selectionIdentity(original);
+        List<int[]> episodes = resolveEpisodesForEntry(entry, original);
+        HistoryResourceResolver.Result result = HistoryResourceResolver.resolve(original.subjectId,
+                episodes, movieQuality(entry, original), original.matchedSubjectType == 2,
+                new HistoryResourceResolver.Source() {
+                    @Override public HistoryResources.Page fetch(String sid, int quality, String page, int start) {
+                        return HistoryResources.parse(CloudFrontPlayInfoClient.fetchHistoryResourcePage(sid, quality, page, start), sid);
+                    }
+                    @Override public boolean cancelled() {
+                        return !identity.equals(selectionIdentity(MATCH_BY_RANK.get(Integer.valueOf(rank))))
+                                || Thread.currentThread().isInterrupted();
+                    }
+                });
+        synchronized (MATCH_LOCK) {
+            MatchRecord current = MATCH_BY_RANK.get(Integer.valueOf(rank));
+            if (!identity.equals(selectionIdentity(current))) return false;
+            MatchRecord next = current.copy();
+            for (Map.Entry<String, HistoryResources.Resource> item : result.resources.entrySet()) {
+                HistoryResources.Resource old = next.nativeResources.get(item.getKey());
+                if (old == null || item.getValue().resolution >= old.resolution || result.complete) {
+                    next.nativeResources.put(item.getKey(), item.getValue());
+                }
+            }
+            next.resourceVersion = HistoryResources.SCHEMA_VERSION;
+            // A transient failed refresh must not undo a previously completed, unchanged selection.
+            next.nativeSyncComplete = result.complete || current.nativeSyncComplete;
+            next.nativeSyncMessage = result.complete ? "Native download identities and sizes synced."
+                    : (current.nativeSyncComplete ? "Using previously synced files. " : "") + result.message;
+            Context context = getAppContext();
+            if (!next.nativeResources.isEmpty() && !updateRankInDbAndCache(context, entry, next)) {
+                next.nativeSyncComplete = false;
+                next.nativeSyncMessage = "Could not save native download rows. Retry Sync.";
+            }
+            saveMatchRecord(context, rank, next);
+            postDownloadRefreshEvent();
+            return next.nativeSyncComplete;
+        }
+    }
+
+    /** Refresh canonical identities from ordinary search/detail resource responses BEFORE their UI binds. */
+    public static void observeCatalogResources(String subjectId, String body) {
+        if (subjectId == null || subjectId.isEmpty()) return;
+        ensureLoaded(getAppContext());
+        HistoryResources.Page page = HistoryResources.parse(body, subjectId);
+        if (!page.valid || page.resources.isEmpty()) return;
+        for (HistoryEntry entry : new ArrayList<HistoryEntry>(ENTRIES)) {
+            MatchRecord snapshot = MATCH_BY_RANK.get(Integer.valueOf(entry.rank));
+            if (!verifiedCatalogMatch(snapshot) || !subjectId.equals(snapshot.subjectId)
+                    || needsEpisodeSelection(entry, snapshot)
+                    || (snapshot.matchedSubjectType == 1 && movieQuality(entry, snapshot) <= 0)) continue;
+            synchronized (MATCH_LOCK) {
+                MatchRecord match = MATCH_BY_RANK.get(Integer.valueOf(entry.rank));
+                if (!selectionIdentity(snapshot).equals(selectionIdentity(match))) continue;
+                MatchRecord next = match.copy();
+                boolean changed = false;
+                List<int[]> pairs = resolveEpisodesForEntry(entry, match);
+                for (int[] pair : pairs) {
+                    HistoryResources.Resource r = HistoryResources.choose(page.resources, subjectId,
+                            pair[0], pair[1], movieQuality(entry, match), match.matchedSubjectType == 2);
+                    if (r == null) continue;
+                    HistoryResources.Resource old = next.nativeResources.get(r.episodeKey());
+                    if (old != null && old.resolution > r.resolution) continue;
+                    if (match.matchedSubjectType == 2 && (old == null || r.resolution != old.resolution)
+                            && (!page.qualitiesKnown || (!page.qualities.isEmpty()
+                                && r.resolution < page.qualities.iterator().next().intValue()))) continue;
+                    if (old == null || !old.resourceId.equals(r.resourceId) || old.size != r.size) {
+                        next.nativeResources.put(r.episodeKey(), r);
+                        changed = true;
+                    }
+                }
+                if (changed) {
+                    next.resourceVersion = HistoryResources.SCHEMA_VERSION;
+                    if (match.matchedSubjectType == 1 && next.nativeResources.size() == pairs.size()) {
+                        next.nativeSyncComplete = true;
+                        next.nativeSyncMessage = "Native download identities and sizes synced.";
+                    }
+                    if (updateRankInDbAndCache(getAppContext(), entry, next)) {
+                        saveMatchRecord(getAppContext(), entry.rank, next);
+                        postDownloadRefreshEvent();
+                    }
+                }
+            }
+            queueNativeSync(entry.rank, false);
+        }
     }
 
     /**

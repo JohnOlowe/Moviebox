@@ -70,7 +70,7 @@ public class DownloadPathInputView extends LinearLayout {
 
     private void init(final Context context) {
         syncSavedOutputDir(context);
-        DownloadHistoryManager.ensureSeeded(context, false);
+        DownloadHistoryManager.ensureInitializedAsync();
 
         setOrientation(VERTICAL);
         setDescendantFocusability(FOCUS_BEFORE_DESCENDANTS);
@@ -253,11 +253,21 @@ public class DownloadPathInputView extends LinearLayout {
         restoreBtn.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(final View v) {
-                Toast.makeText(v.getContext(), "Syncing 485 download history items...", Toast.LENGTH_SHORT).show();
+                v.setEnabled(false);
+                Toast.makeText(v.getContext(), "Repairing history, then syncing verified resource IDs and sizes…", Toast.LENGTH_LONG).show();
                 new Thread(new Runnable() {
                     @Override
                     public void run() {
-                        DownloadHistoryManager.ensureSeeded(v.getContext(), true);
+                        final boolean ok = DownloadHistoryManager.ensureSeeded(v.getContext().getApplicationContext(), true);
+                        v.post(new Runnable() {
+                            @Override public void run() {
+                                v.setEnabled(true);
+                                Toast.makeText(v.getContext(), ok
+                                        ? "History repaired. Catalog sync continues in the background; view its status in Match History."
+                                        : "Could not repair history. Your existing downloads were preserved. Please retry.",
+                                        Toast.LENGTH_LONG).show();
+                            }
+                        });
                     }
                 }, "hx-sync-485").start();
             }
@@ -349,7 +359,7 @@ public class DownloadPathInputView extends LinearLayout {
 
     public static void syncSavedOutputDir(Context context) {
         FileNameHelper.init(context);
-        DownloadHistoryManager.ensureSeeded(context, false);
+        DownloadHistoryManager.ensureInitializedAsync();
         if (context == null) return;
         try {
             SharedPreferences sp = context.getApplicationContext()

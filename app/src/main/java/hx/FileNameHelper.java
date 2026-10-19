@@ -65,7 +65,7 @@ public final class FileNameHelper {
         if (context != null) {
             Context app = context.getApplicationContext();
             appContext = (app != null) ? app : context;
-            DownloadHistoryManager.ensureSeeded(appContext, false);
+            DownloadHistoryManager.ensureInitializedAsync();
         }
         install();
     }

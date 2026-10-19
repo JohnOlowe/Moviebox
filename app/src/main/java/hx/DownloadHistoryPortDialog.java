@@ -63,11 +63,14 @@ import java.util.concurrent.Executors;
 public final class DownloadHistoryPortDialog {
 
     private static final int FILTER_ALL = 0;
-    private static final int FILTER_SAME_NAME = 1;
-    private static final int FILTER_PREVIEWS = 2;
-    private static final int FILTER_UNVERIFIED = 3;
-    private static final int FILTER_VERIFIED = 4;
-    private static final int FILTER_SERIES = 5;
+    private static final int FILTER_UNIQUE_EXACT = 1;
+    private static final int FILTER_NOT_UNIQUE_EXACT = 2;
+    private static final int FILTER_NEEDS_REVIEW = 3;
+    private static final int FILTER_UNVERIFIED = 4;
+    private static final int FILTER_VERIFIED = 5;
+    private static final int FILTER_SERIES = 6;
+    private static final int FILTER_SAME_NAME = 7;
+    private static final int FILTER_PREVIEWS = 8;
 
     private static volatile Handler mainHandler;
     private static final ExecutorService SEARCH_POOL = Executors.newCachedThreadPool();
@@ -116,6 +119,8 @@ public final class DownloadHistoryPortDialog {
             return;
         }
 
+        final boolean[] closed = new boolean[]{false};
+        final DownloadHistoryManager.ExactScanJob[] exactJob = new DownloadHistoryManager.ExactScanJob[1];
         final Dialog dialog = new Dialog(dialogCtx);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
 
@@ -159,6 +164,22 @@ public final class DownloadHistoryPortDialog {
         root.addView(topBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        LinearLayout exactActions = new LinearLayout(dialogCtx);
+        exactActions.setOrientation(LinearLayout.HORIZONTAL);
+        final TextView btnCheckExact = createPillButton(dialogCtx, "Check exact matches", "#273344", "#B8DBFF");
+        final TextView btnVerifyExact = createPillButton(dialogCtx, "Verify unique exact", "#1E3A2F", "#6BFFB8");
+        LinearLayout.LayoutParams exactLp = new LinearLayout.LayoutParams(0, dp(dialogCtx, 34), 1.0f);
+        exactLp.setMargins(0, dp(dialogCtx, 6), dp(dialogCtx, 6), 0);
+        exactActions.addView(btnCheckExact, exactLp);
+        exactActions.addView(btnVerifyExact, new LinearLayout.LayoutParams(exactLp));
+        root.addView(exactActions);
+        final TextView tvExactProgress = new TextView(dialogCtx);
+        tvExactProgress.setText("Check names to separate unique exact matches from items needing review.");
+        tvExactProgress.setTextColor(Color.parseColor("#ADB9CB"));
+        tvExactProgress.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        tvExactProgress.setPadding(0, dp(dialogCtx, 4), 0, 0);
+        root.addView(tvExactProgress);
+
         // --- 2. COLLAPSIBLE 485-ENTRY BROWSER DRAWER ---
         final LinearLayout browserDrawer = new LinearLayout(dialogCtx);
         browserDrawer.setOrientation(LinearLayout.VERTICAL);
@@ -189,11 +210,14 @@ public final class DownloadHistoryPortDialog {
         final int[] activeFilterMode = new int[]{FILTER_ALL};
         final String[] filterLabels = new String[]{
                 "All (485)",
-                "Same Name / Multi",
-                "Previews (<65MB)",
+                "Unique exact",
+                "Not unique exact",
+                "Unverified · needs review",
                 "Unverified",
                 "Verified ✓",
-                "TV Series (50)"
+                "TV Series",
+                "Same Name / Multi",
+                "Previews (<65MB)"
         };
         final TextView[] filterChips = new TextView[filterLabels.length];
         for (int i = 0; i < filterLabels.length; i++) {
@@ -516,12 +540,21 @@ public final class DownloadHistoryPortDialog {
                 meta.append("\nType: ").append(entry.type);
                 if (entry.resolution > 0) meta.append(" · ").append(entry.resolution).append("P");
                 if (entry.episodes > 1) meta.append(" · ").append(entry.episodes).append(" EPs");
-                meta.append(" · Size: ").append(entry.sizeText);
+                meta.append(" · Original size: ").append(entry.sizeText);
                 meta.append(" · Watch: ").append(entry.watchStatus);
                 if (entry.isPreviewCandidate) {
                     meta.append(" · [SMALL SIZE / POSSIBLE PREVIEW]");
                 } else if (entry.isDuplicateName) {
                     meta.append(" · [SAME-NAME / MULTI-ENTRY]");
+                }
+                if (match != null && match.matchedSubjectType == 1 && match.selectedMovieResolution > 0) {
+                    meta.append(" · Selected quality: ").append(match.selectedMovieResolution).append("P");
+                }
+                if (match != null && !match.nativeResources.isEmpty()) {
+                    meta.append("\nCatalog selection: ").append(match.nativeResources.size()).append(" file(s) · ")
+                            .append(DownloadHistoryManager.formatBytes(HistoryResources.totalSize(match.nativeResources)));
+                    if (match.matchedSubjectType == 2) meta.append(match.nativeSyncComplete
+                            ? " · Highest available quality per episode" : " · Checking highest qualities…");
                 }
                 tvEntryMeta.setText(meta.toString());
 
@@ -529,7 +562,8 @@ public final class DownloadHistoryPortDialog {
                     tvEntryMatchStatus.setText("Status: Marked as Removed from Catalog (Offline History Preserved)");
                     tvEntryMatchStatus.setTextColor(Color.parseColor("#FF9E9E"));
                 } else if (match != null && !match.subjectId.isEmpty() && !match.subjectId.startsWith("ported_")) {
-                    String prefix = match.userConfirmed ? "✓ User Verified: " : "Auto-Matched: ";
+                    String prefix = match.userConfirmed
+                            ? (match.autoVerified ? "✓ Exact-name verified: " : "✓ User Verified: ") : "Auto-Matched: ";
                     String yr = FileNameHelper.extractYear(match.releaseDate);
                     String cleanSid = CloudFrontPlayInfoClient.stripRankSuffix(match.subjectId);
                     List<Integer> mergedRanks = DownloadHistoryManager.getMergedRanksForSubjectId(cleanSid);
@@ -548,6 +582,11 @@ public final class DownloadHistoryPortDialog {
                     } else if (match.candidateCount > 1) {
                         statusSb.append(" · ").append(match.candidateCount).append(" candidates");
                     }
+                    if (match.exactMatchCount >= 0) {
+                        statusSb.append("\nExact title hits: ").append(match.exactMatchCount)
+                                .append(match.exactMatchComplete ? " (checked)" : " (search incomplete)");
+                    }
+                    if (match.userConfirmed) statusSb.append("\n").append(match.nativeSyncMessage);
                     tvEntryMatchStatus.setText(statusSb.toString());
                     tvEntryMatchStatus.setTextColor(match.userConfirmed
                             ? Color.parseColor("#6BFFB8")
@@ -715,18 +754,25 @@ public final class DownloadHistoryPortDialog {
                 int shown = 0;
                 int firstMatchedRank = -1;
                 boolean currentInFiltered = false;
+                int[] counts = new int[filterLabels.length];
+                for (DownloadHistoryManager.HistoryEntry e : allEntries) {
+                    DownloadHistoryManager.MatchRecord m = DownloadHistoryManager.getMatchRecord(e.rank);
+                    for (int modeIndex = 0; modeIndex < counts.length; modeIndex++) {
+                        if (matchesHistoryFilter(e, m, modeIndex)) counts[modeIndex]++;
+                    }
+                }
+                for (int chipIndex = 0; chipIndex < filterChips.length; chipIndex++) {
+                    String label = filterLabels[chipIndex].replace(" (485)", "");
+                    filterChips[chipIndex].setText(label + " (" + counts[chipIndex] + ")");
+                }
 
                 for (int i = 0; i < allEntries.size(); i++) {
                     final DownloadHistoryManager.HistoryEntry e = allEntries.get(i);
                     DownloadHistoryManager.MatchRecord m = DownloadHistoryManager.getMatchRecord(e.rank);
                     boolean isVerified = m != null && m.userConfirmed;
-                    boolean isMulti = e.isDuplicateName || (m != null && m.candidateCount > 1);
+                    boolean isMulti = e.isDuplicateName || (m != null && m.exactMatchCount > 1);
 
-                    if (mode == FILTER_SAME_NAME && !isMulti) continue;
-                    if (mode == FILTER_PREVIEWS && !e.isPreviewCandidate) continue;
-                    if (mode == FILTER_UNVERIFIED && isVerified) continue;
-                    if (mode == FILTER_VERIFIED && !isVerified) continue;
-                    if (mode == FILTER_SERIES && !e.isSeriesType()) continue;
+                    if (!matchesHistoryFilter(e, m, mode)) continue;
 
                     if (!q.isEmpty()) {
                         String rankStr = "#" + e.rank;
@@ -747,6 +793,10 @@ public final class DownloadHistoryPortDialog {
                         badge = " [Removed]";
                     } else if (isVerified) {
                         badge = " [✓ Verified]";
+                    } else if (DownloadHistoryManager.isUniqueExactMatch(e, m)) {
+                        badge = " [1 exact match]";
+                    } else if (m == null || m.exactMatchCount < 0) {
+                        badge = " [Exact match not checked]";
                     } else if (e.isPreviewCandidate) {
                         badge = " [⚠ Preview? " + e.sizeText + "]";
                     } else if (isMulti) {
@@ -779,7 +829,16 @@ public final class DownloadHistoryPortDialog {
                     shown++;
                 }
 
-                if (!q.isEmpty()) {
+                if (shown == 0 && rawQ.isEmpty()) {
+                    TextView empty = new TextView(dialogCtx);
+                    empty.setText(mode == FILTER_UNIQUE_EXACT
+                            ? "No proven unique exact matches yet. Tap Check exact matches."
+                            : "No history items in this group.");
+                    empty.setTextColor(Color.parseColor("#ADB9CB"));
+                    empty.setPadding(0, dp(dialogCtx, 10), 0, dp(dialogCtx, 10));
+                    historyListContainer.addView(empty);
+                }
+                if (!q.isEmpty() || mode != FILTER_ALL) {
                     if (shown > 0 && !currentInFiltered && firstMatchedRank > 0) {
                         currentRank[0] = firstMatchedRank;
                         refreshEntryHeaderRef[0].run();
@@ -862,6 +921,67 @@ public final class DownloadHistoryPortDialog {
             }
         });
 
+        final DownloadHistoryManager.ExactScanListener scanListener = new DownloadHistoryManager.ExactScanListener() {
+            @Override public void onProgress(int checked, int total, int unique, int verified,
+                    int incomplete, boolean finished, boolean cancelled) {
+                if (closed[0]) return;
+                String state = cancelled ? "Cancelled" : finished ? (checked == total ? "Finished" : "Stopped") : "Checking";
+                tvExactProgress.setText(state + " " + checked + "/" + total + " · " + unique + " unique exact · "
+                        + verified + " newly verified" + (incomplete > 0 ? " · " + incomplete + " incomplete" : "")
+                        + (finished && checked < total && !cancelled ? " — check connection and retry." : ""));
+                if (finished) {
+                    exactJob[0] = null;
+                    btnCheckExact.setText("Check exact matches");
+                    btnVerifyExact.setEnabled(true);
+                    btnVerifyExact.setAlpha(1.0f);
+                }
+                refreshEntryHeaderRef[0].run();
+                if (browserDrawer.getVisibility() == View.VISIBLE) {
+                    int scrollY = historyListScroll.getScrollY();
+                    rebuildHistoryDrawerListRef[0].run();
+                    historyListScroll.scrollTo(0, scrollY);
+                }
+            }
+        };
+        btnCheckExact.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (exactJob[0] != null) {
+                    exactJob[0].cancel();
+                    tvExactProgress.setText("Cancelling after the current request…");
+                    return;
+                }
+                exactJob[0] = DownloadHistoryManager.startExactScan(dialogCtx, false, scanListener);
+                if (exactJob[0] != null) {
+                    btnCheckExact.setText("Cancel check");
+                    btnVerifyExact.setEnabled(false);
+                    btnVerifyExact.setAlpha(0.5f);
+                    tvExactProgress.setText("Checking exact titles and all result pages…");
+                } else tvExactProgress.setText("An exact-match check is already running.");
+            }
+        });
+        btnVerifyExact.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (exactJob[0] != null) return;
+                new android.app.AlertDialog.Builder(dialogCtx)
+                        .setTitle("Verify unique exact-name matches?")
+                        .setMessage("Recheck unverified titles and verify only one exact title hit of the correct type, with no year conflict. "
+                                + "Ambiguous, fuzzy and incomplete searches stay unverified. Your existing choices are preserved. "
+                                + "Series titles still need you to choose their episodes before native download syncing.")
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Check & verify", new DialogInterface.OnClickListener() {
+                            @Override public void onClick(DialogInterface d, int which) {
+                                exactJob[0] = DownloadHistoryManager.startExactScan(dialogCtx, true, scanListener);
+                                if (exactJob[0] != null) {
+                                    btnCheckExact.setText("Cancel verification");
+                                    btnVerifyExact.setEnabled(false);
+                                    btnVerifyExact.setAlpha(0.5f);
+                                    tvExactProgress.setText("Checking names before verification…");
+                                } else tvExactProgress.setText("An exact-match check is already running.");
+                            }
+                        }).show();
+            }
+        });
+
         btnReseed.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -869,7 +989,7 @@ public final class DownloadHistoryPortDialog {
                 IO_POOL.execute(new Runnable() {
                     @Override
                     public void run() {
-                        DownloadHistoryManager.ensureSeeded(dialogCtx, true);
+                        final boolean restored = DownloadHistoryManager.ensureSeeded(dialogCtx, true);
                         getMainHandler().post(new Runnable() {
                             @Override
                             public void run() {
@@ -877,7 +997,9 @@ public final class DownloadHistoryPortDialog {
                                 if (browserDrawer.getVisibility() == View.VISIBLE) {
                                     rebuildHistoryDrawerListRef[0].run();
                                 }
-                                Toast.makeText(dialogCtx, "All 485 history entries restored!", Toast.LENGTH_SHORT).show();
+                                Toast.makeText(dialogCtx, restored
+                                        ? "History restored. Verified files are syncing catalog identities and sizes in the background."
+                                        : "Restore failed. Please retry; your existing downloads were preserved.", Toast.LENGTH_LONG).show();
                             }
                         });
                     }
@@ -896,11 +1018,8 @@ public final class DownloadHistoryPortDialog {
         btnPrevRank.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (currentRank[0] > 1) {
-                    currentRank[0]--;
-                } else {
-                    currentRank[0] = allEntries.size();
-                }
+                currentRank[0] = adjacentFilteredRank(allEntries, currentRank[0], -1,
+                        activeFilterMode[0], etFilterHistory.getText().toString());
                 if (browserDrawer.getVisibility() == View.VISIBLE) {
                     rebuildHistoryDrawerListRef[0].run();
                 }
@@ -911,11 +1030,8 @@ public final class DownloadHistoryPortDialog {
         btnNextRank.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (currentRank[0] < allEntries.size()) {
-                    currentRank[0]++;
-                } else {
-                    currentRank[0] = 1;
-                }
+                currentRank[0] = adjacentFilteredRank(allEntries, currentRank[0], 1,
+                        activeFilterMode[0], etFilterHistory.getText().toString());
                 if (browserDrawer.getVisibility() == View.VISIBLE) {
                     rebuildHistoryDrawerListRef[0].run();
                 }
@@ -951,6 +1067,8 @@ public final class DownloadHistoryPortDialog {
         dialog.setOnDismissListener(new DialogInterface.OnDismissListener() {
             @Override
             public void onDismiss(DialogInterface d) {
+                closed[0] = true;
+                if (exactJob[0] != null) exactJob[0].cancel();
                 stopVideoPlayer.run();
                 DownloadHistoryManager.postDownloadRefreshEvent();
             }
@@ -970,6 +1088,43 @@ public final class DownloadHistoryPortDialog {
         rebuildHistoryDrawerListRef[0].run();
         selectRankAction.run();
         dialog.show();
+        getMainHandler().postDelayed(new Runnable() {
+            @Override public void run() {
+                if (closed[0]) return;
+                refreshEntryHeaderRef[0].run();
+                getMainHandler().postDelayed(this, 1500L);
+            }
+        }, 1500L);
+    }
+
+    private static int adjacentFilteredRank(List<DownloadHistoryManager.HistoryEntry> entries, int rank,
+            int direction, int mode, String query) {
+        String q = query.trim().toLowerCase(Locale.US);
+        for (int step = 1; step <= entries.size(); step++) {
+            int index = ((rank - 1 + direction * step) % entries.size() + entries.size()) % entries.size();
+            DownloadHistoryManager.HistoryEntry e = entries.get(index);
+            if (matchesHistoryFilter(e, DownloadHistoryManager.getMatchRecord(e.rank), mode)
+                    && (q.isEmpty() || e.cleanTitle.toLowerCase(Locale.US).contains(q)
+                        || e.rawTitle.toLowerCase(Locale.US).contains(q) || e.uiTitle.toLowerCase(Locale.US).contains(q)
+                        || String.valueOf(e.rank).equals(q) || ("#" + e.rank).equals(q))) return e.rank;
+        }
+        return rank;
+    }
+
+    private static boolean matchesHistoryFilter(DownloadHistoryManager.HistoryEntry e,
+            DownloadHistoryManager.MatchRecord m, int mode) {
+        boolean verified = m != null && m.userConfirmed;
+        switch (mode) {
+            case FILTER_SAME_NAME: return e.isDuplicateName || (m != null && m.exactMatchCount > 1);
+            case FILTER_PREVIEWS: return e.isPreviewCandidate;
+            case FILTER_UNVERIFIED: return !verified;
+            case FILTER_VERIFIED: return verified;
+            case FILTER_SERIES: return e.isSeriesType();
+            case FILTER_UNIQUE_EXACT: return DownloadHistoryManager.isUniqueExactMatch(e, m);
+            case FILTER_NOT_UNIQUE_EXACT: return !DownloadHistoryManager.isUniqueExactMatch(e, m);
+            case FILTER_NEEDS_REVIEW: return DownloadHistoryManager.needsManualReview(e, m);
+            default: return true;
+        }
     }
 
     private static View buildCandidateCard(
@@ -1090,9 +1245,7 @@ public final class DownloadHistoryPortDialog {
 
         card.addView(mediaRow, mediaRowLp);
 
-        final boolean isSeriesCandidate = cand.subjectType == 2
-                || entry.isSeriesType()
-                || entry.isMultiItemFolder();
+        final boolean isSeriesCandidate = cand.subjectType == 2;
 
         // 6. Action Buttons Row 2: Select Match (Keep Deleted History) / Select & Re-download
         LinearLayout selectRow = new LinearLayout(ctx);
@@ -1249,13 +1402,7 @@ public final class DownloadHistoryPortDialog {
                     showSeriesEpisodeSelectorDialog(
                             ctx, entry, cand, totalCandidates, false, refreshHeader, rebuildDrawer, rerunSearch);
                 } else {
-                    DownloadHistoryManager.applyMatchToEntry(ctx, entry.rank, cand, totalCandidates, true, "");
-                    refreshHeader.run();
-                    rebuildDrawer.run();
-                    rerunSearch.run();
-                    Toast.makeText(ctx,
-                            "Linked #" + entry.rank + " to " + cand.title + " (" + cand.getYear() + ")!",
-                            Toast.LENGTH_SHORT).show();
+                    confirmMovieMatch(ctx, entry, cand, totalCandidates, false, refreshHeader, rebuildDrawer, rerunSearch);
                 }
             }
         });
@@ -1267,20 +1414,74 @@ public final class DownloadHistoryPortDialog {
                     showSeriesEpisodeSelectorDialog(
                             ctx, entry, cand, totalCandidates, true, refreshHeader, rebuildDrawer, rerunSearch);
                 } else {
-                    DownloadHistoryManager.applyMatchToEntry(ctx, entry.rank, cand, totalCandidates, true, "");
-                    boolean started = DownloadHistoryManager.triggerRedownload(ctx, entry.rank);
-                    refreshHeader.run();
-                    rebuildDrawer.run();
-                    Toast.makeText(ctx,
-                            started
-                                    ? ("Started downloading " + cand.title + " (" + (entry.resolution > 0 ? entry.resolution + "P" : "720P") + ")!")
-                                    : ("Linked #" + entry.rank + " to " + cand.title),
-                            Toast.LENGTH_SHORT).show();
+                    confirmMovieMatch(ctx, entry, cand, totalCandidates, true, refreshHeader, rebuildDrawer, rerunSearch);
                 }
             }
         });
 
         return card;
+    }
+
+    private static void confirmMovieMatch(final Context ctx, final DownloadHistoryManager.HistoryEntry entry,
+            final DownloadHistoryManager.CandidateSubject candidate, final int totalCandidates,
+            final boolean redownload, final Runnable refreshHeader, final Runnable rebuildDrawer, final Runnable rerunSearch) {
+        DownloadHistoryManager.MatchRecord previous = DownloadHistoryManager.getMatchRecord(entry.rank);
+        if (entry.resolution > 0 || (previous != null && candidate.subjectId.equals(previous.subjectId)
+                && previous.selectedMovieResolution > 0)) {
+            commitCandidateMatch(ctx, entry, candidate, totalCandidates, "", 0, redownload, refreshHeader, rebuildDrawer, rerunSearch);
+            return;
+        }
+        Toast.makeText(ctx, "This history entry has no quality recorded. Loading available qualities…", Toast.LENGTH_LONG).show();
+        IO_POOL.execute(new Runnable() {
+            @Override public void run() {
+                final HistoryResources.Page page = HistoryResources.parse(
+                        CloudFrontPlayInfoClient.fetchHistoryResourcePage(candidate.subjectId, 0, "1", 1), candidate.subjectId);
+                getMainHandler().post(new Runnable() {
+                    @Override public void run() {
+                        if (ctx instanceof Activity && (((Activity) ctx).isFinishing() || ((Activity) ctx).isDestroyed())) return;
+                        if (!page.valid || page.qualities.isEmpty()) {
+                            Toast.makeText(ctx, "Could not load catalog qualities. Please retry when connected.", Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        final List<Integer> qualities = new ArrayList<Integer>(page.qualities);
+                        String[] choices = new String[qualities.size()];
+                        for (int i = 0; i < choices.length; i++) choices[i] = qualities.get(i) + "P";
+                        new android.app.AlertDialog.Builder(ctx)
+                                .setTitle("Which quality did you download?")
+                                .setItems(choices, new DialogInterface.OnClickListener() {
+                                    @Override public void onClick(DialogInterface d, int which) {
+                                        commitCandidateMatch(ctx, entry, candidate, totalCandidates, "", qualities.get(which),
+                                                redownload, refreshHeader, rebuildDrawer, rerunSearch);
+                                    }
+                                }).setNegativeButton("Cancel", null).show();
+                    }
+                });
+            }
+        });
+    }
+
+    /** Network and transactional migration stay off the Android UI thread. */
+    private static void commitCandidateMatch(final Context ctx, final DownloadHistoryManager.HistoryEntry entry,
+            final DownloadHistoryManager.CandidateSubject candidate, final int totalCandidates,
+            final String spec, final int movieQuality, final boolean redownload,
+            final Runnable refreshHeader, final Runnable rebuildDrawer, final Runnable rerunSearch) {
+        IO_POOL.execute(new Runnable() {
+            @Override public void run() {
+                DownloadHistoryManager.applyMatchToEntry(ctx.getApplicationContext(), entry.rank, candidate,
+                        totalCandidates, true, spec, movieQuality);
+                if (redownload) DownloadHistoryManager.triggerRedownload(ctx.getApplicationContext(), entry.rank);
+                getMainHandler().post(new Runnable() {
+                    @Override public void run() {
+                        refreshHeader.run();
+                        rebuildDrawer.run();
+                        rerunSearch.run();
+                        Toast.makeText(ctx, "Verified #" + entry.rank + " · " + candidate.title
+                                + (redownload ? ". Download queued after exact files resolve." : ". Syncing native file identities and sizes…"),
+                                Toast.LENGTH_LONG).show();
+                    }
+                });
+            }
+        });
     }
 
     /**
@@ -1477,12 +1678,7 @@ public final class DownloadHistoryPortDialog {
                         rem--;
                     }
                 }
-                // If targetCount exceeds catalog episodes, add remaining to Season 1
-                int epNum = 1;
-                while (selectedSet.size() < targetCount) {
-                    selectedSet.add("1:" + epNum);
-                    epNum++;
-                }
+                // Never pad a catalog selection with episodes that do not exist.
             }
         };
 
@@ -1494,11 +1690,14 @@ public final class DownloadHistoryPortDialog {
                 for (int i = 0; i < loadedSeasons.size(); i++) {
                     totalCatalogEps += loadedSeasons.get(i).episodes.size();
                 }
-                tvSubtitle.setText("Catalog has " + loadedSeasons.size() + " Season(s) ("
+                boolean catalogBacked = !loadedSeasons.isEmpty();
+                for (DownloadHistoryManager.SeasonInfo info : loadedSeasons) catalogBacked &= info.catalogBacked;
+                tvSubtitle.setText((catalogBacked ? "Catalog has " : "Unconfirmed episode list: ") + loadedSeasons.size() + " Season(s) ("
                         + totalCatalogEps + " EP total) · Screenshot #" + entry.rank
                         + " showed " + entry.episodes + " EP (" + entry.sizeText + ").\n"
                         + "Tap a Season button to toggle a whole season, or tap any episode chip:");
-                tvSelectionSummary.setText("Selected: " + selectedSet.size() + " EP");
+                tvSelectionSummary.setText("Selected: " + selectedSet.size()
+                        + " EP · Highest available quality for each; catalog sizes sync after confirming.");
 
                 for (int sIdx = 0; sIdx < loadedSeasons.size(); sIdx++) {
                     final DownloadHistoryManager.SeasonInfo sInfo = loadedSeasons.get(sIdx);
@@ -1621,7 +1820,7 @@ public final class DownloadHistoryPortDialog {
 
                 // Add Season / Extra Episodes button at bottom of scroll
                 TextView btnAddSeason = createPillButton(
-                        dialogCtx, "+ Add Another Season / More Episodes", "#222838", "#9FB4DF");
+                        dialogCtx, "+ Add Season / Episodes (verify availability later)", "#222838", "#9FB4DF");
                 LinearLayout.LayoutParams addLp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, dp(dialogCtx, 32));
                 btnAddSeason.setOnClickListener(new View.OnClickListener() {
@@ -1712,20 +1911,9 @@ public final class DownloadHistoryPortDialog {
                     }
                 });
                 String spec = DownloadHistoryManager.formatEpisodesSpec(pairs);
-                DownloadHistoryManager.applyMatchToEntry(
-                        ctx, entry.rank, cand, totalCandidates, true, spec);
-                if (triggerRedownloadAfter) {
-                    DownloadHistoryManager.triggerRedownload(ctx, entry.rank);
-                }
-                refreshHeader.run();
-                rebuildDrawer.run();
-                rerunSearch.run();
+                commitCandidateMatch(ctx, entry, cand, totalCandidates, spec, 0, triggerRedownloadAfter,
+                        refreshHeader, rebuildDrawer, rerunSearch);
                 epDialog.dismiss();
-                Toast.makeText(
-                        ctx,
-                        (triggerRedownloadAfter ? "Re-downloading " : "Matched ")
-                                + cand.title + " (" + pairs.size() + " EP)!",
-                        Toast.LENGTH_SHORT).show();
             }
         });
 
