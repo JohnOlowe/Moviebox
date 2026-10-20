@@ -1223,7 +1223,7 @@ public final class DownloadHistoryPortDialog {
                 DownloadHistoryManager.startBackgroundCoverSync(dialogCtx.getApplicationContext());
                 if (exactJob[0] != null) exactJob[0].cancel();
                 stopVideoPlayer.run();
-                DownloadHistoryManager.postDownloadRefreshEvent();
+                DownloadHistoryManager.notifyHistoryChanged();
             }
         });
 

@@ -44,6 +44,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -68,14 +69,16 @@ final class DashFile {
 
     private static final String TAG = "hxreborn/moviebox";
     private static final int PROBE_BYTES = 256;
-    private static final int SIZING_THREADS = 96;
-    private static final int UNPACED_PARALLEL_READS = 24;
-    private static final int PACED_PARALLEL_READS = 24;
-    private static final int MAX_PENDING_CHUNKS = 32;
+    private static final int SIZING_THREADS = 16;
+    private static final int UNPACED_PARALLEL_READS = 2;
+    private static final int PACED_PARALLEL_READS = 2;
+    private static final int MAX_PENDING_CHUNKS = 2;
+    // Shared across ALL files/ranges, not 24-48 MiB for every native range worker.
+    private static final java.util.concurrent.Semaphore PREFETCH_SLOTS = new java.util.concurrent.Semaphore(32);
     private static final String UNPACED_CDN_HOST = "sacdn.hakunaymatata.com";
-    private static final int UNPACED_READ_CHUNK_BYTES = 2 * 1024 * 1024;
-    private static final int PACED_READ_CHUNK_BYTES = 2 * 1024 * 1024;
-    private static final int READ_AHEAD_BYTES = 24 * 1024 * 1024;
+    private static final int UNPACED_READ_CHUNK_BYTES = 256 * 1024;
+    private static final int PACED_READ_CHUNK_BYTES = 256 * 1024;
+    private static final int READ_AHEAD_BYTES = 512 * 1024;
     private static final long TRANSFER_REPORT_MS = 5000L;
     private static final long NANOS_PER_MS = 1000000L;
     private static final int BYTES_PER_KIB = 1024;
@@ -94,7 +97,7 @@ final class DashFile {
             return t;
         }
     });
-    private static final ExecutorService READ_POOL = Executors.newCachedThreadPool(new ThreadFactory() {
+    private static final ExecutorService READ_POOL = Executors.newFixedThreadPool(8, new ThreadFactory() {
         @Override
         public Thread newThread(Runnable r) {
             Thread t = new Thread(r, "dash-read");
@@ -111,11 +114,11 @@ final class DashFile {
             c = cdnClient;
             if (c != null) return c;
             Dispatcher dispatcher = new Dispatcher(READ_POOL);
-            dispatcher.setMaxRequests(256);
-            dispatcher.setMaxRequestsPerHost(128);
+            dispatcher.setMaxRequests(32);
+            dispatcher.setMaxRequestsPerHost(24);
             OkHttpClient.Builder builder = new OkHttpClient.Builder()
                     .dispatcher(dispatcher)
-                    .connectionPool(new ConnectionPool(128, 5L, TimeUnit.MINUTES))
+                    .connectionPool(new ConnectionPool(24, 5L, TimeUnit.MINUTES))
                     .connectTimeout(CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                     .readTimeout(READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                     .writeTimeout(READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
@@ -459,219 +462,152 @@ final class DashFile {
     }
 
     void write(OutputStream out, long start, long end) throws IOException {
-        long begun = System.nanoTime();
-        long[] served = {0};
-        TRANSFER.rangeStarted();
-        try {
-            writeRange(out, start, end, served);
-        } finally {
-            int others = TRANSFER.rangeEnded();
-            double seconds = (System.nanoTime() - begun) / (double) (MS_PER_SECOND * NANOS_PER_MS);
-            Log.i(TAG, String.format(Locale.ROOT, "DASH range %d-%d: %.1f MB in %.1f s = %.1f MB/s, %d ranges still open",
-                    start, end, served[0] / BYTES_PER_MB, seconds, served[0] / BYTES_PER_MB / seconds, others));
+        // Socket and direct-interceptor responses use the identical bounded reader.
+        try (InputStream in = openRangeStream(start, end)) {
+            byte[] buffer = new byte[64 * 1024]; int count;
+            while ((count = in.read(buffer)) >= 0) { out.write(buffer, 0, count); out.flush(); }
         }
     }
 
-    private void writeRange(OutputStream out, long start, long end, long[] served) throws IOException {
-        long at = start;
-        if (at < head.length) {
-            int count = (int) (Math.min(end + 1, head.length) - at);
-            out.write(head, (int) at, count);
-            at += count;
-            served[0] += count;
-        }
-        out.flush();
-        final ReadGroup reads = new ReadGroup();
-        ArrayDeque<Future<byte[]>> pending = new ArrayDeque<>();
-        ArrayDeque<Integer> pendingSizes = new ArrayDeque<>();
-        long inFlightBytes = 0;
+    private static final class Prefetch {
+        final Future<byte[]> future;
+        private final AtomicBoolean reserved = new AtomicBoolean(true);
+        Prefetch(Future<byte[]> future) { this.future = future; }
+        void release() { if (reserved.compareAndSet(true, false)) PREFETCH_SLOTS.release(); }
+        void cancel() { future.cancel(true); release(); }
+    }
+
+    private Prefetch prefetch(final Piece piece, final long from, final long to, final ReadGroup reads) {
+        if (!PREFETCH_SLOTS.tryAcquire()) return null;
         try {
-            int index = pieceAt(at);
-            while (true) {
-                while (pending.size() < MAX_PENDING_CHUNKS && at <= end && index < pieces.length
-                        && (inFlightBytes < READ_AHEAD_BYTES || pending.size() < parallelReads)) {
-                    final Piece piece = pieces[index];
-                    final long from = at - piece.offset;
-                    final long to = Math.min(Math.min(end - piece.offset, piece.length - 1), from + readChunkBytes - 1);
-                    final int chunkLen = (int) (to - from + 1);
-                    pending.add(READ_POOL.submit(new Callable<byte[]>() {
-                        @Override
-                        public byte[] call() throws IOException {
-                            return withRetries(new CdnRequest<byte[]>() {
-                                @Override
-                                public byte[] send() throws IOException {
-                                    return readPiece(piece, from, to, reads);
-                                }
-                            });
-                        }
-                    }));
-                    pendingSizes.add(Integer.valueOf(chunkLen));
-                    inFlightBytes += chunkLen;
-                    at = piece.offset + to + 1;
-                    if (to == piece.length - 1) index++;
+            return new Prefetch(READ_POOL.submit(new Callable<byte[]>() {
+                @Override public byte[] call() throws IOException {
+                    return withRetries(new CdnRequest<byte[]>() {
+                        @Override public byte[] send() throws IOException { return readPiece(piece, from, to, reads); }
+                    });
                 }
-                Future<byte[]> next = pending.poll();
-                Integer expectedSize = pendingSizes.poll();
-                if (expectedSize != null) {
-                    inFlightBytes -= expectedSize.intValue();
-                }
-                if (next == null) return;
-                while (pending.size() < MAX_PENDING_CHUNKS && at <= end && index < pieces.length
-                        && (inFlightBytes < READ_AHEAD_BYTES || pending.size() < parallelReads)) {
-                    final Piece piece = pieces[index];
-                    final long from = at - piece.offset;
-                    final long to = Math.min(Math.min(end - piece.offset, piece.length - 1), from + readChunkBytes - 1);
-                    final int chunkLen = (int) (to - from + 1);
-                    pending.add(READ_POOL.submit(new Callable<byte[]>() {
-                        @Override
-                        public byte[] call() throws IOException {
-                            return withRetries(new CdnRequest<byte[]>() {
-                                @Override
-                                public byte[] send() throws IOException {
-                                    return readPiece(piece, from, to, reads);
-                                }
-                            });
-                        }
-                    }));
-                    pendingSizes.add(Integer.valueOf(chunkLen));
-                    inFlightBytes += chunkLen;
-                    at = piece.offset + to + 1;
-                    if (to == piece.length - 1) index++;
-                }
-                byte[] chunk = await(next);
-                out.write(chunk);
-                served[0] += chunk.length;
-                TRANSFER.served(chunk.length);
-            }
-        } finally {
-            reads.close();
-            for (Future<byte[]> f : pending) {
-                f.cancel(true);
-            }
-        }
+            }));
+        } catch (RuntimeException error) { PREFETCH_SLOTS.release(); throw error; }
     }
 
     InputStream openRangeStream(final long start, final long end) {
         final long begun = System.nanoTime();
         TRANSFER.rangeStarted();
         final ReadGroup reads = new ReadGroup();
-        final ArrayDeque<Future<byte[]>> pending = new ArrayDeque<>();
-        final ArrayDeque<Integer> pendingSizes = new ArrayDeque<>();
+        final ArrayDeque<Prefetch> pending = new ArrayDeque<Prefetch>();
+        final ArrayDeque<Integer> pendingSizes = new ArrayDeque<Integer>();
         return new InputStream() {
             private long at = start;
             private int index = -1;
-            private long inFlightBytes = 0;
+            private long inFlightBytes;
             private byte[] currentChunk;
-            private int currentOffset;
-            private int currentLimit;
+            private int currentOffset, currentLimit;
             private long totalServed;
-            private boolean closed;
+            private volatile boolean closed;
+            private Future<byte[]> currentRead;
             private final byte[] singleByte = new byte[1];
 
-            @Override
-            public int read() throws IOException {
+            @Override public int read() throws IOException {
                 int n = read(singleByte, 0, 1);
-                return n < 0 ? -1 : (singleByte[0] & 0xFF);
+                return n < 0 ? -1 : singleByte[0] & 0xff;
             }
 
-            @Override
-            public int read(byte[] b, int off, int len) throws IOException {
+            @Override public int read(byte[] b, int off, int len) throws IOException {
                 if (closed) throw new IOException("stream closed");
+                if (off < 0 || len < 0 || off > b.length - len) throw new IndexOutOfBoundsException();
                 if (len == 0) return 0;
-                int totalRead = 0;
-                while (totalRead < len) {
+                int total = 0;
+                while (total < len) {
+                    if (closed) throw new IOException("stream closed");
                     if (currentChunk == null || currentOffset >= currentLimit) {
-                        if (!advanceChunk()) {
-                            return totalRead > 0 ? totalRead : -1;
-                        }
+                        if (!advanceChunk()) return total > 0 ? total : -1;
                     }
-                    int avail = currentLimit - currentOffset;
-                    int toCopy = Math.min(len - totalRead, avail);
-                    System.arraycopy(currentChunk, currentOffset, b, off + totalRead, toCopy);
-                    currentOffset += toCopy;
-                    totalRead += toCopy;
+                    byte[] chunk = currentChunk;
+                    if (closed || chunk == null) throw new IOException("stream closed");
+                    int count = Math.min(len - total, currentLimit - currentOffset);
+                    System.arraycopy(chunk, currentOffset, b, off + total, count);
+                    currentOffset += count; total += count;
                 }
-                return totalRead;
+                return total;
             }
 
             private boolean advanceChunk() throws IOException {
+                currentChunk = null; // do not retain the previous buffer while awaiting the next
                 if (at < head.length && at <= end) {
                     int count = (int) (Math.min(end + 1, head.length) - at);
-                    currentChunk = head;
-                    currentOffset = (int) at;
-                    currentLimit = currentOffset + count;
-                    at += count;
-                    totalServed += count;
-                    if (index < 0 && at <= end) {
-                        index = pieceAt(at);
-                    }
+                    currentChunk = head; currentOffset = (int) at; currentLimit = currentOffset + count;
+                    at += count; totalServed += count;
+                    if (index < 0 && at <= end) index = pieceAt(at);
                     refillQueue();
                     return true;
                 }
-                if (index < 0 && at <= end) {
-                    index = pieceAt(at);
-                }
+                if (index < 0 && at <= end) index = pieceAt(at);
                 refillQueue();
-                Future<byte[]> next = pending.poll();
-                Integer expectedSize = pendingSizes.poll();
-                if (expectedSize != null) {
-                    inFlightBytes -= expectedSize.intValue();
+                Prefetch next;
+                synchronized (pending) {
+                    if (closed) throw new IOException("stream closed");
+                    next = pending.poll();
+                    Integer expected = pendingSizes.poll();
+                    if (expected != null) inFlightBytes -= expected;
+                    if (next != null) {
+                        next.release(); // now one foreground buffer, no longer globally prefetched
+                        currentRead = next.future;
+                    }
                 }
+                byte[] chunk;
                 if (next == null) {
-                    currentChunk = null;
-                    return false;
+                    if (at > end || index < 0 || index >= pieces.length) return false;
+                    // A full global prefetch budget is backpressure, NOT EOF. Foreground reads
+                    // proceed directly, so idle/slow streams cannot deadlock other downloads.
+                    final Piece piece = pieces[index];
+                    final long from = at - piece.offset;
+                    final long to = Math.min(Math.min(end - piece.offset, piece.length - 1), from + readChunkBytes - 1);
+                    at = piece.offset + to + 1;
+                    if (to == piece.length - 1) index++;
+                    chunk = withRetries(new CdnRequest<byte[]>() {
+                        @Override public byte[] send() throws IOException { return readPiece(piece, from, to, reads); }
+                    });
+                } else {
+                    refillQueue();
+                    try { chunk = await(next.future); }
+                    finally { synchronized (pending) { currentRead = null; } }
                 }
-                refillQueue();
-                byte[] chunk = await(next);
-                currentChunk = chunk;
-                currentOffset = 0;
-                currentLimit = chunk.length;
-                totalServed += chunk.length;
-                TRANSFER.served(chunk.length);
+                if (closed) throw new IOException("stream closed");
+                currentChunk = chunk; currentOffset = 0; currentLimit = chunk.length;
+                totalServed += chunk.length; TRANSFER.served(chunk.length);
                 return true;
             }
 
             private void refillQueue() {
-                while (!closed && at <= end && index >= 0 && index < pieces.length
-                        && pending.size() < MAX_PENDING_CHUNKS
-                        && (inFlightBytes < READ_AHEAD_BYTES || pending.size() < parallelReads)) {
-                    final Piece piece = pieces[index];
-                    final long from = at - piece.offset;
-                    final long to = Math.min(Math.min(end - piece.offset, piece.length - 1), from + readChunkBytes - 1);
-                    final int chunkLen = (int) (to - from + 1);
-                    pending.add(READ_POOL.submit(new Callable<byte[]>() {
-                        @Override
-                        public byte[] call() throws IOException {
-                            return withRetries(new CdnRequest<byte[]>() {
-                                @Override
-                                public byte[] send() throws IOException {
-                                    return readPiece(piece, from, to, reads);
-                                }
-                            });
-                        }
-                    }));
-                    pendingSizes.add(Integer.valueOf(chunkLen));
-                    inFlightBytes += chunkLen;
-                    at = piece.offset + to + 1;
-                    if (to == piece.length - 1) index++;
+                synchronized (pending) {
+                    while (!closed && at <= end && index >= 0 && index < pieces.length
+                            && pending.size() < Math.min(MAX_PENDING_CHUNKS, parallelReads)
+                            && inFlightBytes < READ_AHEAD_BYTES) {
+                        Piece piece = pieces[index];
+                        long from = at - piece.offset;
+                        long to = Math.min(Math.min(end - piece.offset, piece.length - 1), from + readChunkBytes - 1);
+                        Prefetch item = prefetch(piece, from, to, reads);
+                        if (item == null) break;
+                        pending.add(item); pendingSizes.add((int) (to - from + 1));
+                        inFlightBytes += to - from + 1;
+                        at = piece.offset + to + 1;
+                        if (to == piece.length - 1) index++;
+                    }
                 }
             }
 
-            @Override
-            public void close() {
-                if (closed) return;
-                closed = true;
-                currentChunk = null;
-                reads.close();
-                for (Future<byte[]> f : pending) {
-                    f.cancel(true);
+            @Override public void close() {
+                synchronized (pending) {
+                    if (closed) return;
+                    closed = true; currentChunk = null;
+                    if (currentRead != null) currentRead.cancel(true);
+                    for (Prefetch item : pending) item.cancel();
+                    pending.clear(); pendingSizes.clear();
                 }
-                pending.clear();
-                pendingSizes.clear();
+                reads.close();
                 int others = TRANSFER.rangeEnded();
                 double seconds = (System.nanoTime() - begun) / (double) (MS_PER_SECOND * NANOS_PER_MS);
-                Log.i(TAG, String.format(Locale.ROOT,
-                        "DASH range %d-%d: %.1f MB in %.1f s = %.1f MB/s, %d ranges still open",
+                Log.i(TAG, String.format(Locale.ROOT, "DASH range %d-%d: %.1f MB in %.1f s = %.1f MB/s, %d ranges still open",
                         start, end, totalServed / BYTES_PER_MB, seconds, totalServed / BYTES_PER_MB / seconds, others));
             }
         };
@@ -683,9 +619,12 @@ final class DashFile {
         } catch (ExecutionException e) {
             Throwable cause = e.getCause();
             throw cause instanceof IOException ? (IOException) cause : new IOException(cause);
+        } catch (java.util.concurrent.CancellationException e) {
+            InterruptedIOException cancelled = new InterruptedIOException("DASH read cancelled");
+            cancelled.initCause(e); throw cancelled;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new IOException(e);
+            throw new InterruptedIOException("DASH read interrupted");
         }
     }
 
@@ -944,29 +883,26 @@ final class DashFile {
     }
 
     private static void size(List<Segment> video, List<Segment> audio, final CookieProvider cookies) throws IOException {
-        List<Segment> all = new ArrayList<>(video);
-        all.addAll(audio);
-        List<Future<Void>> probes = new ArrayList<>(all.size());
+        List<Segment> all = new ArrayList<Segment>(video); all.addAll(audio);
+        ArrayDeque<Future<Void>> probes = new ArrayDeque<Future<Void>>();
+        int next = 0;
         try {
-            for (final Segment segment : all) {
-                probes.add(SIZING_POOL.submit(new Callable<Void>() {
-                    @Override
-                    public Void call() throws IOException {
-                        return withRetries(new CdnRequest<Void>() {
-                            @Override
-                            public Void send() throws IOException {
-                                probe(segment, cookies);
-                                return null;
-                            }
-                        });
-                    }
-                }));
+            while (next < all.size() || !probes.isEmpty()) {
+                while (next < all.size() && probes.size() < SIZING_THREADS * 2) {
+                    final Segment segment = all.get(next++);
+                    probes.add(SIZING_POOL.submit(new Callable<Void>() {
+                        @Override public Void call() throws IOException {
+                            return withRetries(new CdnRequest<Void>() {
+                                @Override public Void send() throws IOException { probe(segment, cookies); return null; }
+                            });
+                        }
+                    }));
+                }
+                Future<Void> completed = probes.poll();
+                if (completed != null) await(completed);
             }
-            for (Future<Void> probe : probes) await(probe);
         } finally {
-            for (Future<Void> probe : probes) {
-                if (!probe.isDone()) probe.cancel(true);
-            }
+            for (Future<Void> probe : probes) if (!probe.isDone()) probe.cancel(true);
         }
     }
 

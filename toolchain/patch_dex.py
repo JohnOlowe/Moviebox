@@ -190,10 +190,10 @@ def patch_classes2(path: str) -> None:
     assert struct.unpack_from("<2H", buf, 0x35F270 + 16 + 67 * 2) == (0x023D, 0x005D)
     struct.pack_into("<2H", buf, 0x35F270 + 16 + 67 * 2, 0x010F, 0x0000)
 
-    # 12. In DownloadEsHelper.A(Continuation) (code_off=0x351d64, 228 cu):
-    #     At cu[202] (0xca), jump to cu[0x94] (goto -54 = 0xca28) instead of cu[0x51]
-    #     (goto -121 = 0x4728) when the bean is already cached in DownloadEsHelper.a,
-    #     so ported download history series folders (status=10) are not flattened to status=5.
+    # 12. In DownloadEsHelper.A(boolean, Continuation) (code_off=0x351d64, 297 cu):
+    #     A cache hit already has its metadata; continue at Iterator.hasNext (cu[0x94])
+    #     rather than hydrate subtitles again at cu[0x111]. goto offsets are relative:
+    #     cu[0xca] + 0x47 = 0x111; cu[0xca] - 54 = 0x94. No iterator step is bypassed.
     assert struct.unpack_from("<H", buf, 0x351D64 + 16 + 202 * 2)[0] == 0x4728
     struct.pack_into("<H", buf, 0x351D64 + 16 + 202 * 2, 0xCA28)
 

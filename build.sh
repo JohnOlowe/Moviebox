@@ -68,6 +68,15 @@ if [ ! -f "$CLASSPATH_JAR" ] || [ "$ROOT/toolchain/make_dex_stubs.py" -nt "$CLAS
     python3 "$ROOT/toolchain/make_dex_stubs.py" "$BASE_APK" "$CLASSPATH_JAR"
 fi
 
+# Full dexlib2 (host-only) wraps three native list launchers without replacing their workers.
+bash "$ROOT/toolchain/setup_native_dex.sh" "$VENDOR"
+NATIVE_DEX_JAR="$VENDOR/native-dex-tools.jar"
+NATIVE_PATCH_CLASSES="$WORK/native-dex-tools"
+mkdir -p "$NATIVE_PATCH_CLASSES"
+"$JAVA" -jar "$ECJ" -source 8 -target 8 -proc:none -nowarn \
+    -bootclasspath "$ANDROID_JAR:$LAMBDA_STUBS" -classpath "$NATIVE_DEX_JAR" \
+    -d "$NATIVE_PATCH_CLASSES" "$ROOT/toolchain/PatchNativeListLoads.java"
+
 # 3. Compile all decompiled Java sources in app/src/main/java/
 MAIN_CLASSES="$WORK/classes/main"
 rm -rf "$MAIN_CLASSES"
@@ -127,6 +136,25 @@ if [ "$RUN_TESTS" -eq 1 ]; then
         # Real HTTP, JSON, XML and fragmented-MP4 data; only Android logging/XML entry points are bridged.
         "$JAVA" -cp "$TEST_BRIDGES:$TEST_CLASSES:$MAIN_CLASSES:$TEST_HTTP_JAR:$VENDOR/test-json-20250517.jar:$TEST_XML_JAR:$CLASSPATH_JAR:$VENDOR/kotlin-stdlib.jar:$VENDOR/junit.jar:$VENDOR/hamcrest.jar:$ANDROID_JAR" \
             org.junit.runner.JUnitCore hx.DownloadResourceMetadataTest hx.DownloadTransportTest hx.HistoryMatcherTest hx.HistoryNativeSearchTest hx.HistoryStartupTest hx.HistoryMatcherNavigationTest
+        # Constrained-heap concurrency/range regression: do not hide a 512 MiB phone OOM behind a large host heap.
+        "$JAVA" -Xmx64m -cp "$TEST_BRIDGES:$TEST_CLASSES:$MAIN_CLASSES:$TEST_HTTP_JAR:$VENDOR/test-json-20250517.jar:$TEST_XML_JAR:$CLASSPATH_JAR:$VENDOR/kotlin-stdlib.jar:$VENDOR/junit.jar:$VENDOR/hamcrest.jar:$ANDROID_JAR" \
+            org.junit.runner.JUnitCore hx.NativeListLoadSchedulerTest hx.DashReadMemoryTest
+        "$JAVA" -jar "$ECJ" -source 8 -target 8 -proc:none -nowarn \
+            -bootclasspath "$ANDROID_JAR:$LAMBDA_STUBS" -classpath "$NATIVE_PATCH_CLASSES:$NATIVE_DEX_JAR:$VENDOR/junit.jar" \
+            -d "$NATIVE_PATCH_CLASSES" "$ROOT/toolchain/TestNativeListLoads.java"
+        PYTHONDONTWRITEBYTECODE=1 python3 - "$BASE_APK" "$WORK/native-list-input.dex" "$ROOT" <<'PY_NATIVE'
+from pathlib import Path
+from zipfile import ZipFile
+import sys
+sys.path.insert(0, sys.argv[3] + '/toolchain')
+from patch_dex import patch_classes8
+with ZipFile(sys.argv[1]) as apk:
+    Path(sys.argv[2]).write_bytes(apk.read('classes8.dex'))
+patch_classes8(sys.argv[2])
+PY_NATIVE
+        "$JAVA" -Xmx768m -Dmoviebox.native.input="$WORK/native-list-input.dex" \
+            -cp "$NATIVE_PATCH_CLASSES:$NATIVE_DEX_JAR:$VENDOR/junit.jar:$VENDOR/hamcrest.jar" \
+            org.junit.runner.JUnitCore TestNativeListLoads
         PYTHONDONTWRITEBYTECODE=1 python3 "$ROOT/toolchain/test_download_probe_dex.py" "$BASE_APK"
         PYTHONDONTWRITEBYTECODE=1 python3 "$ROOT/toolchain/test_matcher_native_dex.py" "$BASE_APK"
         python3 "$ROOT/toolchain/test_history_sql.py" "$JAVA" \
@@ -213,6 +241,10 @@ fi
 cp "$DEX1_DIR/classes.dex" "$STAGE/classes.dex"
 cp "$DEX10_DIR/classes.dex" "$STAGE/classes10.dex"
 python3 "$ROOT/toolchain/patch_dex.py" "$STAGE"
+# Fixed-offset patches must precede this symbolic rewrite; DEX IDs/offsets are rebuilt safely.
+"$JAVA" -Xmx768m -cp "$NATIVE_PATCH_CLASSES:$NATIVE_DEX_JAR" PatchNativeListLoads \
+    "$STAGE/classes8.dex" "$WORK/native-lists.dex"
+cp "$WORK/native-lists.dex" "$STAGE/classes8.dex"
 
 UNSIGNED_APK="$WORK/unsigned.apk"
 rm -f "$UNSIGNED_APK"

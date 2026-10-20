@@ -108,11 +108,34 @@ public final class VerifyHistoryPackaging {
                 }
             }
             require(advances && checksSavedChoice, "Packaged verification must validate the save and advance its unverified queue");
+            String vm = "Lcom/transsnet/downloader/viewmodel/DownloadViewModel;";
+            String local = "Lcom/transsnet/downloader/viewmodel/LocalFileViewModel;";
+            String bridge = "Lhx/NativeListLoads;";
+            for (String[] hook : new String[][]{{vm, "M", "downloaded", "hxLoadDownloaded"},
+                    {vm, "P", "downloading", "hxLoadDownloading"}, {local, "j", "localFiles", "hxLoadLocalFiles"}}) {
+                List<String> wrapper = calls(method(classes.get(hook[0]), hook[1]));
+                require(wrapper.size() == 1 && wrapper.get(0).equals(bridge + "->" + hook[2]),
+                        "Native list load bypasses the coalescing bridge: " + hook[1]);
+                Method originalLauncher = method(classes.get(hook[0]), hook[3]);
+                require(originalLauncher.getReturnType().equals("Lkotlinx/coroutines/t1;")
+                        && calls(originalLauncher).contains("Lkotlinx/coroutines/i;->d"), "Native lifecycle launcher/Job was lost");
+            }
+            boolean completionBound = false;
+            for (ClassDef type : classes.values()) if (type.getType().startsWith("Lhx/NativeListLoads$")) {
+                for (Method m : type.getMethods()) completionBound |= calls(m).contains("Lkotlinx/coroutines/t1;->invokeOnCompletion");
+            }
+            require(completionBound, "Native reload ownership is not tied to real Job completion");
+            require(calls(method(classes.get("Lhx/DashFile;"), "prefetch"))
+                    .contains("Ljava/util/concurrent/Semaphore;->tryAcquire"), "DASH global prefetch bound missing");
+            require(calls(method(classes.get("Lhx/DashFile;"), "write"))
+                    .contains("Lhx/DashFile;->openRangeStream"), "Socket and direct transfers must share the bounded reader");
+            require(calls(method(classes.get("Lhx/AppPatch;"), "intercept"))
+                    .contains("Lhx/PlayInfoRequestGuard;->shouldBypass"), "Original recursive play-info protection missing");
             require(Arrays.equals(Files.readAllBytes(Paths.get(args[1])), bytes(apk.getInputStream(apk.getEntry("assets/download_history.json")))),
                     "Packaged history asset differs from source");
             for (String type : classes.keySet()) require(!type.startsWith("Lorg/junit/") && !type.endsWith("MatcherTest;")
                     && !type.endsWith("StartupTest;") && !type.endsWith("NativeSearchTest;") && !type.endsWith("NavigationTest;"), "Test code entered the APK: " + type);
         }
-        System.out.println("    ok   packaged history startup, native search, verification auto-advance, splash guards and unchanged history asset verified");
+        System.out.println("    ok   packaged history startup, native search, verification auto-advance, native load/prefetch bounds, splash guards and unchanged history asset verified");
     }
 }

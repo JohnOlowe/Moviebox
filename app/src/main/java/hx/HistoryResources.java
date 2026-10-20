@@ -81,6 +81,19 @@ public final class HistoryResources {
         public int totalCount;
     }
 
+    /** Compare persisted catalog fields without allocating two serialized response copies. */
+    static boolean sameResource(Resource a, Resource b) {
+        if (a == b) return true;
+        if (a == null || b == null) return false;
+        return a.se == b.se && a.ep == b.ep && a.resolution == b.resolution && a.position == b.position
+                && a.totalEpisode == b.totalEpisode && a.multiresolution == b.multiresolution
+                && a.size == b.size && a.duration == b.duration
+                && java.util.Objects.equals(a.subjectId, b.subjectId) && java.util.Objects.equals(a.resourceId, b.resourceId)
+                && java.util.Objects.equals(a.postId, b.postId) && java.util.Objects.equals(a.title, b.title)
+                && java.util.Objects.equals(a.url, b.url) && java.util.Objects.equals(a.sourceUrl, b.sourceUrl)
+                && java.util.Objects.equals(a.uploadBy, b.uploadBy) && java.util.Objects.equals(a.releaseDate, b.releaseDate);
+    }
+
     public static String key(int se, int ep) { return se + ":" + ep; }
 
     public static String episodeCacheKey(String subjectId, int se, int ep) {

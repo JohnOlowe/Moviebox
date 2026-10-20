@@ -67,3 +67,19 @@ on `./build.sh`) installs the self-contained toolchain outside the git tree:
 # Verify the Git publishing contracts (no Android runtime required):
 python3 toolchain/test_publish_apk.py
 ```
+
+
+## Native memory-safety overlay
+
+`toolchain/setup_native_dex.sh` extracts the full dexlib2 writer from the immutable,
+SHA-256-checked JADX 1.5.6 BuildTools archive into `/tmp/ghosthand-tools/vendor`.
+`PatchNativeListLoads.java` runs **after** `patch_dex.py`, so it cannot invalidate
+fixed-offset edits that still need to run. Only three native list entry points are
+wrapped; their original coroutine construction/scope is retained in Job-returning
+native launchers. All unrelated native instructions are compared in regression tests.
+The signed APK verifier also checks the actual wrapper/Job-completion call sites.
+
+The new constrained-heap tests run with `-Xmx64m`, including 64 large simultaneous
+DASH ranges and 1,000 coalesced list reload requests. See `MEMORY_FIX.md` for the
+reported crash evidence, failing previous-code reproducer and byte-transfer checks.
+This tooling is host-only and is never included in the APK.

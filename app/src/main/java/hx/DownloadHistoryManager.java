@@ -19,6 +19,7 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.InputStream;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
@@ -93,22 +94,42 @@ public final class DownloadHistoryManager {
                 }
             });
     private static final AtomicBoolean EXACT_SCAN_RUNNING = new AtomicBoolean(false);
-    private static final Set<Runnable> HISTORY_CHANGE_LISTENERS =
-            new java.util.concurrent.CopyOnWriteArraySet<Runnable>();
-    public static void addHistoryChangeListener(Runnable listener) { HISTORY_CHANGE_LISTENERS.add(listener); }
-    public static void removeHistoryChangeListener(Runnable listener) { HISTORY_CHANGE_LISTENERS.remove(listener); }
+    private static final java.util.concurrent.CopyOnWriteArrayList<WeakReference<Runnable>> HISTORY_CHANGE_LISTENERS =
+            new java.util.concurrent.CopyOnWriteArrayList<WeakReference<Runnable>>();
+    public static void addHistoryChangeListener(Runnable listener) {
+        removeHistoryChangeListener(listener);
+        if (listener != null) HISTORY_CHANGE_LISTENERS.add(new WeakReference<Runnable>(listener));
+    }
+    public static void removeHistoryChangeListener(Runnable listener) {
+        for (WeakReference<Runnable> ref : HISTORY_CHANGE_LISTENERS)
+            if (ref.get() == null || ref.get() == listener) HISTORY_CHANGE_LISTENERS.remove(ref);
+    }
     private static volatile Handler mainHandler;
     private static volatile long computedBaseTimestampMs = DEFAULT_PORTED_BASE_TIMESTAMP_MS;
+    private static final java.util.concurrent.Executor MAIN_POSTER = new java.util.concurrent.Executor() {
+        @Override public void execute(Runnable task) {
+            if (!postMain(task)) throw new java.util.concurrent.RejectedExecutionException("Main loop unavailable");
+        }
+    };
+    private static final CoalescedRefresh LOCAL_REFRESH = new CoalescedRefresh(MAIN_POSTER, new Runnable() {
+        @Override public void run() {
+            for (WeakReference<Runnable> ref : HISTORY_CHANGE_LISTENERS) {
+                Runnable listener = ref.get();
+                if (listener == null) HISTORY_CHANGE_LISTENERS.remove(ref);
+                else try { listener.run(); } catch (RuntimeException ignored) {}
+            }
+        }
+    });
+    private static final CoalescedRefresh NATIVE_REFRESH = new CoalescedRefresh(MAIN_POSTER, new Runnable() {
+        @Override public void run() { dispatchNativeRefresh(); }
+    });
 
-    private static void postMain(Runnable r) {
+    private static boolean postMain(Runnable r) {
         try {
             Handler h = mainHandler;
-            if (h == null) {
-                h = new Handler(Looper.getMainLooper());
-                mainHandler = h;
-            }
-            h.post(r);
-        } catch (Throwable ignored) {}
+            if (h == null) { h = new Handler(Looper.getMainLooper()); mainHandler = h; }
+            return h.post(r);
+        } catch (Throwable ignored) { return false; }
     }
 
     private static volatile List<HistoryEntry> ENTRIES = Collections.emptyList();
@@ -116,20 +137,11 @@ public final class DownloadHistoryManager {
     private static final Map<Integer, MatchRecord> MATCH_BY_RANK = new ConcurrentHashMap<Integer, MatchRecord>();
     private static final Set<String> DUPLICATE_CLEAN_TITLES = new HashSet<String>();
 
-    private static volatile Object lastDownloadedFragment;
-    private static volatile Object lastDownloadedAdapter;
-    private static volatile Object lastKnownActivity;
+    private static volatile WeakReference<Object> lastDownloadedFragment = new WeakReference<Object>(null);
+    private static volatile WeakReference<Object> lastDownloadedAdapter = new WeakReference<Object>(null);
 
     public static void recordActivityContext(Context ctx) {
-        if (ctx == null) return;
-        Context c = ctx;
-        while (c instanceof android.content.ContextWrapper) {
-            if (c instanceof android.app.Activity) {
-                lastKnownActivity = c;
-                return;
-            }
-            c = ((android.content.ContextWrapper) c).getBaseContext();
-        }
+        // Compatibility entry point. Refresh through lifecycle-aware native events, never a retained Activity tree.
     }
 
     public static final class HistoryEntry {
@@ -1776,8 +1788,8 @@ public final class DownloadHistoryManager {
     public static void onUpdateDownloadedList(Object fragment, Object adapterObj, List<?> newList) {
         if (adapterObj == null || newList == null) return;
         ensureInitializedAsync();
-        lastDownloadedFragment = fragment;
-        lastDownloadedAdapter = adapterObj;
+        lastDownloadedFragment = new WeakReference<Object>(fragment);
+        lastDownloadedAdapter = new WeakReference<Object>(adapterObj);
 
         for (int i = 0; i < newList.size(); i++) {
             Object item = newList.get(i);
@@ -3066,7 +3078,7 @@ public final class DownloadHistoryManager {
             @Override
             public void run() {
                 try {
-                    Object adapterObj = lastDownloadedAdapter;
+                    Object adapterObj = lastDownloadedAdapter.get();
                     if (!(adapterObj instanceof com.chad.library.adapter.base.BaseQuickAdapter)) return;
                     com.chad.library.adapter.base.BaseQuickAdapter adapter =
                             (com.chad.library.adapter.base.BaseQuickAdapter) adapterObj;
@@ -3080,7 +3092,7 @@ public final class DownloadHistoryManager {
                             if (extractRankFromBean(bean) == rank) {
                                 applyMatchFieldsToBean(bean, entry, rec);
                                 androidx.recyclerview.widget.RecyclerView rv =
-                                        findRecyclerViewInFragment(lastDownloadedFragment);
+                                        findRecyclerViewInFragment(lastDownloadedFragment.get());
                                 if (rv != null && rv.getScrollState() == androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_IDLE) {
                                     adapter.notifyItemChanged(i);
                                 }
@@ -3217,6 +3229,7 @@ public final class DownloadHistoryManager {
                             ? "Title verified. Choose seasons/episodes to sync their highest qualities."
                             : "Title verified. Select its original quality to sync the native download.";
                     saveMatchRecord(getAppContext(), rank, pending);
+                    notifyHistoryChanged();
                 }
             }
             return false;
@@ -3243,9 +3256,11 @@ public final class DownloadHistoryManager {
             MatchRecord current = MATCH_BY_RANK.get(Integer.valueOf(rank));
             if (!identity.equals(selectionIdentity(current))) return false;
             MatchRecord next = current.copy();
+            boolean resourcesChanged = current.resourceVersion != HistoryResources.SCHEMA_VERSION;
             for (Map.Entry<String, HistoryResources.Resource> item : result.resources.entrySet()) {
                 HistoryResources.Resource old = next.nativeResources.get(item.getKey());
                 if (old == null || item.getValue().resolution >= old.resolution || result.complete) {
+                    resourcesChanged |= !HistoryResources.sameResource(old, item.getValue());
                     next.nativeResources.put(item.getKey(), item.getValue());
                 }
             }
@@ -3255,12 +3270,16 @@ public final class DownloadHistoryManager {
             next.nativeSyncMessage = result.complete ? "Native download identities and sizes synced."
                     : (current.nativeSyncComplete ? "Using previously synced files. " : "") + result.message;
             Context context = getAppContext();
-            if (!next.nativeResources.isEmpty() && !updateRankInDbAndCache(context, entry, next)) {
+            boolean writeRows = !next.nativeResources.isEmpty() && (resourcesChanged
+                    || "Could not save native download rows. Retry Sync.".equals(current.nativeSyncMessage));
+            boolean rowsChanged = writeRows && updateRankInDbAndCache(context, entry, next);
+            if (writeRows && !rowsChanged) {
                 next.nativeSyncComplete = false;
                 next.nativeSyncMessage = "Could not save native download rows. Retry Sync.";
             }
             saveMatchRecord(context, rank, next);
-            postDownloadRefreshEvent();
+            if (rowsChanged) postDownloadRefreshEvent();
+            else notifyHistoryChanged();
             return next.nativeSyncComplete;
         }
     }
@@ -3386,125 +3405,28 @@ public final class DownloadHistoryManager {
         return count;
     }
 
+    /** Status-only updates must not requery every download and every local file. */
+    public static void notifyHistoryChanged() { LOCAL_REFRESH.request(); }
+
     public static void postDownloadRefreshEvent() {
+        notifyHistoryChanged();
+        NATIVE_REFRESH.request();
+    }
+
+    private static void dispatchNativeRefresh() {
         try {
             com.transsnet.flow.event.FlowEventBus bus =
                     com.transsnet.flow.event.AppScopeVMlProvider.INSTANCE
                             .getApplicationScopeViewModel(com.transsnet.flow.event.FlowEventBus.class);
+            // Native observers are lifecycle-aware. M/P/j are completion-coalesced in native DEX,
+            // so the two event types cannot fan out into parallel copies of the same list load.
+            try { bus.postEvent(my.a.class.getName(), new my.a(), 0L); } catch (Throwable ignored) {}
             try {
-                my.a refreshEv = new my.a();
-                bus.postEvent(my.a.class.getName(), refreshEv, 0L);
-            } catch (Throwable ignored) {}
-            try {
-                com.transsnet.flow.event.sync.event.DownloadRefreshEvent ev =
+                com.transsnet.flow.event.sync.event.DownloadRefreshEvent event =
                         new com.transsnet.flow.event.sync.event.DownloadRefreshEvent("", "", false, false, 12, null);
-                String name = com.transsnet.flow.event.sync.event.DownloadRefreshEvent.class.getName();
-                bus.postEvent(name, ev, 0L);
+                bus.postEvent(event.getClass().getName(), event, 0L);
             } catch (Throwable ignored) {}
         } catch (Throwable ignored) {}
-
-        postMain(new Runnable() {
-            @Override
-            public void run() {
-                for (Runnable listener : HISTORY_CHANGE_LISTENERS) {
-                    try { listener.run(); } catch (RuntimeException ignored) {}
-                }
-                try {
-                    refreshDownloadedFragmentInstance(lastDownloadedFragment);
-                } catch (Throwable ignored) {}
-                try {
-                    Object act = lastKnownActivity;
-                    if (act != null) {
-                        Method getFm = act.getClass().getMethod("getSupportFragmentManager");
-                        Object fm = getFm.invoke(act);
-                        refreshFragmentsInManager(fm);
-                    }
-                } catch (Throwable ignored) {}
-            }
-        });
-    }
-
-    private static void refreshFragmentsInManager(Object fm) {
-        if (fm == null) return;
-        try {
-            Method getFragments = fm.getClass().getMethod("getFragments");
-            List<?> frags = (List<?>) getFragments.invoke(fm);
-            if (frags == null) return;
-            for (int i = 0; i < frags.size(); i++) {
-                Object frag = frags.get(i);
-                if (frag == null) continue;
-                refreshDownloadedFragmentInstance(frag);
-                try {
-                    Method getChildFm = frag.getClass().getMethod("getChildFragmentManager");
-                    Object childFm = getChildFm.invoke(frag);
-                    refreshFragmentsInManager(childFm);
-                } catch (Throwable ignored) {}
-            }
-        } catch (Throwable ignored) {}
-    }
-
-    private static void refreshDownloadedFragmentInstance(Object frag) {
-        if (frag == null) return;
-        String clsName = frag.getClass().getName();
-        if (clsName.contains("DownloadedListFragment") || clsName.contains("DownloadedBaseFragment")) {
-            try {
-                Method l1 = frag.getClass().getDeclaredMethod("l1");
-                l1.setAccessible(true);
-                l1.invoke(frag);
-            } catch (Throwable ignored) {}
-            try {
-                Method s0 = findMethodInHierarchy(frag.getClass(), "s0");
-                if (s0 != null) {
-                    s0.setAccessible(true);
-                    Object vm = s0.invoke(frag);
-                    if (vm != null) {
-                        invokeViewModelRefresh(vm);
-                    }
-                }
-            } catch (Throwable ignored) {}
-        } else if (clsName.contains("FileManagerFragment")) {
-            try {
-                Method t0 = frag.getClass().getDeclaredMethod("T0");
-                t0.setAccessible(true);
-                t0.invoke(frag);
-            } catch (Throwable ignored) {}
-            try {
-                Method j0 = findMethodInHierarchy(frag.getClass(), "j0");
-                if (j0 != null) {
-                    j0.setAccessible(true);
-                    Object vm = j0.invoke(frag);
-                    if (vm != null) {
-                        invokeViewModelRefresh(vm);
-                    }
-                }
-            } catch (Throwable ignored) {}
-        }
-    }
-
-    private static void invokeViewModelRefresh(Object vm) {
-        if (vm == null) return;
-        try {
-            Method mMethod = vm.getClass().getDeclaredMethod("M", boolean.class);
-            mMethod.setAccessible(true);
-            mMethod.invoke(vm, Boolean.TRUE);
-        } catch (Throwable ignored) {}
-        try {
-            Method hMethod = vm.getClass().getDeclaredMethod("H");
-            hMethod.setAccessible(true);
-            hMethod.invoke(vm);
-        } catch (Throwable ignored) {}
-    }
-
-    private static Method findMethodInHierarchy(Class<?> cls, String name) {
-        Class<?> cur = cls;
-        while (cur != null && cur != Object.class) {
-            try {
-                return cur.getDeclaredMethod(name);
-            } catch (NoSuchMethodException ignored) {
-                cur = cur.getSuperclass();
-            }
-        }
-        return null;
     }
 
     public static String formatBytes(long bytes) {

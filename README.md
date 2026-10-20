@@ -62,7 +62,8 @@ and the loaded 480P/720P chooser fix for Measure of Revenge, plus restored nativ
 search, asynchronous local-history readiness, continuous scrolling, and splash timer
 cleanup. Verification in Unverified now immediately refreshes and opens the next
 matching unverified row, including while the browser is collapsed. The suite now runs
-**154 tests**, covering verification navigation, native search/cancellation/cache
+**178 tests**, including constrained-heap reload/transfer stress and real native-DEX
+rewrite checks, plus verification navigation, native search/cancellation/cache
 behavior, readiness, real HTTP/MP4 transfers, native API/probe bytecode, SQLite, and APK
 publication. It includes:
 
@@ -70,6 +71,10 @@ publication. It includes:
 - Actual per-episode catalog sizes and highest available series quality.
 - Exact-match filters and conservative, cancellable bulk verification.
 - Preservation of existing files, active tasks, manual choices, and other qualities.
+
+See [`MEMORY_FIX.md`](MEMORY_FIX.md) for the BuildTools crash-log investigation and
+memory repair: completion-based native reload coalescing, weak UI ownership, and a
+global DASH prefetch budget. Verify-and-continue remains immediate.
 
 The split backup was diagnostic reference only, not an import into the app.
 Android playback and missing-file dialog behavior still need on-device validation.

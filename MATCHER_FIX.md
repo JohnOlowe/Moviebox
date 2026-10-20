@@ -179,10 +179,12 @@ signing identity are preserved.
 
 ## Regression evidence
 
-`bash build.sh test` passes **154 tests**: 136 Java, 3 native download-probe DEX,
+The verify-and-continue release passed **154 tests**: 136 Java, 3 native download-probe DEX,
 3 native search/Retrofit ABI, 6 SQLite, and 6 Git publication checks. The native-search/
 startup follow-up added 26 checks to the earlier 112-test suite; verification auto-advance
-adds the 16 checks described above. Coverage also includes:
+adds the 16 checks described above. The subsequent [memory repair](MEMORY_FIX.md)
+extends the current `bash build.sh test` suite to **178 checks**, retaining all of these.
+Coverage also includes:
 
 * V2 payload fidelity, V1 and GET-suggest recovery, safe HTTP/schema diagnostics, and
   labelled non-authoritative recent-search results.

@@ -64,3 +64,10 @@ built using the toolchain from [`JohnOlowe/GhostHand`](https://github.com/JohnOl
    from a grouped file count or total size. Bound/cache/coalesce foreground catalog work,
    cancel stale searches, and keep image work off the save queue. A fast suggestion cache
    is not exhaustive unique-exact-match proof.
+
+9. **Bound memory work at the real native entry points:** Do not fan out full Downloads
+   reloads through both event buses and repeated reflective fragment/ViewModel calls.
+   Preserve the completion-based list-load gates and the shared DASH prefetch budget.
+   Run the constrained-heap tests and packaged-DEX checks for refresh/transfer changes.
+   Keep symbolic native rewrites after fixed-offset patches, preserve unrelated native
+   instructions, and never replace memory limits with larger heaps or swallowed OOMs.
