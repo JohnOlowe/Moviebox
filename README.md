@@ -60,7 +60,9 @@ quality-popup metadata and the empty/one-byte download fix, including decoded MP
 regression outputs. See [`MATCHER_FIX.md`](MATCHER_FIX.md) for faster cached matching
 and the loaded 480P/720P chooser fix for Measure of Revenge, plus restored native
 search, asynchronous local-history readiness, continuous scrolling, and splash timer
-cleanup. The suite now runs **138 tests**, covering native search/cancellation/cache
+cleanup. Verification in Unverified now immediately refreshes and opens the next
+matching unverified row, including while the browser is collapsed. The suite now runs
+**154 tests**, covering verification navigation, native search/cancellation/cache
 behavior, readiness, real HTTP/MP4 transfers, native API/probe bytecode, SQLite, and APK
 publication. It includes:
 

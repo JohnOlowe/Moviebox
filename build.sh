@@ -126,7 +126,7 @@ if [ "$RUN_TESTS" -eq 1 ]; then
             "$ROOT/toolchain/test_support/android/util/Log.java" "$ROOT/toolchain/test_support/android/util/Xml.java"
         # Real HTTP, JSON, XML and fragmented-MP4 data; only Android logging/XML entry points are bridged.
         "$JAVA" -cp "$TEST_BRIDGES:$TEST_CLASSES:$MAIN_CLASSES:$TEST_HTTP_JAR:$VENDOR/test-json-20250517.jar:$TEST_XML_JAR:$CLASSPATH_JAR:$VENDOR/kotlin-stdlib.jar:$VENDOR/junit.jar:$VENDOR/hamcrest.jar:$ANDROID_JAR" \
-            org.junit.runner.JUnitCore hx.DownloadResourceMetadataTest hx.DownloadTransportTest hx.HistoryMatcherTest hx.HistoryNativeSearchTest hx.HistoryStartupTest
+            org.junit.runner.JUnitCore hx.DownloadResourceMetadataTest hx.DownloadTransportTest hx.HistoryMatcherTest hx.HistoryNativeSearchTest hx.HistoryStartupTest hx.HistoryMatcherNavigationTest
         PYTHONDONTWRITEBYTECODE=1 python3 "$ROOT/toolchain/test_download_probe_dex.py" "$BASE_APK"
         PYTHONDONTWRITEBYTECODE=1 python3 "$ROOT/toolchain/test_matcher_native_dex.py" "$BASE_APK"
         python3 "$ROOT/toolchain/test_history_sql.py" "$JAVA" \

@@ -1,5 +1,42 @@
 # History Matcher search compatibility, readiness, and loaded-quality selection
 
+## Follow-up: advance immediately after verification
+
+Verification in **Unverified** and **Unverified · needs review** now refreshes the
+counts and selects/searches the next eligible history row as soon as the confirmed
+selection is recorded. The drawer can stay collapsed. Movies with recorded quality,
+the explicit-quality chooser, title-only confirmation, selected series episodes, and
+**Confirm & Re-download** all use the same save-completion callback.
+
+The regression was in UI completion, not catalog matching: the old handler called
+three independent refresh/search callbacks. The list rebuild returned immediately
+when the drawer was hidden, and the last callback searched the just-verified item
+again. When visible, rebuilding could instead select the first remaining row without
+loading its matches. Advancement is now an explicit action independent of rendering.
+
+* Choose the **next** unverified row in the original list order, skipping verified
+  rows and respecting the active tab and local name/rank filter. Search all 485 rows,
+  not only the first 80 rendered rows. Wrap once to earlier unfinished items.
+* Start the next title's catalog search immediately; no debounce or native-resource/
+  re-download completion is required. Existing cached results/quality choices remain
+  available, and the old search/preview is stopped when selection changes.
+* When the current filter is complete, clear the old candidates/search and show
+  **No unverified items remain in this filter.** Do not reload the verified row or
+  silently drop the filter. Other tabs retain their existing stay-on-selection behavior.
+* Failed saves, cancelled/closed searches and callbacks for another selected entry
+  do not advance. Verify the saved subject/type/episode/explicit-quality identity
+  before notifying the UI. A re-download-queue failure does not undo a saved match.
+* Keep the per-rank save guard until its UI callback completes, so intervening native
+  refresh events cannot select a different row first. Refresh chip counts even while
+  the list is hidden, without constructing hidden history rows.
+
+Sixteen new host regressions cover next-row order, skipped/filtered rows, sparse ranks,
+rows beyond the first page, wrapping, queue completion, stale/duplicate/failed callbacks,
+movie/series choice validation, and callback/refresh wiring. The wiring test fails
+against the previously published refresh-only source and passes against the new handler.
+The signed-APK verifier additionally checks that the real DEX uses a single save
+callback and invokes both saved-choice validation and the next-row policy.
+
 ## Follow-up: search regression while normal viewing works
 
 The previous optimization removed the native Retrofit search path, changed V2's
@@ -142,9 +179,10 @@ signing identity are preserved.
 
 ## Regression evidence
 
-`bash build.sh test` passes **138 tests**: 120 Java, 3 native download-probe DEX,
-3 native search/Retrofit ABI, 6 SQLite, and 6 Git publication checks. The follow-up
-adds 26 checks to the previous 112-test suite, including:
+`bash build.sh test` passes **154 tests**: 136 Java, 3 native download-probe DEX,
+3 native search/Retrofit ABI, 6 SQLite, and 6 Git publication checks. The native-search/
+startup follow-up added 26 checks to the earlier 112-test suite; verification auto-advance
+adds the 16 checks described above. Coverage also includes:
 
 * V2 payload fidelity, V1 and GET-suggest recovery, safe HTTP/schema diagnostics, and
   labelled non-authoritative recent-search results.
@@ -210,3 +248,14 @@ Then move between several entries to check responsiveness and saved selections.
 
 No Android device/emulator or live-catalog access was available in this environment;
 actual gestures, startup latency, and production responses still need device validation.
+
+
+### Verify-and-continue device check
+
+Open Unverified, choose a middle row, let the browser collapse, and confirm its movie
+quality or series episodes. The next unverified row should open and search immediately,
+with updated counts. Repeat with the drawer visible and with a local name filter;
+verify the final matching row to see the completion message. Also change rows/close
+the matcher during a save: the accepted choice can finish saving, but its late UI
+callback must not move a newer selection. Actual phone gestures still need device
+confirmation; this environment provides host tests and packaged-DEX checks only.

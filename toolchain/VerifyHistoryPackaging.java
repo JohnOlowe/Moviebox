@@ -92,11 +92,27 @@ public final class VerifyHistoryPackaging {
                     .contains("Lhx/HistoryMatcherRequests;->isMetadata"), "Typed metadata bypass missing from the APK");
             require(!calls(method(classes.get("Lhx/DownloadHistoryPortDialog;"), "showInternal"))
                     .contains("Lhx/DownloadHistoryManager;->ensureLoaded"), "Dialog still blocks on local I/O before showing");
+            ClassDef dialog = classes.get("Lhx/DownloadHistoryPortDialog;");
+            int completionCallbacks = 0;
+            for (CharSequence parameter : method(dialog, "commitCandidateMatch").getParameterTypes()) {
+                if (parameter.toString().equals("Ljava/lang/Runnable;")) completionCallbacks++;
+            }
+            require(completionCallbacks == 1, "Saved-match completion still uses independent refresh/search callbacks");
+            boolean advances = false, checksSavedChoice = false;
+            for (ClassDef type : classes.values()) {
+                if (!type.getType().startsWith("Lhx/DownloadHistoryPortDialog$")) continue;
+                for (Method m : type.getMethods()) {
+                    List<String> invoked = calls(m);
+                    advances |= invoked.contains("Lhx/HistoryMatcherNavigation;->afterVerification");
+                    checksSavedChoice |= invoked.contains("Lhx/HistoryMatcherNavigation;->savedSelectionMatches");
+                }
+            }
+            require(advances && checksSavedChoice, "Packaged verification must validate the save and advance its unverified queue");
             require(Arrays.equals(Files.readAllBytes(Paths.get(args[1])), bytes(apk.getInputStream(apk.getEntry("assets/download_history.json")))),
                     "Packaged history asset differs from source");
             for (String type : classes.keySet()) require(!type.startsWith("Lorg/junit/") && !type.endsWith("MatcherTest;")
-                    && !type.endsWith("StartupTest;") && !type.endsWith("NativeSearchTest;"), "Test code entered the APK: " + type);
+                    && !type.endsWith("StartupTest;") && !type.endsWith("NativeSearchTest;") && !type.endsWith("NavigationTest;"), "Test code entered the APK: " + type);
         }
-        System.out.println("    ok   packaged history startup, native search, cancellation bridge, splash guards and unchanged history asset verified");
+        System.out.println("    ok   packaged history startup, native search, verification auto-advance, splash guards and unchanged history asset verified");
     }
 }
