@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "VDH Android Compat Probe",
+  "version": "1.0.0",
+  "description": "Reports which extension APIs, storage and WASM features this browser exposes, so we know if Video DownloadHelper Pro can run here.",
+  "permissions": [
+    "tabs",
+    "storage",
+    "unlimitedStorage",
+    "downloads",
+    "webRequest",
+    "webNavigation",
+    "scripting",
+    "notifications",
+    "contextMenus",
+    "declarativeNetRequest",
+    "sidePanel",
+    "offscreen"
+  ],
+  "host_permissions": ["<all_urls>", "http://127.0.0.1/*", "http://localhost/*"],
+  "background": { "service_worker": "sw.js", "type": "module" },
+  "action": {
+    "default_title": "VDH Android Probe",
+    "default_popup": "probe.html"
+  },
+  "options_page": "probe.html",
+  "web_accessible_resources": [
+    { "resources": ["worker-test.js"], "matches": ["<all_urls>"] }
+  ]
+}
