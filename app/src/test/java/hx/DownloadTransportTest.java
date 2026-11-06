@@ -113,6 +113,9 @@ public class DownloadTransportTest {
                 Request request = chain.request(); apiRequests.add(request);
                 try {
                     String path = request.url().encodedPath();
+                    if (path.endsWith("/search") && request.url().encodedPath().contains("/subject-api/")) {
+                        return json(request, seriesDetail());
+                    }
                     if (path.endsWith("/get")) {
                         return json(request, "series-search".equals(request.url().queryParameter("subjectId"))
                                 ? seriesDetail() : detail(2));
@@ -222,7 +225,7 @@ public class DownloadTransportTest {
     }
 
     @Test public void normalSearchEpisodeResourceKeepsItsSizeAndDownloadsTheSelectedEpisode() throws Exception {
-        Request detailRequest = new Request.Builder().url("https://api.example.test/wefeed-mobile-bff/subject-api/get?subjectId=series-search").build();
+        Request detailRequest = new Request.Builder().url("https://api.example.test/wefeed-mobile-bff/subject-api/search?keyword=Fixture+Series").build();
         try (Response response = api.newCall(detailRequest).execute()) {
             JSONObject root = new JSONObject(response.body().string());
             JSONObject variant = root.getJSONObject("data").getJSONArray("seasons").getJSONObject(0)

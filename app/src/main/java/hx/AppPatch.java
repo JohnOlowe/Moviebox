@@ -196,13 +196,13 @@ public final class AppPatch {
             MediaType contentType = body.contentType();
             String raw = body.string();
             if (isSearch) {
-                DownloadResourceMetadata.observeSubject(raw, "");
+                String out = rewriteSubjectResponse(req, raw, false);
                 try {
                     DownloadHistoryManager.recordLiveSearchResponse(raw);
                 } catch (Throwable ignored) {}
                 return resp.newBuilder()
                         .removeHeader("Content-Length")
-                        .body(ResponseBody.create(contentType, raw))
+                        .body(ResponseBody.create(contentType, out != null ? out : raw))
                         .build();
             }
             String out;
@@ -340,7 +340,7 @@ public final class AppPatch {
             }
             int routed = subjectId.isEmpty() ? 0 : DownloadResourceMetadata.rewriteResources(
                     data, subjectId, quality, season, episode, DOWNLOAD_ROUTES);
-            routed += rewriteSubjectDetectorsObject(data, subjectId, season, episode);
+            routed += rewriteSubjectDetectorsObject(data, subjectId, season, episode, true);
             logI("resource list " + subjectId + ": routed " + routed + " items");
             return routed > 0 ? root.toString() : body;
         } catch (Throwable t) {
@@ -354,11 +354,15 @@ public final class AppPatch {
     }
 
     public static String rewriteSubjectResponse(Request req, String body) {
+        return rewriteSubjectResponse(req, body, true);
+    }
+
+    private static String rewriteSubjectResponse(Request req, String body, boolean rewriteTrailers) {
         try {
             String defaultSubjectId = req != null ? req.url().queryParameter("subjectId") : "";
             DownloadResourceMetadata.observeSubject(body, defaultSubjectId);
             FileNameHelper.inspectJson(body, defaultSubjectId);
-            if (body == null || (!body.contains("resourceDetectors") && !body.contains("trailer"))) {
+            if (body == null || (!body.contains("resourceDetectors") && (!rewriteTrailers || !body.contains("trailer")))) {
                 return body;
             }
             JSONObject root = new JSONObject(body);
@@ -366,21 +370,22 @@ public final class AppPatch {
             if (data == null) return body;
             int season = req != null ? parseIntOr(req.url().queryParameter("se"), -1) : -1;
             int episode = req != null ? parseIntOr(req.url().queryParameter("ep"), -1) : -1;
-            int routed = rewriteDetectorsAny(data, defaultSubjectId != null ? defaultSubjectId : "", season, episode);
+            int routed = rewriteDetectorsAny(data, defaultSubjectId != null ? defaultSubjectId : "", season, episode, rewriteTrailers);
             return routed > 0 ? root.toString() : body;
         } catch (Throwable t) {
             return body;
         }
     }
 
-    private static int rewriteDetectorsAny(Object node, String fallbackSubjectId, int inheritedSe, int inheritedEp) throws Exception {
+    private static int rewriteDetectorsAny(Object node, String fallbackSubjectId, int inheritedSe, int inheritedEp,
+                                           boolean rewriteTrailers) throws Exception {
         if (node instanceof JSONObject) {
-            return rewriteSubjectDetectorsObject((JSONObject) node, fallbackSubjectId, inheritedSe, inheritedEp);
+            return rewriteSubjectDetectorsObject((JSONObject) node, fallbackSubjectId, inheritedSe, inheritedEp, rewriteTrailers);
         } else if (node instanceof JSONArray) {
             JSONArray arr = (JSONArray) node;
             int total = 0;
             for (int i = 0; i < arr.length(); i++) {
-                total += rewriteDetectorsAny(arr.opt(i), fallbackSubjectId, inheritedSe, inheritedEp);
+                total += rewriteDetectorsAny(arr.opt(i), fallbackSubjectId, inheritedSe, inheritedEp, rewriteTrailers);
             }
             return total;
         }
@@ -388,13 +393,13 @@ public final class AppPatch {
     }
 
     private static int rewriteSubjectDetectorsObject(JSONObject obj, String fallbackSubjectId,
-                                                      int inheritedSe, int inheritedEp) throws Exception {
+                                                      int inheritedSe, int inheritedEp, boolean rewriteTrailers) throws Exception {
         int total = 0;
         String subjectId = obj.optString("subjectId", fallbackSubjectId);
         int objectSe = obj.has("se") ? obj.optInt("se", inheritedSe) : inheritedSe;
         int objectEp = obj.has("ep") ? obj.optInt("ep", inheritedEp) : inheritedEp;
 
-        JSONObject trailer = obj.optJSONObject("trailer");
+        JSONObject trailer = rewriteTrailers ? obj.optJSONObject("trailer") : null;
         if (trailer != null) {
             JSONObject va = trailer.optJSONObject("VideoAddress");
             if (va == null) va = trailer.optJSONObject("videoAddress");
@@ -462,7 +467,7 @@ public final class AppPatch {
                 if ("resourceDetectors".equals(key)) continue;
                 Object child = obj.opt(key);
                 if (child instanceof JSONObject || child instanceof JSONArray) {
-                    total += rewriteDetectorsAny(child, subjectId, objectSe, objectEp);
+                    total += rewriteDetectorsAny(child, subjectId, objectSe, objectEp, rewriteTrailers);
                 }
             }
         }
