@@ -158,11 +158,8 @@ public class DownloadTransportTest {
     }
 
     private String seriesDetail() throws Exception {
-        JSONObject variant = new JSONObject().put("resourceId", "episode-r720").put("resolution", 720)
-                .put("size", 700005).put("resourceLink", DownloadResourceMetadataTest.NOTICE);
         JSONObject detector = new JSONObject().put("type", 1).put("resourceId", "episode-r720")
-                .put("resolution", 720).put("firstSize", 700005).put("resourceLink", DownloadResourceMetadataTest.NOTICE)
-                .put("resolutionList", new JSONArray().put(variant));
+                .put("resolution", 720).put("firstSize", 700005).put("resourceLink", DownloadResourceMetadataTest.NOTICE);
         JSONObject episode = new JSONObject().put("ep", 4).put("resourceDetectors", new JSONArray().put(detector));
         JSONObject season = new JSONObject().put("se", 2).put("episodes", new JSONArray().put(episode));
         return new JSONObject().put("code", 0).put("data", new JSONObject().put("subjectId", "series-search")
@@ -228,11 +225,11 @@ public class DownloadTransportTest {
         Request detailRequest = new Request.Builder().url("https://api.example.test/wefeed-mobile-bff/subject-api/search?keyword=Fixture+Series").build();
         try (Response response = api.newCall(detailRequest).execute()) {
             JSONObject root = new JSONObject(response.body().string());
-            JSONObject variant = root.getJSONObject("data").getJSONArray("seasons").getJSONObject(0)
-                    .getJSONArray("episodes").getJSONObject(0).getJSONArray("resourceDetectors")
-                    .getJSONObject(0).getJSONArray("resolutionList").getJSONObject(0);
-            assertEquals(700005, variant.getLong("size"));
-            assertEquals(2, variant.getInt("se")); assertEquals(4, variant.getInt("ep"));
+            JSONObject detector = root.getJSONObject("data").getJSONArray("seasons").getJSONObject(0)
+                    .getJSONArray("episodes").getJSONObject(0).getJSONArray("resourceDetectors").getJSONObject(0);
+            assertEquals(700005, detector.getLong("firstSize"));
+            assertEquals(2, detector.getInt("se")); assertEquals(4, detector.getInt("ep"));
+            assertEquals("https://cdn.example.test/notice.mp4", DashServer.unwrapOrigin(detector.getString("resourceLink")));
         }
 
         String url;

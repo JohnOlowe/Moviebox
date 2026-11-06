@@ -1074,8 +1074,8 @@ public final class DownloadHistoryManager {
                 Object current = cache.get(item.getKey());
                 if (current instanceof com.transsion.baselib.db.download.DownloadBean) {
                     com.transsion.baselib.db.download.DownloadBean live = (com.transsion.baselib.db.download.DownloadBean) current;
-                    if (item.getValue().getUrl().equals(live.getUrl()) && ((live.getStatus() >= 1 && live.getStatus() <= 4)
-                            || (live.getStatus() != 5 && live.getProgress() > 0))) continue;
+                    if ((live.getStatus() >= 1 && live.getStatus() <= 4)
+                            || (live.getStatus() != 5 && live.getProgress() > 0)) continue;
                 }
                 cache.put(item.getKey(), item.getValue());
             }
@@ -1183,6 +1183,9 @@ public final class DownloadHistoryManager {
             List<ContentValues> existing = readRows(db, "resourceId = " + HistoryResources.quote(resourceId));
             ContentValues keeper = null;
             for (ContentValues row : existing) {
+                if (!HistoryResources.sameDownloadSelection(value(row, "subjectId"), (int) number(row, "se"),
+                        (int) number(row, "ep"), (int) number(row, "resolution"), bean.getSubjectId(),
+                        bean.getSe(), bean.getEp(), bean.getResolution())) continue;
                 if (protectedDownload(row) || number(row, "status") == 5) {
                     if (keeper == null || (isFileOnDisk(value(row, "path")) && !isFileOnDisk(value(keeper, "path")))) keeper = row;
                 }
@@ -3147,9 +3150,14 @@ public final class DownloadHistoryManager {
                         Object known = cache == null ? null : cache.get(bean.getResourceId());
                         if (known instanceof com.transsion.baselib.db.download.DownloadBean) {
                             com.transsion.baselib.db.download.DownloadBean existing = (com.transsion.baselib.db.download.DownloadBean) known;
-                            if (isFileOnDisk(existing.getPath()) || (existing.getStatus() >= 1 && existing.getStatus() <= 4)
-                                    || (existing.getStatus() != 5 && existing.getProgress() > 0)) continue;
-                            bean = existing;
+                            boolean sameSelection = HistoryResources.sameDownloadSelection(existing.getSubjectId(),
+                                    existing.getSe(), existing.getEp(), existing.getResolution(), bean.getSubjectId(),
+                                    bean.getSe(), bean.getEp(), bean.getResolution());
+                            boolean active = (existing.getStatus() >= 1 && existing.getStatus() <= 4)
+                                    || (existing.getStatus() != 5 && existing.getProgress() > 0);
+                            if (active || (sameSelection && isFileOnDisk(existing.getPath()))) continue;
+                            // Keep the freshly resolved bean: a cached row with this resourceId can be
+                            // another quality/episode. Reusing it silently restores its old URL and size.
                         }
                         prepareBeanForRedownload(bean);
                         String createdPath = com.transsnet.downloader.util.DownloadUtil.a.s(bean);

@@ -96,6 +96,13 @@ public final class HistoryResources {
 
     public static String key(int se, int ep) { return se + ":" + ep; }
 
+    /** A resource ID can be shared by quality variants; identity for downloads also includes coordinates and quality. */
+    public static boolean sameDownloadSelection(String subjectA, int seA, int epA, int qualityA,
+                                                String subjectB, int seB, int epB, int qualityB) {
+        return subjectA != null && subjectA.equals(subjectB) && seA == seB && epA == epB
+                && qualityA > 0 && qualityA == qualityB;
+    }
+
     public static String episodeCacheKey(String subjectId, int se, int ep) {
         // Match DownloadEsHelper.K's existing bytecode exactly.
         return subjectId + se + ep;

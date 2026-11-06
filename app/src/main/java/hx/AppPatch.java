@@ -452,6 +452,12 @@ public final class AppPatch {
                             if (kind == 1) det.put("totalSize", defaultSize);
                         }
                     }
+                } else if (!DownloadResourceMetadata.link(det).isEmpty()) {
+                    // Native search sometimes sends one selected episode detector directly rather
+                    // than a resolutionList. Route and repair its firstSize as the displayed file size.
+                    total += DownloadResourceMetadata.routeItem(subjectId, det, defaultRes, se, ep, DOWNLOAD_ROUTES);
+                    defaultSize = det.optLong("size", defaultSize);
+                    if (defaultSize > 0) det.put("firstSize", defaultSize);
                 }
                 String link = det.optString("resourceLink", "");
                 if (!link.isEmpty() && defaultRes > 0 && se >= 0 && ep >= 0) {

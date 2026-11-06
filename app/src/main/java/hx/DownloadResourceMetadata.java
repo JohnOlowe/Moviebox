@@ -81,6 +81,12 @@ final class DownloadResourceMetadata {
                 int kind = info.type > 0 ? info.type : detector.has("type") ? detector.optInt("type", -2) + 1 : 0;
                 int detectorSe = detector.has("se") ? detector.optInt("se", se) : se;
                 int detectorEp = detector.has("ep") ? detector.optInt("ep", ep) : ep;
+                // Some normal search/detail responses expose only the selected detector, with
+                // firstSize/resourceId/resourceLink instead of resolutionList[]. Cache it as the
+                // exact file when its enclosing season/episode supplies unambiguous coordinates.
+                JSONObject direct = new JSONObject(detector.toString());
+                if (!direct.has("size") && direct.has("firstSize")) direct.put("size", direct.optLong("firstSize", 0));
+                remember(sid, kind, direct, detectorSe, detectorEp);
                 JSONArray variants = detector.optJSONArray("resolutionList");
                 if (variants != null) for (int j = 0; j < variants.length(); j++) {
                     remember(sid, kind, variants.optJSONObject(j), detectorSe, detectorEp);

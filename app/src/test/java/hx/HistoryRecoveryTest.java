@@ -228,6 +228,25 @@ public class HistoryRecoveryTest {
                 });
         assertFalse(r.complete); assertTrue(r.resources.isEmpty());
     }
+    @Test public void sharedResourceIdDoesNotMakeDifferentQualityOrEpisodeTheSameFile() {
+        assertTrue(HistoryResources.sameDownloadSelection("subject", 0, 0, 720, "subject", 0, 0, 720));
+        assertFalse(HistoryResources.sameDownloadSelection("subject", 0, 0, 1080, "subject", 0, 0, 720));
+        assertFalse(HistoryResources.sameDownloadSelection("subject", 2, 4, 720, "subject", 2, 5, 720));
+        assertFalse(HistoryResources.sameDownloadSelection("subject", 0, 0, 720, "other", 0, 0, 720));
+    }
+
+    @Test public void matcherRedownloadDoesNotReplaceTheFreshSelectionWithAnIdCachedBean() throws Exception {
+        String source = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(
+                "app/src/main/java/hx/DownloadHistoryManager.java")), java.nio.charset.StandardCharsets.UTF_8);
+        int start = source.indexOf("public static boolean triggerRedownload");
+        int end = source.indexOf("public static int movieQuality", start);
+        assertTrue(start >= 0 && end > start);
+        String retry = source.substring(start, end);
+        assertTrue(retry.contains("Keep the freshly resolved bean"));
+        assertFalse(retry.contains("bean = existing;"));
+        assertTrue(retry.contains("sameSelection && isFileOnDisk(existing.getPath())"));
+    }
+
     @Test public void unknownMovieQualityNeedsAnExplicitChoiceNotAGuess() {
         DownloadHistoryManager.HistoryEntry e=entry("Movie",0,"Movie (Multi-file)");
         DownloadHistoryManager.MatchRecord m=new DownloadHistoryManager.MatchRecord();
