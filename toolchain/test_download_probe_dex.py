@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from zipfile import ZipFile
 from patch_dex import patch_classes7, patch_classes8
+from verify_apk import verify_dex_code_items
 
 BASE = Path(sys.argv.pop(1))
 
@@ -57,15 +58,23 @@ class NativeProbeTest(unittest.TestCase):
                 patch_classes8(str(path))
 
     def test_build_info_returns_official_client_build_without_native_apk_hash(self):
-        # BuildInfo.b(String) at 0xA20228 must be a no-op (tries=0, return-void) so libimg_utils.so
-        # never hashes the debug-signed APK to overwrite X-Client-Build with a modded hash.
-        self.assertEqual(0, struct.unpack_from('<H', self.patched7, 0xA20228 + 6)[0])
-        self.assertEqual(0x000E, struct.unpack_from('<H', self.patched7, 0xA20228 + 16)[0])
-        # BuildInfo.a() at 0xA201B0 must delegate to MemberProvider.h(null) (method_id 0x6A57)
-        # and return the official CLIENT_BUILD tag.
-        self.assertEqual(0, struct.unpack_from('<H', self.patched7, 0xA201B0 + 6)[0])
+        # ART DexFileVerifier must accept every code_item and padding word in classes7.dex and classes8.dex.
+        self.assertIsNone(verify_dex_code_items(self.patched7, 'classes7.dex'))
+        self.assertIsNone(verify_dex_code_items(self.patched, 'classes8.dex'))
+        # BuildInfo.b(String) at 0xA20228 preserves tries=1 (try=[5..55), catch_all=56) so
+        # kDexTypeCodeItem stream offsets never shift, while skipping libimg_utils.so.
+        self.assertEqual(1, struct.unpack_from('<H', self.patched7, 0xA20228 + 6)[0])
+        self.assertEqual((0x0012, 0x1071, 0x6A57, 0x0000),
+                         struct.unpack_from('<4H', self.patched7, 0xA20228 + 16 + 5 * 2))
+        self.assertEqual((0x000E, 0x000D, 0x000E),
+                         struct.unpack_from('<3H', self.patched7, 0xA20228 + 16 + 55 * 2))
+        # BuildInfo.a() at 0xA201B0 preserves tries=1 (try=[7..11), catch_all=16) and delegates
+        # to MemberProvider.h(null) (method_id 0x6A57) to return official CLIENT_BUILD.
+        self.assertEqual(1, struct.unpack_from('<H', self.patched7, 0xA201B0 + 6)[0])
         self.assertEqual((0x0012, 0x1071, 0x6A57, 0x0000, 0x000C, 0x0011),
-                         struct.unpack_from('<6H', self.patched7, 0xA201B0 + 16))
+                         struct.unpack_from('<6H', self.patched7, 0xA201B0 + 16 + 7 * 2))
+        self.assertEqual((0x000D, 0x001A, 0x0000, 0x0011),
+                         struct.unpack_from('<4H', self.patched7, 0xA201B0 + 16 + 16 * 2))
 
 
 if __name__ == '__main__':

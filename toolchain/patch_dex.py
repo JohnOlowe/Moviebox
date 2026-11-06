@@ -353,25 +353,41 @@ def patch_classes7(path: str) -> None:
     write_code_units(buf, 0xC4192C, 43, [0x0015, 0x0004, 0x000F] + [0x0000] * 40)
 
     # 9. Prevent com.transsion.img.BuildInfo from hashing the re-signed APK via libimg_utils.so
-    #    and return the official CLIENT_BUILD tag via MemberProvider.h(null) (method_id 0x6A57):
-    #    - BuildInfo.b(String)V (code_off=0xa20228, 85 cu, tries=1) -> tries=0, return-void
-    #    - BuildInfo.a()String  (code_off=0xa201b0, 45 cu, tries=1) -> tries=0, MemberProvider.h(null)
+    #    and return the official CLIENT_BUILD tag via MemberProvider.h(null) (method_id 0x6A57),
+    #    preserving the original tries=1 / try_item / catch_all structure so code_item byte
+    #    length and 4-byte stream alignment in kDexTypeCodeItem remain 100% unchanged:
+    #    - BuildInfo.b(String)V (code_off=0xa20228, 85 cu, tries=1, try=[5..55), catch_all=56)
+    #    - BuildInfo.a()String  (code_off=0xa201b0, 45 cu, tries=1, try=[7..11), catch_all=16)
     assert struct.unpack_from("<H", buf, 0xA20228 + 6)[0] == 1
-    struct.pack_into("<H", buf, 0xA20228 + 6, 0)
-    patch_return_void_nop(buf, 0xA20228)
+    write_code_units(
+        buf,
+        0xA20228,
+        85,
+        [0x0000] * 5 + [
+            0x0012,                  # cu[5]: const/4 v0, 0 (null)
+            0x1071, 0x6A57, 0x0000,  # cu[6..8]: invoke-static {v0}, MemberProvider->h(String)String
+        ] + [0x0000] * 46 + [        # cu[9..54]: nop (end of try_item [5..55))
+            0x000E,                  # cu[55]: return-void
+            0x000D,                  # cu[56]: move-exception v0 (catch_all handler)
+            0x000E,                  # cu[57]: return-void
+        ] + [0x0000] * 27,           # cu[58..84]: nop
+    )
 
     assert struct.unpack_from("<H", buf, 0xA201B0 + 6)[0] == 1
-    struct.pack_into("<H", buf, 0xA201B0 + 6, 0)
     write_code_units(
         buf,
         0xA201B0,
         45,
-        [
-            0x0012,                  # const/4 v0, 0 (null)
-            0x1071, 0x6A57, 0x0000,  # invoke-static {v0}, MemberProvider->h(String)String
-            0x000C,                  # move-result-object v0
-            0x0011,                  # return-object v0
-        ] + [0x0000] * 39,
+        [0x0000] * 7 + [
+            0x0012,                  # cu[7]: const/4 v0, 0 (null)
+            0x1071, 0x6A57, 0x0000,  # cu[8..10]: invoke-static {v0}, MemberProvider->h(String)String
+            0x000C,                  # cu[11]: move-result-object v0
+            0x0011,                  # cu[12]: return-object v0
+        ] + [0x0000] * 3 + [         # cu[13..15]: nop
+            0x000D,                  # cu[16]: move-exception v0 (catch_all handler)
+            0x001A, 0x0000,          # cu[17..18]: const-string v0, ""
+            0x0011,                  # cu[19]: return-object v0
+        ] + [0x0000] * 25,           # cu[20..44]: nop
     )
 
     update_dex_headers(buf)
