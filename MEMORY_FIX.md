@@ -84,7 +84,7 @@ now takes priority over aggressively filling RAM.
 
 ## Evidence
 
-`bash build.sh test` passes **178 checks**:
+The memory-fix release passed **178 checks**; the follow-up single-quality catalog regression brings the current `bash build.sh test` suite to **179 checks**:
 
 * 154 retained source, matcher-navigation, real transfer, native ABI/probe, SQLite and
   publication regressions.

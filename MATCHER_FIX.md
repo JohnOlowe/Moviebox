@@ -157,7 +157,11 @@ conservative and unchanged.
 * Metadata requests bypass response-rewrite side effects: no synchronous trailer-host
   probes or native download reconciliation while loading a matcher card.
 * Same-subject detail requests coalesce into one load, with a bounded five-minute
-  cache. If details already contain qualities, a redundant resource request is skipped.
+  cache. If details already contain the available movie qualities **and their sizes**,
+  a redundant resource request is skipped. When a response declares only a quality
+  label (including a single movie quality) but omits size, fetch that movie's resource
+  data and merge the exact size before rendering the catalog comparison. Series episode
+  sizes are not misrepresented as a series-wide movie size.
 * Saves, explicit catalog actions, background detail prefetch, images, trailers, and
   searches have separate worker queues. Images cannot hold up match confirmation.
 * Only two candidates per displayed page prefetch details. Eight cards render at once;
@@ -183,8 +187,10 @@ The verify-and-continue release passed **154 tests**: 136 Java, 3 native downloa
 3 native search/Retrofit ABI, 6 SQLite, and 6 Git publication checks. The native-search/
 startup follow-up added 26 checks to the earlier 112-test suite; verification auto-advance
 adds the 16 checks described above. The subsequent [memory repair](MEMORY_FIX.md)
-extends the current `bash build.sh test` suite to **178 checks**, retaining all of these.
-Coverage also includes:
+extends the current `bash build.sh test` suite to **179 checks**, retaining all of these.
+The single-quality movie regression declares only 720P in its detail response, returns
+688.1MB in the resource response, and verifies that the card displays both `720P` and
+that size while loading the resource endpoint exactly once. Coverage also includes:
 
 * V2 payload fidelity, V1 and GET-suggest recovery, safe HTTP/schema diagnostics, and
   labelled non-authoritative recent-search results.

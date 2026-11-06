@@ -120,10 +120,12 @@ final class HistoryMatcherCatalog {
                         }
                     } catch (Exception ignored) {}
                 }
-                // Most detail responses already contain the same quality list shown on the card.
-                // Do not refetch a different resource endpoint once that usable list is available.
-                if (details.qualities.isEmpty() && budget.remainingMillis() > 0) {
-                    int type = details.subject != null && details.subject.subjectTypeKnown ? details.subject.subjectType : candidate.subjectType;
+                // Detail responses may declare a movie's sole resolution without its file size.
+                // In that case query the matching resource endpoint and merge its exact size; a
+                // resolution-only label is not enough for the History Size / Catalog Sizes comparison.
+                int type = details.subject != null && details.subject.subjectTypeKnown ? details.subject.subjectType : candidate.subjectType;
+                boolean needsMovieSizes = type == 1 && details.qualities.hasMissingSizes();
+                if ((details.qualities.isEmpty() || needsMovieSizes) && budget.remainingMillis() > 0) {
                     raw = HistoryMatcherRequests.metadata(candidate.subjectId, type, true, budget);
                     if (validResponse(raw)) {
                         details.resourceRaw = sanitizeResources(raw, candidate.subjectId, type);

@@ -49,6 +49,7 @@ public class HistoryMatcherTest {
     private final AtomicReference<Call> running = new AtomicReference<Call>();
     private volatile CountDownLatch entered, release;
     private volatile boolean searchFail, emptySearch, detailWithoutQualities, resourceFail, v2Fail, v1Fail;
+    private volatile boolean singleQualityWithoutSize;
     private volatile String searchResponseOverride;
     private OkHttpClient client;
     private Method patch;
@@ -124,15 +125,31 @@ public class HistoryMatcherTest {
                         JSONObject data = new JSONObject().put("results", new JSONArray().put(group));
                         return json(request, 200, new JSONObject().put("code", 0).put("data", data).toString());
                     }
-                    if (path.endsWith("/get")) { detailCalls.incrementAndGet(); return json(request, 200, detail(!detailWithoutQualities)); }
+                    if (path.endsWith("/get")) {
+                        detailCalls.incrementAndGet();
+                        if (singleQualityWithoutSize) {
+                            JSONObject data = new JSONObject().put("subject", new JSONObject().put("subjectId", SID)
+                                    .put("title", TITLE).put("subjectType", 1))
+                                    .put("collectionResolutions", new JSONArray().put(720));
+                            return json(request, 200, new JSONObject().put("code", 0).put("data", data).toString());
+                        }
+                        return json(request, 200, detail(!detailWithoutQualities));
+                    }
                     if (path.endsWith("/resource")) {
                         resourceCalls.incrementAndGet();
                         // Reproduce the reported mismatch: quality=0 discovery fails, despite the detail card's choices.
                         if (resourceFail || "0".equals(request.url().queryParameter("resolution"))) return json(request, 400, "{\"code\":400}");
+                        JSONObject singleMovieResource = resource(720, 721000000L)
+                                .put("resourceLink", "https://cdn.example.test/full-movie.mp4");
+                        JSONArray catalogResources = singleQualityWithoutSize
+                                ? new JSONArray().put(singleMovieResource)
+                                : new JSONArray().put(resource(480, 370000000)).put(resource(720, 605000000));
+                        JSONArray catalogChoices = singleQualityWithoutSize
+                                ? new JSONArray().put(720) : new JSONArray().put(480).put(720);
                         return json(request, 200, new JSONObject().put("code", 0).put("data", new JSONObject()
                                 .put("subjectId", SID).put("subjectType", 1).put("releaseDate", "2022-06-06")
-                                .put("list", new JSONArray().put(resource(480, 370000000)).put(resource(720, 605000000)))
-                                .put("collectionResolutions", new JSONArray().put(480).put(720))
+                                .put("list", catalogResources)
+                                .put("collectionResolutions", catalogChoices)
                                 .put("pager", new JSONObject().put("hasMore", false))).toString());
                     }
                     throw new IOException("Unexpected fixture path");
@@ -160,6 +177,18 @@ public class HistoryMatcherTest {
         assertNotNull(record); assertEquals(TITLE, record.getString("title")); assertTrue(record.isNull("resolution"));
         assertEquals(2, record.getInt("episodes")); assertEquals("930.2MB", record.getString("size"));
         assertEquals(0, DownloadHistoryManager.movieQuality(HistoryRecoveryTest.entry(TITLE, 0, "Movie (Multi-file)"), new DownloadHistoryManager.MatchRecord()));
+    }
+
+    @Test public void singleMovieQualityWithUndeclaredSizeIsEnrichedFromItsResource() throws Exception {
+        singleQualityWithoutSize = true;
+        DownloadHistoryManager.CandidateSubject candidate = candidate();
+        HistoryMatcherCatalog.enrich(candidate, false);
+        assertEquals(1, candidate.catalogQualities.choices().size());
+        assertEquals(721000000L, candidate.catalogQualities.get(720).size);
+        assertEquals("720P: " + DownloadHistoryManager.formatBytes(721000000L), candidate.resolutionSummary);
+        assertEquals(1, detailCalls.get()); assertEquals(1, resourceCalls.get());
+        HistoryMatcherCatalog.enrich(candidate, false);
+        assertEquals(1, resourceCalls.get());
     }
 
     @Test public void displayed480And720ChoicesAreReusableWithoutASecondRequest() {
@@ -367,6 +396,9 @@ public class HistoryMatcherTest {
         assertTrue(HistoryCatalogQualities.parse("{\"code\":500,\"data\":{\"collectionResolutions\":[480,720]}}", SID).isEmpty());
         HistoryCatalogQualities declarations = HistoryCatalogQualities.parse("{\"data\":{\"collectionResolutions\":[480,720]}}", SID);
         assertEquals(2, declarations.choices().size()); assertEquals(0, declarations.get(480).size);
+        assertTrue(declarations.hasMissingSizes());
+        HistoryCatalogQualities sized = HistoryCatalogQualities.parse("{\"data\":{\"collectionResolutions\":[{\"resolution\":720,\"averageSize\":688500000}]}}", SID);
+        assertFalse(sized.hasMissingSizes());
     }
 
     @Test public void ambiguousEpisodeSizesAreNotDisplayedAsOneFilesSize() throws Exception {

@@ -32,6 +32,10 @@ final class HistoryCatalogQualities {
         copy.putAll(choices); values = Collections.unmodifiableMap(copy);
     }
     boolean isEmpty() { return values.isEmpty(); }
+    boolean hasMissingSizes() {
+        for (Choice choice : values.values()) if (choice.size <= 1 || choice.conflicting) return true;
+        return false;
+    }
     List<Choice> choices() { return Collections.unmodifiableList(new ArrayList<Choice>(values.values())); }
     Choice get(int quality) { return values.get(Integer.valueOf(quality)); }
     String summary() {

@@ -62,10 +62,10 @@ and the loaded 480P/720P chooser fix for Measure of Revenge, plus restored nativ
 search, asynchronous local-history readiness, continuous scrolling, and splash timer
 cleanup. Verification in Unverified now immediately refreshes and opens the next
 matching unverified row, including while the browser is collapsed. The suite now runs
-**178 tests**, including constrained-heap reload/transfer stress and real native-DEX
-rewrite checks, plus verification navigation, native search/cancellation/cache
-behavior, readiness, real HTTP/MP4 transfers, native API/probe bytecode, SQLite, and APK
-publication. It includes:
+**179 tests**, including constrained-heap reload/transfer stress, the one-quality
+catalog-size regression, and real native-DEX rewrite checks, plus verification
+navigation, native search/cancellation/cache behavior, readiness, real HTTP/MP4
+transfers, native API/probe bytecode, SQLite, and APK publication. It includes:
 
 - Quality-specific native resource identities for verified history.
 - Actual per-episode catalog sizes and highest available series quality.
