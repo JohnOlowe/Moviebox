@@ -186,4 +186,67 @@ public class DownloadResourceMetadataTest {
         assertEquals(SIZES[0], detector.getLong("firstSize"));
         assertEquals(SIZES[2], detector.getJSONArray("resolutionList").getJSONObject(2).getLong("size"));
     }
+
+    @Test public void purpleHeartsSingleQualityDetectorWithEmptyResolutionListPreservesSizeAndCdnUrl() throws Exception {
+        String ph2 = "3316745909735673432";
+        String realMp4 = "https://bcdn.hakunaymatata.com/resource/h265/47eaecd34e24f17d9ab19ff5011eb3ff.mp4?sign=abc&t=1";
+        String scraperPage = "https://www.extto.com//93a63b5bdc51319e5700545440ec00ee/Purple Hearts-en-1080P-h265";
+        String antiModNotice = "https://macdn.aoneroom.com/other/2026/10/10/80da52722ee7de7a4303290af6783424.mp4";
+
+        JSONObject subject = new JSONObject()
+                .put("subjectId", ph2)
+                .put("subjectType", 1)
+                .put("title", "Purple Hearts")
+                .put("releaseDate", "2022-07-29")
+                .put("duration", 7320)
+                .put("resolutions", new JSONArray().put(new JSONObject().put("resolution", 1080).put("epNum", 1)));
+        JSONObject detector = new JSONObject()
+                .put("type", 0)
+                .put("postId", "1653520877185106576")
+                .put("subjectId", ph2)
+                .put("totalEpisode", 1)
+                .put("totalSize", "1580496280")
+                .put("firstSize", "1580496280")
+                .put("resourceId", "1514605225888339040")
+                .put("resourceLink", scraperPage)
+                .put("downloadUrl", realMp4)
+                .put("resolutionList", new JSONArray());
+        String rawDetail = new JSONObject()
+                .put("code", 0)
+                .put("data", new JSONObject().put("subject", subject).put("resourceDetectors", new JSONArray().put(detector)))
+                .toString();
+
+        DownloadResourceMetadata.observeSubject(rawDetail, ph2);
+
+        HistoryCatalogQualities fromDetail = HistoryCatalogQualities.parse(rawDetail, ph2);
+        assertEquals(1, fromDetail.choices().size());
+        assertNotNull(fromDetail.get(1080));
+        assertEquals(1580496280L, fromDetail.get(1080).size);
+        assertFalse(fromDetail.hasMissingSizes());
+
+        HistoryResources.Page detailPage = HistoryResources.parse(rawDetail, ph2);
+        assertEquals(1, detailPage.resources.size());
+        assertEquals(1080, detailPage.resources.get(0).resolution);
+        assertEquals(1580496280L, detailPage.resources.get(0).size);
+        assertEquals(realMp4, detailPage.resources.get(0).url);
+
+        JSONObject poisonedResourceData = new JSONObject()
+                .put("subjectId", ph2)
+                .put("subjectType", 1)
+                .put("totalEpisode", 1)
+                .put("totalSize", "1580496280")
+                .put("list", new JSONArray().put(new JSONObject()
+                        .put("resourceId", "1514605225888339040")
+                        .put("postId", "1653520877185106576")
+                        .put("se", 0)
+                        .put("ep", 0)
+                        .put("resolution", 1080)
+                        .put("size", "824720")
+                        .put("resourceLink", antiModNotice)
+                        .put("sourceUrl", scraperPage)));
+        DownloadResourceMetadata.rewriteResources(poisonedResourceData, ph2, 1080, 0, 0, routes);
+        JSONObject item = poisonedResourceData.getJSONArray("list").getJSONObject(0);
+        assertEquals(1580496280L, item.getLong("size"));
+        assertEquals(realMp4, DashServer.unwrapOrigin(item.getString("resourceLink")));
+    }
 }

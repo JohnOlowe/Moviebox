@@ -305,4 +305,127 @@ public class PlayInfoInterceptorTest {
             finally { worker.shutdownNow(); }
         }
     }
+
+    @Test public void cloudFrontDirectClientInfoIncludesGaidAndOfficialBuild() throws Exception {
+        Method buildClientInfo = CloudFrontPlayInfoClient.class.getDeclaredMethod("buildClientInfo");
+        buildClientInfo.setAccessible(true);
+        JSONObject info = new JSONObject((String) buildClientInfo.invoke(null));
+        assertEquals("com.community.oneroom", info.getString("package_name"));
+        assertEquals("4.0.03.0922.03", info.getString("version_name"));
+        assertEquals(50020131, info.getInt("version_code"));
+        assertEquals("android", info.getString("os"));
+        assertEquals("gp", info.getString("install_store"));
+        assertEquals(CloudFrontPlayInfoClient.CLIENT_BUILD, info.getString("X-Client-Build"));
+        assertTrue("gaid must be non-empty so MovieBox does not serve anti-mod 824720B placeholder",
+                info.optString("gaid", "").length() >= 16);
+        assertEquals(32, info.optString("device_id", "").length());
+    }
+
+    @Test public void outboundRequestsSanitizeBadClientBuildMissingGaidAndTaintedDeviceId() throws Exception {
+        Transport t = new Transport();
+        OkHttpClient c = client(t, false);
+        String taintedDeviceId = "717dee7026c84dfdb6b9ee63e7fb7740";
+        String badBuild = "1792250784606449383.01e7554e296b401464bce120248e9a4e";
+        String poisonedInfo = new JSONObject()
+                .put("package_name", "com.community.oneroon")
+                .put("version_name", "4.0.20.0813.05")
+                .put("version_code", 50020162)
+                .put("os", "android")
+                .put("os_version", "15")
+                .put("device_id", taintedDeviceId)
+                .put("install_store", "ps_ organic")
+                .put("X-Client-Build", badBuild)
+                .toString();
+
+        Request[] variants = new Request[]{
+                normalRequest().newBuilder()
+                        .header("X-Client-Build", badBuild)
+                        .header("X-Client-Info", poisonedInfo)
+                        .build(),
+                normalRequest().newBuilder()
+                        .tag(PlayInfoRequestGuard.RAW_REQUEST)
+                        .header("X-Client-Build", badBuild)
+                        .header("X-Client-Info", poisonedInfo)
+                        .build(),
+                new Request.Builder()
+                        .url("https://api.example.test/wefeed-mobile-bff/subject-api/get?subjectId=3316745909735673432")
+                        .tag(HistoryMatcherRequests.RAW_METADATA)
+                        .header("X-Client-Build", badBuild)
+                        .header("X-Client-Info", poisonedInfo)
+                        .build()
+        };
+        String derivedDeviceId = null;
+        for (Request variant : variants) {
+            try (Response response = c.newCall(variant).execute()) {
+                response.body().string();
+            }
+            assertEquals(CloudFrontPlayInfoClient.CLIENT_BUILD, t.lastRequest.header("X-Client-Build"));
+            JSONObject sent = new JSONObject(t.lastRequest.header("X-Client-Info"));
+            assertEquals("com.community.oneroom", sent.getString("package_name"));
+            assertEquals("4.0.03.0922.03", sent.getString("version_name"));
+            assertEquals(50020131, sent.getInt("version_code"));
+            assertEquals(CloudFrontPlayInfoClient.CLIENT_BUILD, sent.getString("X-Client-Build"));
+            assertTrue("gaid must be populated on every API request", sent.optString("gaid", "").length() >= 16);
+            String cleanId = sent.getString("device_id");
+            assertEquals(32, cleanId.length());
+            assertNotEquals("Server-tainted apkdeviceid must be deterministically rotated", taintedDeviceId, cleanId);
+            if (derivedDeviceId == null) derivedDeviceId = cleanId;
+            else assertEquals("Clean device_id must remain stable across requests", derivedDeviceId, cleanId);
+        }
+    }
+
+    @Test public void downstreamNativeHeaderInterceptorCannotReinjectBadBuildOrTaintedDeviceId() throws Exception {
+        final Transport t = new Transport();
+        final String taintedDeviceId = "717dee7026c84dfdb6b9ee63e7fb7740";
+        final String badBuild = "1792250784606449383.01e7554e296b401464bce120248e9a4e";
+        OkHttpClient.Builder b = new OkHttpClient.Builder();
+        // Simulate native zg.c interceptor order: GatewayInterceptor -> yg.c (HeaderInterceptor) -> TokenInterceptor
+        b.addInterceptor(new Interceptor() {
+            @Override public Response intercept(Chain chain) throws IOException {
+                try {
+                    String ygInfo = new JSONObject()
+                            .put("package_name", "com.community.oneroom")
+                            .put("version_name", "4.0.20.0813.05")
+                            .put("version_code", 50020131)
+                            .put("os", "android")
+                            .put("os_version", "15")
+                            .put("region", "NG")
+                            .put("timezone", "Africa/Lagos")
+                            .put("device_id", taintedDeviceId)
+                            .put("X-Client-Build", badBuild)
+                            .toString();
+                    Request overwritten = chain.request().newBuilder()
+                            .header("X-Client-Build", badBuild)
+                            .header("X-Client-Info", ygInfo)
+                            .header("Authorization", "Bearer existing-visitor-jwt")
+                            .build();
+                    return chain.proceed(overwritten);
+                } catch (Exception e) {
+                    throw new IOException(e);
+                }
+            }
+        });
+        AppPatch.installInterceptorsOnList(b.interceptors());
+        // Place mock wire transport after all installed application interceptors (including clientIdentityInterceptor)
+        b.addInterceptor(t);
+        OkHttpClient c = b.build();
+        clients.add(c);
+        CloudFrontPlayInfoClient.init(c, HttpUrl.parse("https://api.example.test/"));
+
+        try (Response response = c.newCall(normalRequest()).execute()) {
+            JSONObject stream = new JSONObject(response.body().string())
+                    .getJSONObject("data").getJSONArray("streams").getJSONObject(0);
+            assertEquals("DASH", stream.getString("format"));
+        }
+        assertEquals(CloudFrontPlayInfoClient.CLIENT_BUILD, t.lastRequest.header("X-Client-Build"));
+        assertEquals("Bearer existing-visitor-jwt", t.lastRequest.header("Authorization"));
+        JSONObject sent = new JSONObject(t.lastRequest.header("X-Client-Info"));
+        assertEquals("4.0.03.0922.03", sent.getString("version_name"));
+        assertEquals(CloudFrontPlayInfoClient.CLIENT_BUILD, sent.getString("X-Client-Build"));
+        assertEquals("NG", sent.getString("region"));
+        assertEquals("Africa/Lagos", sent.getString("timezone"));
+        assertNotEquals(taintedDeviceId, sent.getString("device_id"));
+        assertTrue(sent.optString("gaid", "").length() >= 32);
+        t.assertClosed();
+    }
 }

@@ -157,7 +157,8 @@ public class HistoryRecoveryTest {
                         p.hasMore=start==1;p.nextPage=start==1?"cursor-2":"";return p;
                     }
                 });
-        assertTrue(r.complete);assertEquals(Arrays.asList(1,101),positions);
+        assertEquals(20, HistoryResourceResolver.PAGE_SIZE);
+        assertTrue(r.complete);assertEquals(Arrays.asList(1,21),positions);
         assertEquals(300L,HistoryResources.totalSize(r.resources));
     }
     @Test public void cancelledResolverDoesNotRequestOrPublishResources() {

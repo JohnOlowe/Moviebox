@@ -499,7 +499,8 @@ public final class CloudFrontPlayInfoClient {
 
     private static String sendSignedRequest(
             String method, String host, String pathAndQuery, String body, String token) throws IOException {
-        if (body != null && "POST".equalsIgnoreCase(method) && !VISITOR_LOGIN.equals(pathAndQuery)) {
+        if (body != null && "POST".equalsIgnoreCase(method)
+                && pathAndQuery != null && pathAndQuery.contains("/gateway/metric/add")) {
             try {
                 return sendSignedRequestInternal(method, host, pathAndQuery, body, token, true);
             } catch (Throwable ignored) {}
@@ -571,23 +572,14 @@ public final class CloudFrontPlayInfoClient {
         }
     }
 
+    static String buildClientInfo() {
+        return AppPatch.buildCleanClientInfo(null, null);
+    }
+
     private static String getClientInfo() {
         String info = cachedClientInfo;
         if (info != null) return info;
-        try {
-            info = new JSONObject()
-                    .put("package_name", "com.community.oneroom")
-                    .put("version_name", CLIENT_VERSION_NAME)
-                    .put("version_code", CLIENT_VERSION_CODE)
-                    .put("app_id", "moviebox")
-                    .put("device_id", UUID.randomUUID().toString().replace("-", ""))
-                    .put("os_version", Build.VERSION.RELEASE != null ? Build.VERSION.RELEASE : "14")
-                    .toString();
-        } catch (Throwable t) {
-            info = "{\"package_name\":\"com.community.oneroom\",\"version_name\":\""
-                    + CLIENT_VERSION_NAME + "\",\"version_code\":" + CLIENT_VERSION_CODE
-                    + ",\"app_id\":\"moviebox\"}";
-        }
+        info = buildClientInfo();
         cachedClientInfo = info;
         return info;
     }

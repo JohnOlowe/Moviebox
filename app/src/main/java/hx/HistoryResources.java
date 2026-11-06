@@ -156,6 +156,26 @@ public final class HistoryResources {
             base.ep = data.optInt("ep", 0);
             base.totalEpisode = Math.max(1, data.optInt("totalEpisode", 1));
             base.releaseDate = text(data, "releaseDate", "");
+            JSONObject subject = data.optJSONObject("subject");
+            Set<Integer> declaredQualities = new TreeSet<Integer>();
+            readQualities(data.optJSONArray("collectionResolutions"), declaredQualities);
+            readQualities(data.optJSONArray("resolutions"), declaredQualities);
+            if (subject != null && subjectId.equals(text(subject, "subjectId", subjectId))) {
+                readQualities(subject.optJSONArray("collectionResolutions"), declaredQualities);
+                readQualities(subject.optJSONArray("resolutions"), declaredQualities);
+            }
+            int subjectType = data.optInt("subjectType", subject != null ? subject.optInt("subjectType", 0) : 0);
+            if (base.resolution <= 0 && subjectType == 1 && declaredQualities.size() == 1) {
+                JSONArray topDetectors = data.optJSONArray("resourceDetectors");
+                if (topDetectors != null && topDetectors.length() == 1) {
+                    JSONObject onlyDet = topDetectors.optJSONObject(0);
+                    JSONArray rl = onlyDet != null ? onlyDet.optJSONArray("resolutionList") : null;
+                    if (onlyDet != null && onlyDet.optInt("resolution", 0) <= 0
+                            && (rl == null || rl.length() == 0) && onlyDet.optInt("totalEpisode", 1) <= 1) {
+                        base.resolution = declaredQualities.iterator().next().intValue();
+                    }
+                }
+            }
             LinkedHashMap<String, Resource> unique = new LinkedHashMap<String, Resource>();
             for (String name : new String[]{"list", "items", "downloads", "resourceDetectors", "resolutionList"}) {
                 JSONArray arr = data.optJSONArray(name);
@@ -164,7 +184,6 @@ public final class HistoryResources {
                     readArray(arr, base, unique, 0, page);
                 }
             }
-            JSONObject subject = data.optJSONObject("subject");
             if (subject != null && subjectId.equals(text(subject, "subjectId", subjectId))) {
                 JSONArray detectors = subject.optJSONArray("resourceDetectors");
                 if (detectors != null) {
@@ -175,14 +194,14 @@ public final class HistoryResources {
             page.resources.addAll(unique.values());
             for (Resource r : page.resources) page.qualities.add(Integer.valueOf(r.resolution));
             JSONArray declared = data.optJSONArray("collectionResolutions");
-            Set<Integer> declaredQualities = new TreeSet<Integer>();
-            readQualities(declared, declaredQualities);
+            Set<Integer> collectionQualities = new TreeSet<Integer>();
+            readQualities(declared, collectionQualities);
             page.qualitiesKnown = declared != null && declared.length() > 0;
             if (declared != null) for (int i = 0; i < declared.length(); i++) {
                 JSONObject quality = declared.optJSONObject(i);
                 if ((quality == null ? declared.optInt(i, 0) : quality.optInt("resolution", 0)) <= 0) page.qualitiesKnown = false;
             }
-            page.qualities.addAll(declaredQualities);
+            page.qualities.addAll(collectionQualities);
             JSONObject pager = data.optJSONObject("pager");
             if (pager != null) {
                 page.pagingKnown = pager.opt("hasMore") instanceof Boolean;
@@ -214,7 +233,7 @@ public final class HistoryResources {
             boolean nested = false;
             for (String key : new String[]{"resolutions", "resolutionList"}) {
                 JSONArray variants = o.optJSONArray(key);
-                if (variants != null) {
+                if (variants != null && variants.length() > 0) {
                     nested = true;
                     readArray(variants, r, out, depth + 1, page);
                 }
@@ -238,11 +257,23 @@ public final class HistoryResources {
         r.resourceId = text(o, "resourceId", sameQuality ? p.resourceId : "");
         r.postId = text(o, "postId", p.postId);
         r.title = text(o, "title", text(o, "name", p.title));
-        r.url = text(o, "resourceLink", text(o, "downloadUrl", text(o, "url", p.url)));
-        r.sourceUrl = text(o, "sourceUrl", p.sourceUrl);
+        String dlUrl = text(o, "downloadUrl", "");
+        String resLink = text(o, "resourceLink", "");
+        if (!dlUrl.isEmpty()) {
+            r.url = dlUrl;
+            r.sourceUrl = text(o, "sourceUrl", !resLink.isEmpty() ? resLink : p.sourceUrl);
+        } else {
+            r.url = !resLink.isEmpty() ? resLink : text(o, "url", p.url);
+            r.sourceUrl = text(o, "sourceUrl", p.sourceUrl);
+        }
         r.uploadBy = text(o, "uploadBy", p.uploadBy);
         r.releaseDate = text(o, "releaseDate", p.releaseDate);
-        r.size = o.optLong("size", sameQuality ? p.size : 0L);
+        long ownSize = o.optLong("size", 0L);
+        if (ownSize <= 0 && o.optInt("totalEpisode", p.totalEpisode) <= 1) {
+            ownSize = o.optLong("firstSize", 0L);
+            if (ownSize <= 0 && o.has("firstSize")) ownSize = o.optLong("totalSize", 0L);
+        }
+        r.size = ownSize > 0 ? ownSize : (sameQuality ? p.size : 0L);
         r.duration = o.optLong("duration", p.duration);
         r.totalEpisode = Math.max(1, o.optInt("totalEpisode", p.totalEpisode));
         r.multiresolution = o.optInt("multiresolution", r.se == 0 && r.ep == 0 ? 1 : 0);

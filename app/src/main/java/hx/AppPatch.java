@@ -10,7 +10,21 @@ import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import okhttp3.HttpUrl;
@@ -28,6 +42,16 @@ public final class AppPatch {
     private static final String EDGE_COOKIE = "Edge-Cache-Cookie=";
     private static final String URL_PREFIX = "URLPrefix=";
     private static final AtomicBoolean INSTALLED = new AtomicBoolean(false);
+    private static final Set<String> CLEAN_DEVICE_IDS = Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
+    private static volatile String activeCleanDeviceId;
+    private static volatile String fallbackRawDeviceSeed;
+    private static final ExecutorService RESOURCE_PROBE_POOL = Executors.newFixedThreadPool(4, new ThreadFactory() {
+        @Override public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "mb-res-probe");
+            t.setDaemon(true);
+            return t;
+        }
+    });
 
     private static final DownloadResourceMetadata.Routes DOWNLOAD_ROUTES = new DownloadResourceMetadata.Routes() {
         @Override public long knownLength(String sid, int se, int ep, int quality) {
@@ -82,20 +106,7 @@ public final class AppPatch {
             HttpUrl baseUrl = (HttpUrl) cRetrofitField.get(retrofit);
 
             OkHttpClient.Builder cleanBuilder = client.newBuilder();
-            java.util.List<Interceptor> cleanInterceptors = cleanBuilder.interceptors();
-            for (int i = cleanInterceptors.size() - 1; i >= 0; i--) {
-                Interceptor it = cleanInterceptors.get(i);
-                if (it != null && it.getClass().getName().toLowerCase().contains("cronet")) {
-                    cleanInterceptors.remove(i);
-                }
-            }
-            Interceptor patchInterceptor = new Interceptor() {
-                @Override
-                public Response intercept(Chain chain) {
-                    return AppPatch.intercept(chain);
-                }
-            };
-            cleanInterceptors.add(0, patchInterceptor);
+            installInterceptorsOnList(cleanBuilder.interceptors());
             OkHttpClient patched = cleanBuilder.build();
             CloudFrontPlayInfoClient.init(patched, baseUrl);
 
@@ -116,19 +127,53 @@ public final class AppPatch {
         }
     }
 
+    static void installInterceptorsOnList(List<Interceptor> interceptors) {
+        for (int i = interceptors.size() - 1; i >= 0; i--) {
+            Interceptor it = interceptors.get(i);
+            if (it != null && it.getClass().getName().toLowerCase(Locale.US).contains("cronet")) {
+                interceptors.remove(i);
+            }
+        }
+        Interceptor patchInterceptor = new Interceptor() {
+            @Override
+            public Response intercept(Chain chain) {
+                return AppPatch.intercept(chain);
+            }
+        };
+        // Placed AFTER yg.c (HeaderInterceptor) and TokenInterceptor so StartupManager's async
+        // BuildInfo check or a previously tainted MMKV apkdeviceid can never leak onto the wire.
+        Interceptor clientIdentityInterceptor = new Interceptor() {
+            @Override
+            public Response intercept(Chain chain) {
+                try {
+                    return chain.proceed(sanitizeClientRequest(chain.request()));
+                } catch (Throwable t) {
+                    throw sneakyThrow(t);
+                }
+            }
+        };
+        interceptors.add(0, patchInterceptor);
+        interceptors.add(clientIdentityInterceptor);
+    }
+
     public static void applyClientBuildAndVersion(ClassLoader cl) {
         if (cl == null) {
             cl = AppPatch.class.getClassLoader();
         }
         try {
             Class<?> pgAClass = Class.forName("pg.a", true, cl);
-            Method getB = pgAClass.getDeclaredMethod("b");
-            getB.setAccessible(true);
-            Object pgB = getB.invoke(null);
-            if (pgB != null) {
-                Method setVer = pgB.getClass().getDeclaredMethod("h", String.class);
-                setVer.setAccessible(true);
-                setVer.invoke(pgB, CloudFrontPlayInfoClient.CLIENT_VERSION_NAME);
+            Field aField = pgAClass.getDeclaredField("a");
+            aField.setAccessible(true);
+            Object companion = aField.get(null);
+            if (companion != null) {
+                Method getB = companion.getClass().getDeclaredMethod("b");
+                getB.setAccessible(true);
+                Object pgB = getB.invoke(companion);
+                if (pgB != null) {
+                    Method setVer = pgB.getClass().getDeclaredMethod("h", String.class);
+                    setVer.setAccessible(true);
+                    setVer.invoke(pgB, CloudFrontPlayInfoClient.CLIENT_VERSION_NAME);
+                }
             }
         } catch (Throwable ignored) {}
         try {
@@ -142,6 +187,132 @@ public final class AppPatch {
                 setHeader.invoke(companion, "X-Client-Build", CloudFrontPlayInfoClient.CLIENT_BUILD);
             }
         } catch (Throwable ignored) {}
+    }
+
+    public static String deriveCleanDeviceId(String rawDeviceId) {
+        String raw = rawDeviceId != null ? rawDeviceId.trim() : "";
+        boolean explicitRaw = !raw.isEmpty() && !"null".equalsIgnoreCase(raw);
+        if (!explicitRaw) {
+            String active = activeCleanDeviceId;
+            if (active != null) return active;
+            String seed = fallbackRawDeviceSeed;
+            if (seed == null) {
+                seed = UUID.randomUUID().toString().replace("-", "");
+                fallbackRawDeviceSeed = seed;
+            }
+            raw = seed;
+        }
+        if (CLEAN_DEVICE_IDS.contains(raw)) {
+            if (explicitRaw) activeCleanDeviceId = raw;
+            return raw;
+        }
+        String clean = md5HexUtf8("hx-mb-clean-dev-v2:" + raw);
+        if (CLEAN_DEVICE_IDS.size() > 64) {
+            CLEAN_DEVICE_IDS.clear();
+        }
+        CLEAN_DEVICE_IDS.add(clean);
+        if (explicitRaw) {
+            activeCleanDeviceId = clean;
+        }
+        return clean;
+    }
+
+    public static String deriveGaid(String cleanDeviceId) {
+        byte[] digest = md5BytesUtf8("hx-mb-gaid-v2:" + (cleanDeviceId != null ? cleanDeviceId : ""));
+        if (digest.length < 16) {
+            return "00000000-0000-4000-8000-000000000000";
+        }
+        digest[6] = (byte) ((digest[6] & 0x0f) | 0x40);
+        digest[8] = (byte) ((digest[8] & 0x3f) | 0x80);
+        String hex = bytesToHex(digest);
+        return hex.substring(0, 8) + "-" + hex.substring(8, 12) + "-"
+                + hex.substring(12, 16) + "-" + hex.substring(16, 20) + "-" + hex.substring(20, 32);
+    }
+
+    public static String buildCleanClientInfo(String fallbackDeviceId, String existingClientInfoJson) {
+        try {
+            JSONObject obj = (existingClientInfoJson != null && !existingClientInfoJson.trim().isEmpty())
+                    ? new JSONObject(existingClientInfoJson)
+                    : new JSONObject();
+            String rawDev = obj.optString("device_id", fallbackDeviceId != null ? fallbackDeviceId : "");
+            String cleanDev = deriveCleanDeviceId(rawDev);
+            String osVer = obj.optString("os_version", "");
+            if (osVer.isEmpty()) {
+                osVer = safeAndroidRelease();
+            }
+            obj.put("package_name", "com.community.oneroom");
+            obj.put("version_name", CloudFrontPlayInfoClient.CLIENT_VERSION_NAME);
+            obj.put("version_code", CloudFrontPlayInfoClient.CLIENT_VERSION_CODE);
+            if (obj.optString("os", "").isEmpty()) {
+                obj.put("os", "android");
+            }
+            obj.put("os_version", osVer);
+            obj.put("device_id", cleanDev);
+            String store = obj.optString("install_store", "");
+            if (store.isEmpty() || store.contains(" ")) {
+                obj.put("install_store", "gp");
+            }
+            obj.put("gaid", deriveGaid(cleanDev));
+            obj.put("X-Client-Build", CloudFrontPlayInfoClient.CLIENT_BUILD);
+            return obj.toString();
+        } catch (Throwable t) {
+            String cleanDev = deriveCleanDeviceId(fallbackDeviceId);
+            return "{\"package_name\":\"com.community.oneroom\",\"version_name\":\""
+                    + CloudFrontPlayInfoClient.CLIENT_VERSION_NAME + "\",\"version_code\":"
+                    + CloudFrontPlayInfoClient.CLIENT_VERSION_CODE + ",\"os\":\"android\",\"os_version\":\"14\""
+                    + ",\"device_id\":\"" + cleanDev + "\",\"install_store\":\"gp\",\"gaid\":\""
+                    + deriveGaid(cleanDev) + "\",\"X-Client-Build\":\""
+                    + CloudFrontPlayInfoClient.CLIENT_BUILD + "\"}";
+        }
+    }
+
+    static Request sanitizeClientRequest(Request req) {
+        if (req == null) return null;
+        HttpUrl url = req.url();
+        String path = url != null ? url.encodedPath() : "";
+        String host = url != null ? url.host().toLowerCase(Locale.US) : "";
+        String existingInfo = req.header("X-Client-Info");
+        String existingBuild = req.header("X-Client-Build");
+        boolean isApi = existingInfo != null || existingBuild != null
+                || path.startsWith("/wefeed-") || path.startsWith("/gateway/")
+                || (host.endsWith(".aoneroom.com") && !host.startsWith("macdn."))
+                || host.endsWith(".inmoviebox.com");
+        if (!isApi) return req;
+        return req.newBuilder()
+                .header("X-Client-Build", CloudFrontPlayInfoClient.CLIENT_BUILD)
+                .header("X-Client-Info", buildCleanClientInfo(null, existingInfo))
+                .build();
+    }
+
+    private static String safeAndroidRelease() {
+        try {
+            String r = android.os.Build.VERSION.RELEASE;
+            if (r != null && !r.isEmpty()) return r;
+        } catch (Throwable ignored) {}
+        return "14";
+    }
+
+    private static byte[] md5BytesUtf8(String s) {
+        try {
+            return MessageDigest.getInstance("MD5").digest(s.getBytes(StandardCharsets.UTF_8));
+        } catch (Throwable t) {
+            return new byte[16];
+        }
+    }
+
+    private static String md5HexUtf8(String s) {
+        return bytesToHex(md5BytesUtf8(s));
+    }
+
+    private static String bytesToHex(byte[] bytes) {
+        char[] hex = "0123456789abcdef".toCharArray();
+        char[] out = new char[bytes.length * 2];
+        for (int i = 0; i < bytes.length; i++) {
+            int v = bytes[i] & 0xff;
+            out[i * 2] = hex[v >>> 4];
+            out[i * 2 + 1] = hex[v & 0x0f];
+        }
+        return new String(out);
     }
 
     private static Class<?> findNetManagerClass(ClassLoader cl) {
@@ -160,7 +331,7 @@ public final class AppPatch {
 
     private static Response intercept(Interceptor.Chain chain) {
         try {
-            Request req = chain.request();
+            Request req = sanitizeClientRequest(chain.request());
             // Internal fetchRawV2/executeGet calls use this same client. Rewriting their responses
             // would recursively fetch play-info again (moviebox_log2.txt: 512-frame SIGSEGV traces).
             // The scope also protects against middleware that drops the request's tag.
@@ -341,12 +512,89 @@ public final class AppPatch {
             int routed = subjectId.isEmpty() ? 0 : DownloadResourceMetadata.rewriteResources(
                     data, subjectId, quality, season, episode, DOWNLOAD_ROUTES);
             routed += rewriteSubjectDetectorsObject(data, subjectId, season, episode, true);
+            if (!subjectId.isEmpty() && req != null
+                    && req.tag() != CloudFrontPlayInfoClient.HISTORY_RESOURCE_REQUEST
+                    && !HistoryMatcherRequests.isMetadata(req)) {
+                routed += probeMissingResourceListSizes(data, subjectId, quality);
+            }
             logI("resource list " + subjectId + ": routed " + routed + " items");
             return routed > 0 ? root.toString() : body;
         } catch (Throwable t) {
             logE("rewriteResourceList failed", t);
             return body;
         }
+    }
+
+    private static int probeMissingResourceListSizes(JSONObject data, final String subjectId, int fallbackQuality) {
+        JSONArray list = data.optJSONArray("list");
+        if (list == null || list.length() == 0 || list.length() > 16) return 0;
+        final List<JSONObject> targets = new ArrayList<JSONObject>();
+        final List<int[]> coords = new ArrayList<int[]>();
+        final List<String> origins = new ArrayList<String>();
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject item = list.optJSONObject(i);
+            if (item == null || item.optLong("size", 0L) > 1L) continue;
+            int res = item.optInt("resolution", fallbackQuality);
+            int se = item.optInt("se", -1);
+            int ep = item.optInt("ep", -1);
+            if (res <= 0 || se < 0 || ep < 0) continue;
+            targets.add(item);
+            coords.add(new int[]{se, ep, res});
+            origins.add(DashServer.unwrapOrigin(item.optString("resourceLink", "")));
+        }
+        if (targets.isEmpty()) return 0;
+
+        long[] probedSizes = new long[targets.size()];
+        if (targets.size() == 1) {
+            int[] c = coords.get(0);
+            probedSizes[0] = DashServer.probeExactLength(subjectId, c[0], c[1], c[2], origins.get(0), 0L);
+        } else {
+            List<Future<Long>> futures = new ArrayList<Future<Long>>(targets.size());
+            for (int i = 0; i < targets.size(); i++) {
+                final int[] c = coords.get(i);
+                final String origin = origins.get(i);
+                futures.add(RESOURCE_PROBE_POOL.submit(new Callable<Long>() {
+                    @Override public Long call() {
+                        return Long.valueOf(DashServer.probeExactLength(subjectId, c[0], c[1], c[2], origin, 0L));
+                    }
+                }));
+            }
+            long deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(12);
+            for (int i = 0; i < futures.size(); i++) {
+                long remMs = Math.max(50L, TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime()));
+                try {
+                    Long val = futures.get(i).get(remMs, TimeUnit.MILLISECONDS);
+                    probedSizes[i] = val != null ? val.longValue() : 0L;
+                } catch (Throwable ignored) {
+                    futures.get(i).cancel(true);
+                }
+            }
+        }
+
+        int updated = 0;
+        for (int i = 0; i < targets.size(); i++) {
+            long sz = probedSizes[i];
+            if (sz <= 1L) continue;
+            JSONObject item = targets.get(i);
+            int[] c = coords.get(i);
+            try {
+                item.put("size", sz);
+                item.put("resourceLink", DashServer.buildUrl(subjectId, c[0], c[1], c[2], sz, origins.get(i)));
+                updated++;
+                if (list.length() == 1 && c[0] == 0 && c[1] == 0) {
+                    JSONArray choices = data.optJSONArray("collectionResolutions");
+                    if (choices != null) {
+                        for (int j = 0; j < choices.length(); j++) {
+                            JSONObject ch = choices.optJSONObject(j);
+                            if (ch != null && ch.optInt("resolution", 0) == c[2] && ch.optLong("averageSize", 0L) <= 1L) {
+                                ch.put("averageSize", sz);
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        return updated;
     }
 
     public static String rewriteSubjectResponse(String body) {

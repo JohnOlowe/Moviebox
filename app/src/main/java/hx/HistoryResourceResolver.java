@@ -9,8 +9,9 @@ import java.util.TreeSet;
 
 /** Resolves a selection without ever substituting an average size or another episode/quality. */
 public final class HistoryResourceResolver {
-    public static final int PAGE_SIZE = 100;
-    private static final int MAX_PAGES = 50;
+    // MovieBox /subject-api/resource rejects perPage > 20 or range > 20 with HTTP 400 "exceed limit".
+    public static final int PAGE_SIZE = 20;
+    private static final int MAX_PAGES = 250;
 
     public interface Source {
         HistoryResources.Page fetch(String subjectId, int quality, String page, int startPosition);
@@ -83,11 +84,15 @@ public final class HistoryResourceResolver {
                     allResponsesComplete = false;
                     break;
                 }
-                String next = page.nextPage.isEmpty() ? String.valueOf(pageIndex + 2) : page.nextPage;
-                if (next.equals(pageToken)) {
+                if (page.resources.isEmpty()) {
                     allResponsesComplete = false;
                     break;
                 }
+                // In pagerMode=1, live /subject-api/resource slices by startPosition..endPosition
+                // while returning nextPage="1" on every page; advance numerically when nextPage
+                // repeats the current token so >20-episode series continue to startPosition=21, 41...
+                String next = (page.nextPage.isEmpty() || page.nextPage.equals(pageToken))
+                        ? String.valueOf(pageIndex + 2) : page.nextPage;
                 pageToken = next;
             }
             if (!exhausted) { allResponsesComplete = false; break; }

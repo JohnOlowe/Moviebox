@@ -57,6 +57,11 @@ final class DownloadResourceMetadata {
         JSONObject object = (JSONObject) node;
         String sid = object.optString("subjectId", parentId);
         int type = object.optInt("subjectType", parentType);
+        JSONObject nestedSubject = object.optJSONObject("subject");
+        if (sid.isEmpty() && nestedSubject != null) sid = nestedSubject.optString("subjectId", "");
+        if (type <= 0 && nestedSubject != null) type = nestedSubject.optInt("subjectType", 0);
+        int singleMovieQuality = (type == 1 || (nestedSubject != null && nestedSubject.optInt("subjectType", 0) == 1))
+                ? singleDeclaredQuality(object, nestedSubject) : 0;
         int se = object.has("se") ? object.optInt("se", parentSe) : parentSe;
         int ep = object.has("ep") ? object.optInt("ep", parentEp) : parentEp;
         JSONArray detectors = object.optJSONArray("resourceDetectors");
@@ -67,7 +72,7 @@ final class DownloadResourceMetadata {
                 int detectorType = detectors.optJSONObject(0).optInt("type", -1);
                 if (detectorType == 0 || detectorType == 1) info.type = detectorType + 1;
             }
-            info.duration = object.optLong("durationSeconds", 0);
+            info.duration = object.optLong("durationSeconds", nestedSubject != null ? nestedSubject.optLong("duration", 0) : 0);
             synchronized (DownloadResourceMetadata.class) {
                 Subject previous = SUBJECTS.get(sid);
                 if (info.type <= 0 && previous != null) info.type = previous.type;
@@ -82,12 +87,20 @@ final class DownloadResourceMetadata {
                 int detectorSe = detector.has("se") ? detector.optInt("se", se) : se;
                 int detectorEp = detector.has("ep") ? detector.optInt("ep", ep) : ep;
                 // Some normal search/detail responses expose only the selected detector, with
-                // firstSize/resourceId/resourceLink instead of resolutionList[]. Cache it as the
-                // exact file when its enclosing season/episode supplies unambiguous coordinates.
+                // firstSize/resourceId/downloadUrl instead of resolutionList[]. Cache it as the
+                // exact file when its enclosing season/episode or single-quality movie supplies coordinates.
                 JSONObject direct = new JSONObject(detector.toString());
-                if (!direct.has("size") && direct.has("firstSize")) direct.put("size", direct.optLong("firstSize", 0));
-                remember(sid, kind, direct, detectorSe, detectorEp);
+                if (!direct.has("size")) {
+                    long sz = direct.optLong("firstSize", 0);
+                    if (sz <= 1 && direct.optInt("totalEpisode", 0) == 1) sz = direct.optLong("totalSize", 0);
+                    if (sz > 0) direct.put("size", sz);
+                }
                 JSONArray variants = detector.optJSONArray("resolutionList");
+                if (direct.optInt("resolution", 0) <= 0 && kind == 1 && singleMovieQuality > 0
+                        && detectors.length() == 1 && (variants == null || variants.length() == 0)) {
+                    direct.put("resolution", singleMovieQuality);
+                }
+                remember(sid, kind, direct, detectorSe, detectorEp);
                 if (variants != null) for (int j = 0; j < variants.length(); j++) {
                     remember(sid, kind, variants.optJSONObject(j), detectorSe, detectorEp);
                 }
@@ -178,6 +191,19 @@ final class DownloadResourceMetadata {
             JSONObject row = list.optJSONObject(i);
             if (row != null) changed += routeItem(sid, row, quality, se, ep, routes);
         }
+        if (type == 1 && list != null && list.length() == 1 && data.optInt("totalEpisode", 1) <= 1) {
+            JSONObject single = list.optJSONObject(0);
+            long singleTotal = data.optLong("totalSize", 0);
+            if (single != null && single.optLong("size", 0) <= 1 && singleTotal > 1
+                    && single.optInt("se", 0) == 0 && single.optInt("ep", 0) == 0
+                    && single.optInt("resolution", 0) > 0) {
+                int sq = single.optInt("resolution", 0);
+                String origin = DashServer.unwrapOrigin(single.optString("resourceLink", ""));
+                single.put("size", singleTotal);
+                single.put("resourceLink", routes.url(sid, 0, 0, sq, singleTotal, origin));
+                changed++;
+            }
+        }
         // The popup uses collectionResolutions.averageSize, not just list[].size.
         // Only a standalone movie has a per-quality single-file size. Never divide series totals.
         if (type == 1) {
@@ -254,7 +280,30 @@ final class DownloadResourceMetadata {
         return false;
     }
 
+    private static int singleDeclaredQuality(JSONObject data, JSONObject subject) {
+        int found = 0;
+        JSONArray[] arrays = new JSONArray[]{
+                data != null ? data.optJSONArray("collectionResolutions") : null,
+                data != null ? data.optJSONArray("resolutions") : null,
+                subject != null ? subject.optJSONArray("collectionResolutions") : null,
+                subject != null ? subject.optJSONArray("resolutions") : null
+        };
+        for (JSONArray arr : arrays) {
+            if (arr == null) continue;
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                int q = o != null ? o.optInt("resolution", 0) : arr.optInt(i, 0);
+                if (q <= 0) continue;
+                if (found == 0) found = q;
+                else if (found != q) return 0;
+            }
+        }
+        return found;
+    }
+
     static String link(JSONObject item) {
+        String dl = item.optString("downloadUrl", "");
+        if (!dl.isEmpty() && !DashServer.isPlaceholderUrl(dl)) return dl;
         for (String name : new String[]{"resourceLink", "downloadUrl", "url"}) {
             String link = item.optString(name, "");
             if (!link.isEmpty()) return link;

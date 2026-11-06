@@ -122,6 +122,23 @@ public class DownloadTransportTest {
                     }
                     if (path.endsWith("/resource")) {
                         int quality = Integer.parseInt(request.url().queryParameter("resolution"));
+                        if ("campus-drivers".equals(request.url().queryParameter("subjectId"))) {
+                            JSONArray eps = new JSONArray();
+                            for (int ep = 1; ep <= 6; ep++) {
+                                eps.put(new JSONObject()
+                                        .put("resourceId", "cd-ep-" + ep)
+                                        .put("postId", "post-cd")
+                                        .put("se", 1)
+                                        .put("ep", ep)
+                                        .put("resolution", quality)
+                                        .put("size", "824720")
+                                        .put("resourceLink", "https://macdn.aoneroom.com/other/2026/10/10/80da52722ee7de7a4303290af6783424.mp4"));
+                            }
+                            JSONObject data = new JSONObject().put("subjectId", "campus-drivers")
+                                    .put("releaseDate", "2020-05-12")
+                                    .put("subjectType", 2).put("resolution", quality).put("list", eps);
+                            return json(request, new JSONObject().put("code", 0).put("data", data).toString());
+                        }
                         if ("series-search".equals(request.url().queryParameter("subjectId"))) {
                             JSONObject row = new JSONObject().put("resourceId", "episode-r720").put("resolution", quality)
                                     .put("size", 1).put("resourceLink", DownloadResourceMetadataTest.NOTICE);
@@ -371,5 +388,68 @@ public class DownloadTransportTest {
         assertEquals(-1, HttpByteRange.totalFromContentRange("bytes garbage/100"));
         assertEquals(-1, HttpByteRange.totalFromContentRange("bytes 0-100/100"));
         assertEquals(100, HttpByteRange.totalFromContentRange("bytes 0-0/100"));
+    }
+
+    @Test public void seriesResourceListWithPlaceholderUrlsProbesDashSizesSoEpisodesNeverShowZeroBytes() throws Exception {
+        Request resourceRequest = new Request.Builder()
+                .url("https://api.example.test/wefeed-mobile-bff/subject-api/resource?subjectId=campus-drivers&resolution=480&se=1&epFrom=1&epTo=6")
+                .build();
+        JSONArray list;
+        try (Response response = api.newCall(resourceRequest).execute()) {
+            list = new JSONObject(response.body().string()).getJSONObject("data").getJSONArray("list");
+        }
+        assertEquals(6, list.length());
+        for (int i = 0; i < 6; i++) {
+            JSONObject epRow = list.getJSONObject(i);
+            long size = epRow.getLong("size");
+            assertTrue("Episode " + (i + 1) + " must probe real DASH length instead of 0.0B or 824720B placeholder, got " + size,
+                    size > 10000 && size != 824720L);
+            String url = epRow.getString("resourceLink");
+            assertTrue(url.startsWith("http://127.0.0.1:"));
+            assertTrue(url.contains("&se=1&ep=" + (i + 1) + "&res=480&"));
+            if (i == 0) {
+                byte[] downloaded = get(url, "bytes=0-");
+                assertEquals(size, downloaded.length);
+                assertEquals("ftyp", new String(downloaded, 4, 4, StandardCharsets.ISO_8859_1));
+            }
+        }
+    }
+
+    @Test public void seriesEpisodeQualityMissingFromDashFallsBackToDirectMp4Origin() throws Exception {
+        final long virtualLength = 6_000_000L;
+        final byte[] headerBytes = new byte[4096];
+        System.arraycopy("ftypisom".getBytes(StandardCharsets.ISO_8859_1), 0, headerBytes, 4, 8);
+        OkHttpClient hybridDownloader = downloader(new Interceptor() {
+            @Override public Response intercept(Chain chain) throws IOException {
+                Request req = chain.request();
+                assertEquals("bcdn.hakunaymatata.com", req.url().host());
+                if ("HEAD".equals(req.method())) {
+                    return response(req, 200, new byte[0]).newBuilder().header("Content-Length", String.valueOf(virtualLength)).build();
+                }
+                HttpByteRange range = HttpByteRange.parse(req.header("Range"), virtualLength, false);
+                if (range == null) return response(req, 416, new byte[0]);
+                int len = (int) range.length();
+                byte[] slice = new byte[len];
+                if (range.start < headerBytes.length) {
+                    int copy = (int) Math.min(headerBytes.length - range.start, len);
+                    System.arraycopy(headerBytes, (int) range.start, slice, 0, copy);
+                }
+                Response.Builder rb = response(req, range.partial ? 206 : 200, slice).newBuilder();
+                if (range.partial) rb.header("Content-Range", range.contentRange());
+                return rb.build();
+            }
+        });
+        String directOrigin = "https://bcdn.hakunaymatata.com/bt/8a959a5905c5260e9b49ace9fcaa3452.mp4?sign=ok";
+        String streamUrl = DashServer.buildUrl("campus-drivers-1", 1, 1, 360, virtualLength, directOrigin);
+        try (Response head = hybridDownloader.newCall(new Request.Builder().url(streamUrl).head().build()).execute()) {
+            assertEquals(200, head.code());
+            assertEquals(virtualLength, head.body().contentLength());
+        }
+        try (Response get = hybridDownloader.newCall(new Request.Builder().url(streamUrl).header("Range", "bytes=0-4095").build()).execute()) {
+            assertEquals(206, get.code());
+            byte[] got = get.body().bytes();
+            assertEquals(4096, got.length);
+            assertEquals("ftyp", new String(got, 4, 4, StandardCharsets.ISO_8859_1));
+        }
     }
 }

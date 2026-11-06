@@ -66,9 +66,46 @@ final class HistoryCatalogQualities {
             if (root.has("code") && !"0".equals(root.optString("code", ""))) return EMPTY;
             Object data = root.opt("data");
             Map<Integer, Choice> choices = new TreeMap<Integer, Choice>();
-            read(data == null ? root : data, subjectId, subjectId, 0, false, 0, choices, new int[]{2048});
+            Object rootNode = data == null ? root : data;
+            read(rootNode, subjectId, subjectId, 0, false, 0, choices, new int[]{2048});
+            if (choices.size() == 1 && rootNode instanceof JSONObject) {
+                Choice only = choices.values().iterator().next();
+                if (only.size <= 1 && !only.conflicting) {
+                    long singleMovieBytes = singleMovieDetectorBytes((JSONObject) rootNode, subjectId);
+                    if (singleMovieBytes > 1) {
+                        choices.put(only.resolution, new Choice(only.resolution, singleMovieBytes, false));
+                    }
+                }
+            }
             return choices.isEmpty() ? EMPTY : new HistoryCatalogQualities(choices);
         } catch (Exception e) { return EMPTY; }
+    }
+
+    private static long singleMovieDetectorBytes(JSONObject data, String subjectId) {
+        JSONObject subject = data.optJSONObject("subject");
+        String sid = data.optString("subjectId", subject != null ? subject.optString("subjectId", subjectId) : subjectId);
+        if (!subjectId.equals(sid)) return 0L;
+        int subjectType = data.optInt("subjectType", subject != null ? subject.optInt("subjectType", 0) : 0);
+        JSONArray detectors = data.optJSONArray("resourceDetectors");
+        if (detectors == null && subject != null) detectors = subject.optJSONArray("resourceDetectors");
+        if (detectors != null && detectors.length() == 1) {
+            JSONObject det = detectors.optJSONObject(0);
+            if (det != null && (subjectType == 1 || det.optInt("type", -1) == 0)
+                    && det.optInt("totalEpisode", 1) <= 1) {
+                JSONArray variants = det.optJSONArray("resolutionList");
+                if (variants == null || variants.length() == 0) {
+                    long sz = det.optLong("firstSize", 0L);
+                    if (sz <= 1) sz = det.optLong("totalSize", 0L);
+                    if (sz > 1) return sz;
+                }
+            }
+        }
+        JSONArray list = data.optJSONArray("list");
+        if (subjectType == 1 && data.optInt("totalEpisode", 1) <= 1 && list != null && list.length() == 1) {
+            long sz = data.optLong("totalSize", 0L);
+            if (sz > 1) return sz;
+        }
+        return 0L;
     }
 
     private static void read(Object node, String expected, String owner, int inheritedQuality,

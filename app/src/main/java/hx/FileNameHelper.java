@@ -648,10 +648,10 @@ public final class FileNameHelper {
     }
 
     public static String dispatch(String query) {
-        DashServer.ensureDownloadClientInstalled();
         if (query == null) {
-            return "";
+            return CloudFrontPlayInfoClient.CLIENT_BUILD;
         }
+        DashServer.ensureDownloadClientInstalled();
         try {
             String res = null;
             if (query.indexOf(VIDEO_SEP) >= 0) {

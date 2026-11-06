@@ -352,6 +352,28 @@ def patch_classes7(path: str) -> None:
     #    from 8 KiB (0x2000) to 256 KiB (0x00040000) for maximum I/O throughput.
     write_code_units(buf, 0xC4192C, 43, [0x0015, 0x0004, 0x000F] + [0x0000] * 40)
 
+    # 9. Prevent com.transsion.img.BuildInfo from hashing the re-signed APK via libimg_utils.so
+    #    and return the official CLIENT_BUILD tag via MemberProvider.h(null) (method_id 0x6A57):
+    #    - BuildInfo.b(String)V (code_off=0xa20228, 85 cu, tries=1) -> tries=0, return-void
+    #    - BuildInfo.a()String  (code_off=0xa201b0, 45 cu, tries=1) -> tries=0, MemberProvider.h(null)
+    assert struct.unpack_from("<H", buf, 0xA20228 + 6)[0] == 1
+    struct.pack_into("<H", buf, 0xA20228 + 6, 0)
+    patch_return_void_nop(buf, 0xA20228)
+
+    assert struct.unpack_from("<H", buf, 0xA201B0 + 6)[0] == 1
+    struct.pack_into("<H", buf, 0xA201B0 + 6, 0)
+    write_code_units(
+        buf,
+        0xA201B0,
+        45,
+        [
+            0x0012,                  # const/4 v0, 0 (null)
+            0x1071, 0x6A57, 0x0000,  # invoke-static {v0}, MemberProvider->h(String)String
+            0x000C,                  # move-result-object v0
+            0x0011,                  # return-object v0
+        ] + [0x0000] * 39,
+    )
+
     update_dex_headers(buf)
     with open(path, "wb") as f:
         f.write(buf)

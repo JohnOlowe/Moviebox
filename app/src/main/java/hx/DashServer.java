@@ -139,14 +139,30 @@ public final class DashServer {
     }
 
     public static long probeExactLength(String subjectId, int se, int ep, int resolution) {
+        return probeExactLength(subjectId, se, ep, resolution, null, 0L);
+    }
+
+    public static long probeExactLength(String subjectId, int se, int ep, int resolution,
+                                        String origin, long originSize) {
         try {
             String cleanSid = CloudFrontPlayInfoClient.stripRankSuffix(subjectId);
             if (cleanSid == null || cleanSid.isEmpty() || cleanSid.startsWith("ported_")) {
                 return 0L;
             }
             if (resolution <= 0 || se < 0 || ep < 0) return 0L;
-            DashFile file = getOrOpen(cleanSid, se, ep, resolution);
-            return file != null && file.length > 0 ? file.length : 0L;
+            long known = knownLength(cleanSid, se, ep, resolution);
+            if (known > 1) return known;
+            try {
+                DashFile file = getOrOpen(cleanSid, se, ep, resolution);
+                if (file != null && file.length > 1) return file.length;
+            } catch (Throwable dashErr) {
+                String unwrapped = unwrapOrigin(origin);
+                if (unwrapped != null && !unwrapped.isEmpty() && !isPlaceholderUrl(unwrapped)) {
+                    long probed = probeOriginSize(unwrapped, originSize);
+                    if (probed > 1) return probed;
+                }
+            }
+            return 0L;
         } catch (Throwable t) {
             return 0L;
         }
@@ -254,7 +270,7 @@ public final class DashServer {
         try {
             file = getOrOpen(subjectId, se, ep, res);
         } catch (Throwable dashErr) {
-            long probed = probeOriginSize(origin, originSize);
+            long probed = probeOriginSizeViaChain(chain, origin, originSize);
             if (probed > 1) {
                 if (isHead) return createEmptyResponse(req, 200, "OK", probed);
                 HttpByteRange wanted = HttpByteRange.parse(rangeHeader, probed, false);
@@ -634,6 +650,26 @@ public final class DashServer {
         try {
             Log.e(TAG, msg, t);
         } catch (Throwable ignored) {}
+    }
+
+    private static long probeOriginSizeViaChain(Interceptor.Chain chain, String origin, long originSize) {
+        if (origin == null || origin.isEmpty() || isPlaceholderUrl(origin)) return -1;
+        if (chain == null) return probeOriginSize(origin, originSize);
+        try {
+            Response headResp = probeRemote(chain, new Request.Builder().url(origin)
+                    .header("Accept-Encoding", "identity").head().build());
+            try {
+                if (headResp.code() != 200) return -1;
+                ResponseBody body = headResp.body();
+                long actual = body != null ? body.contentLength() : parseLongOr(headResp.header("Content-Length"), -1);
+                if (actual < MIN_VALID_VIDEO_BYTES) return -1;
+                return (originSize <= 0 || actual * 2 >= originSize) ? actual : -1;
+            } finally {
+                headResp.close();
+            }
+        } catch (Throwable t) {
+            return -1;
+        }
     }
 
     private static long probeOriginSize(String origin, long originSize) {

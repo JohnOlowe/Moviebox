@@ -50,6 +50,7 @@ public class HistoryMatcherTest {
     private volatile CountDownLatch entered, release;
     private volatile boolean searchFail, emptySearch, detailWithoutQualities, resourceFail, v2Fail, v1Fail;
     private volatile boolean singleQualityWithoutSize;
+    private volatile boolean purpleHeartsSecondHitShape;
     private volatile String searchResponseOverride;
     private OkHttpClient client;
     private Method patch;
@@ -127,6 +128,21 @@ public class HistoryMatcherTest {
                     }
                     if (path.endsWith("/get")) {
                         detailCalls.incrementAndGet();
+                        if (purpleHeartsSecondHitShape) {
+                            JSONObject subject = new JSONObject().put("subjectId", SID).put("title", "Purple Hearts")
+                                    .put("subjectType", 1).put("releaseDate", "2022-07-29")
+                                    .put("resolutions", new JSONArray().put(new JSONObject().put("resolution", 1080).put("epNum", 1)));
+                            JSONObject detector = new JSONObject().put("type", 0).put("postId", "1653520877185106576")
+                                    .put("subjectId", SID).put("totalEpisode", 1)
+                                    .put("totalSize", "1580496280").put("firstSize", "1580496280")
+                                    .put("resourceId", "1514605225888339040")
+                                    .put("resourceLink", "https://www.extto.com//93a63b5bdc51319e5700545440ec00ee/Purple Hearts-en-1080P-h265")
+                                    .put("downloadUrl", "https://bcdn.hakunaymatata.com/resource/h265/47eaecd34e24f17d9ab19ff5011eb3ff.mp4?sign=abc")
+                                    .put("resolutionList", new JSONArray());
+                            JSONObject data = new JSONObject().put("subject", subject)
+                                    .put("resourceDetectors", new JSONArray().put(detector));
+                            return json(request, 200, new JSONObject().put("code", 0).put("data", data).toString());
+                        }
                         if (singleQualityWithoutSize) {
                             JSONObject data = new JSONObject().put("subject", new JSONObject().put("subjectId", SID)
                                     .put("title", TITLE).put("subjectType", 1))
@@ -137,8 +153,29 @@ public class HistoryMatcherTest {
                     }
                     if (path.endsWith("/resource")) {
                         resourceCalls.incrementAndGet();
+                        // Live MovieBox /subject-api/resource rejects perPage > 20 or range > 20 with HTTP 400 "exceed limit".
+                        String perPageParam = request.url().queryParameter("perPage");
+                        if (perPageParam != null && Integer.parseInt(perPageParam) > 20) {
+                            return json(request, 400, "{\"code\":400,\"message\":\"exceed limit\"}");
+                        }
+                        String startParam = request.url().queryParameter("startPosition");
+                        String endParam = request.url().queryParameter("endPosition");
+                        if (startParam != null && endParam != null
+                                && (Integer.parseInt(endParam) - Integer.parseInt(startParam) + 1) > 20) {
+                            return json(request, 400, "{\"code\":400,\"message\":\"exceed limit\"}");
+                        }
                         // Reproduce the reported mismatch: quality=0 discovery fails, despite the detail card's choices.
                         if (resourceFail || "0".equals(request.url().queryParameter("resolution"))) return json(request, 400, "{\"code\":400}");
+                        if (purpleHeartsSecondHitShape) {
+                            JSONObject phRes = new JSONObject().put("resourceId", "1514605225888339040")
+                                    .put("postId", "1653520877185106576").put("se", 0).put("ep", 0)
+                                    .put("resolution", 1080).put("size", "1580496280")
+                                    .put("resourceLink", "https://bcdn.hakunaymatata.com/resource/h265/47eaecd34e24f17d9ab19ff5011eb3ff.mp4?sign=abc");
+                            return json(request, 200, new JSONObject().put("code", 0).put("data", new JSONObject()
+                                    .put("subjectId", SID).put("subjectType", 1).put("totalEpisode", 1).put("totalSize", "1580496280")
+                                    .put("list", new JSONArray().put(phRes))
+                                    .put("pager", new JSONObject().put("hasMore", false))).toString());
+                        }
                         JSONObject singleMovieResource = resource(720, 721000000L)
                                 .put("resourceLink", "https://cdn.example.test/full-movie.mp4");
                         JSONArray catalogResources = singleQualityWithoutSize
@@ -189,6 +226,21 @@ public class HistoryMatcherTest {
         assertEquals(1, detailCalls.get()); assertEquals(1, resourceCalls.get());
         HistoryMatcherCatalog.enrich(candidate, false);
         assertEquals(1, resourceCalls.get());
+    }
+
+    @Test public void purpleHeartsSecondHitSingleQualityShowsFormattedByteSizeAndSyncs() throws Exception {
+        purpleHeartsSecondHitShape = true;
+        DownloadHistoryManager.CandidateSubject candidate = candidate();
+        candidate.title = "Purple Hearts";
+        HistoryMatcherCatalog.enrich(candidate, false);
+        assertEquals(1, candidate.catalogQualities.choices().size());
+        assertEquals(1580496280L, candidate.catalogQualities.get(1080).size);
+        assertEquals("1080P: " + DownloadHistoryManager.formatBytes(1580496280L), candidate.resolutionSummary);
+        HistoryResources.Page cached = HistoryMatcherCatalog.cachedMovieResources(SID, 1080);
+        assertNotNull(cached);
+        assertEquals(1, cached.resources.size());
+        assertEquals("1514605225888339040", cached.resources.get(0).resourceId);
+        assertEquals(1580496280L, cached.resources.get(0).size);
     }
 
     @Test public void displayed480And720ChoicesAreReusableWithoutASecondRequest() {
