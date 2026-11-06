@@ -340,7 +340,7 @@ public final class AppPatch {
             }
             int routed = subjectId.isEmpty() ? 0 : DownloadResourceMetadata.rewriteResources(
                     data, subjectId, quality, season, episode, DOWNLOAD_ROUTES);
-            routed += rewriteSubjectDetectorsObject(data, subjectId);
+            routed += rewriteSubjectDetectorsObject(data, subjectId, season, episode);
             logI("resource list " + subjectId + ": routed " + routed + " items");
             return routed > 0 ? root.toString() : body;
         } catch (Throwable t) {
@@ -364,30 +364,35 @@ public final class AppPatch {
             JSONObject root = new JSONObject(body);
             Object data = root.opt("data");
             if (data == null) return body;
-            int routed = rewriteDetectorsAny(data, defaultSubjectId != null ? defaultSubjectId : "");
+            int season = req != null ? parseIntOr(req.url().queryParameter("se"), -1) : -1;
+            int episode = req != null ? parseIntOr(req.url().queryParameter("ep"), -1) : -1;
+            int routed = rewriteDetectorsAny(data, defaultSubjectId != null ? defaultSubjectId : "", season, episode);
             return routed > 0 ? root.toString() : body;
         } catch (Throwable t) {
             return body;
         }
     }
 
-    private static int rewriteDetectorsAny(Object node, String fallbackSubjectId) throws Exception {
+    private static int rewriteDetectorsAny(Object node, String fallbackSubjectId, int inheritedSe, int inheritedEp) throws Exception {
         if (node instanceof JSONObject) {
-            return rewriteSubjectDetectorsObject((JSONObject) node, fallbackSubjectId);
+            return rewriteSubjectDetectorsObject((JSONObject) node, fallbackSubjectId, inheritedSe, inheritedEp);
         } else if (node instanceof JSONArray) {
             JSONArray arr = (JSONArray) node;
             int total = 0;
             for (int i = 0; i < arr.length(); i++) {
-                total += rewriteDetectorsAny(arr.opt(i), fallbackSubjectId);
+                total += rewriteDetectorsAny(arr.opt(i), fallbackSubjectId, inheritedSe, inheritedEp);
             }
             return total;
         }
         return 0;
     }
 
-    private static int rewriteSubjectDetectorsObject(JSONObject obj, String fallbackSubjectId) throws Exception {
+    private static int rewriteSubjectDetectorsObject(JSONObject obj, String fallbackSubjectId,
+                                                      int inheritedSe, int inheritedEp) throws Exception {
         int total = 0;
         String subjectId = obj.optString("subjectId", fallbackSubjectId);
+        int objectSe = obj.has("se") ? obj.optInt("se", inheritedSe) : inheritedSe;
+        int objectEp = obj.has("ep") ? obj.optInt("ep", inheritedEp) : inheritedEp;
 
         JSONObject trailer = obj.optJSONObject("trailer");
         if (trailer != null) {
@@ -422,8 +427,10 @@ public final class AppPatch {
                 long defaultSize = det.optLong("firstSize", 0L);
                 String selectedId = det.optString("resourceId", "");
                 int kind = obj.optInt("subjectType", DownloadResourceMetadata.subjectType(subjectId));
-                int se = det.optInt("se", kind == 1 || det.optInt("type", -1) == 0 ? 0 : -1);
-                int ep = det.optInt("ep", kind == 1 || det.optInt("type", -1) == 0 ? 0 : -1);
+                int fallbackSe = objectSe >= 0 ? objectSe : kind == 1 || det.optInt("type", -1) == 0 ? 0 : -1;
+                int fallbackEp = objectEp >= 0 ? objectEp : kind == 1 || det.optInt("type", -1) == 0 ? 0 : -1;
+                int se = det.optInt("se", fallbackSe);
+                int ep = det.optInt("ep", fallbackEp);
                 if (resList != null) {
                     for (int j = 0; j < resList.length(); j++) {
                         JSONObject r = resList.optJSONObject(j);
@@ -455,7 +462,7 @@ public final class AppPatch {
                 if ("resourceDetectors".equals(key)) continue;
                 Object child = obj.opt(key);
                 if (child instanceof JSONObject || child instanceof JSONArray) {
-                    total += rewriteDetectorsAny(child, subjectId);
+                    total += rewriteDetectorsAny(child, subjectId, objectSe, objectEp);
                 }
             }
         }

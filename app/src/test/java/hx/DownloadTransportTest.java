@@ -113,9 +113,19 @@ public class DownloadTransportTest {
                 Request request = chain.request(); apiRequests.add(request);
                 try {
                     String path = request.url().encodedPath();
-                    if (path.endsWith("/get")) return json(request, detail(2));
+                    if (path.endsWith("/get")) {
+                        return json(request, "series-search".equals(request.url().queryParameter("subjectId"))
+                                ? seriesDetail() : detail(2));
+                    }
                     if (path.endsWith("/resource")) {
                         int quality = Integer.parseInt(request.url().queryParameter("resolution"));
+                        if ("series-search".equals(request.url().queryParameter("subjectId"))) {
+                            JSONObject row = new JSONObject().put("resourceId", "episode-r720").put("resolution", quality)
+                                    .put("size", 1).put("resourceLink", DownloadResourceMetadataTest.NOTICE);
+                            JSONObject data = new JSONObject().put("subjectId", "series-search").put("subjectType", 2)
+                                    .put("resolution", quality).put("list", new JSONArray().put(row));
+                            return json(request, new JSONObject().put("code", 0).put("data", data).toString());
+                        }
                         JSONObject data = DownloadResourceMetadataTest.popup().put("resolution", quality);
                         data.getJSONArray("list").getJSONObject(0).put("resourceId", "r" + quality);
                         return json(request, new JSONObject().put("code", 0).put("data", data).toString());
@@ -142,6 +152,19 @@ public class DownloadTransportTest {
         for (OkHttpClient client : clients) { client.connectionPool().evictAll(); client.dispatcher().executorService().shutdownNow(); }
         assertEquals("Every fallback URL attempt must be blocked by the test transport", expectedBlockedFallbacks, forbidden.get());
         assertFalse(PlayInfoRequestGuard.shouldBypass(null));
+    }
+
+    private String seriesDetail() throws Exception {
+        JSONObject variant = new JSONObject().put("resourceId", "episode-r720").put("resolution", 720)
+                .put("size", 700005).put("resourceLink", DownloadResourceMetadataTest.NOTICE);
+        JSONObject detector = new JSONObject().put("type", 1).put("resourceId", "episode-r720")
+                .put("resolution", 720).put("firstSize", 700005).put("resourceLink", DownloadResourceMetadataTest.NOTICE)
+                .put("resolutionList", new JSONArray().put(variant));
+        JSONObject episode = new JSONObject().put("ep", 4).put("resourceDetectors", new JSONArray().put(detector));
+        JSONObject season = new JSONObject().put("se", 2).put("episodes", new JSONArray().put(episode));
+        return new JSONObject().put("code", 0).put("data", new JSONObject().put("subjectId", "series-search")
+                .put("subjectType", 2).put("title", "Fixture Series").put("releaseDate", "2020-01-01")
+                .put("seasons", new JSONArray().put(season))).toString();
     }
 
     private String detail(long duration) throws Exception {
@@ -195,6 +218,40 @@ public class DownloadTransportTest {
             assertEquals(length, bytes.length); assertTrue(length < previous); previous = length;
             assertEquals("ftyp", new String(bytes, 4, 4, StandardCharsets.ISO_8859_1));
             Path out = Paths.get("/tmp/moviebox-build/test-download-" + quality + ".mp4"); Files.createDirectories(out.getParent()); Files.write(out, bytes);
+        }
+    }
+
+    @Test public void normalSearchEpisodeResourceKeepsItsSizeAndDownloadsTheSelectedEpisode() throws Exception {
+        Request detailRequest = new Request.Builder().url("https://api.example.test/wefeed-mobile-bff/subject-api/get?subjectId=series-search").build();
+        try (Response response = api.newCall(detailRequest).execute()) {
+            JSONObject root = new JSONObject(response.body().string());
+            JSONObject variant = root.getJSONObject("data").getJSONArray("seasons").getJSONObject(0)
+                    .getJSONArray("episodes").getJSONObject(0).getJSONArray("resourceDetectors")
+                    .getJSONObject(0).getJSONArray("resolutionList").getJSONObject(0);
+            assertEquals(700005, variant.getLong("size"));
+            assertEquals(2, variant.getInt("se")); assertEquals(4, variant.getInt("ep"));
+        }
+
+        String url;
+        Request resourceRequest = new Request.Builder().url("https://api.example.test/wefeed-mobile-bff/subject-api/resource?subjectId=series-search&resolution=720").build();
+        try (Response response = api.newCall(resourceRequest).execute()) {
+            JSONObject row = new JSONObject(response.body().string()).getJSONObject("data").getJSONArray("list").getJSONObject(0);
+            assertEquals(700005, row.getLong("size"));
+            assertEquals(2, row.getInt("se")); assertEquals(4, row.getInt("ep"));
+            url = row.getString("resourceLink");
+            assertTrue(url.startsWith("http://127.0.0.1:"));
+            assertTrue(url.contains("&se=2&ep=4&res=720&size=700005&"));
+        }
+
+        long length;
+        try (Response response = downloads.newCall(new Request.Builder().url(url).head().build()).execute()) {
+            assertEquals(200, response.code()); length = response.body().contentLength(); assertTrue(length > 10000);
+        }
+        byte[] downloaded = get(url, "bytes=0-");
+        assertEquals(length, downloaded.length);
+        assertEquals("ftyp", new String(downloaded, 4, 4, StandardCharsets.ISO_8859_1));
+        for (Request request : apiRequests) if (request.url().encodedPath().contains("/play-info")) {
+            assertEquals("2", request.url().queryParameter("se")); assertEquals("4", request.url().queryParameter("ep"));
         }
     }
 

@@ -40,21 +40,25 @@ final class DownloadResourceMetadata {
         try {
             JSONObject root = new JSONObject(raw);
             if (root.has("code") && !"0".equals(root.optString("code", ""))) return;
-            observe(root.opt("data") == null ? root : root.opt("data"), text(fallbackSubjectId), 0, 0, new int[]{2048});
+            observe(root.opt("data") == null ? root : root.opt("data"), text(fallbackSubjectId), 0, -1, -1, 0, new int[]{2048});
         } catch (Exception ignored) { /* Incomplete catalog data is not evidence. */ }
     }
 
-    private static void observe(Object node, String parentId, int parentType, int depth, int[] budget) throws Exception {
+    private static void observe(Object node, String parentId, int parentType, int parentSe, int parentEp,
+                                int depth, int[] budget) throws Exception {
         if (depth > 12 || --budget[0] < 0) return;
         if (node instanceof JSONArray) {
             JSONArray array = (JSONArray) node;
-            for (int i = 0; i < array.length() && budget[0] > 0; i++) observe(array.opt(i), parentId, parentType, depth + 1, budget);
+            for (int i = 0; i < array.length() && budget[0] > 0; i++)
+                observe(array.opt(i), parentId, parentType, parentSe, parentEp, depth + 1, budget);
             return;
         }
         if (!(node instanceof JSONObject)) return;
         JSONObject object = (JSONObject) node;
         String sid = object.optString("subjectId", parentId);
         int type = object.optInt("subjectType", parentType);
+        int se = object.has("se") ? object.optInt("se", parentSe) : parentSe;
+        int ep = object.has("ep") ? object.optInt("ep", parentEp) : parentEp;
         JSONArray detectors = object.optJSONArray("resourceDetectors");
         if (!sid.isEmpty() && detectors != null) {
             Subject info = new Subject();
@@ -75,9 +79,11 @@ final class DownloadResourceMetadata {
                 if (detector == null) continue;
                 // Detector type is 0=movie / 1=series, unlike subjectType's 1 / 2.
                 int kind = info.type > 0 ? info.type : detector.has("type") ? detector.optInt("type", -2) + 1 : 0;
+                int detectorSe = detector.has("se") ? detector.optInt("se", se) : se;
+                int detectorEp = detector.has("ep") ? detector.optInt("ep", ep) : ep;
                 JSONArray variants = detector.optJSONArray("resolutionList");
                 if (variants != null) for (int j = 0; j < variants.length(); j++) {
-                    remember(sid, kind, variants.optJSONObject(j));
+                    remember(sid, kind, variants.optJSONObject(j), detectorSe, detectorEp);
                 }
             }
         }
@@ -85,17 +91,18 @@ final class DownloadResourceMetadata {
         if (names == null) return;
         for (int i = 0; i < names.length() && budget[0] > 0; i++) {
             String name = names.optString(i, "");
-            if (!"resourceDetectors".equals(name)) observe(object.opt(name), sid, type, depth + 1, budget);
+            if (!"resourceDetectors".equals(name))
+                observe(object.opt(name), sid, type, se, ep, depth + 1, budget);
         }
     }
 
-    private static synchronized void remember(String sid, int type, JSONObject item) {
+    private static synchronized void remember(String sid, int type, JSONObject item, int inheritedSe, int inheritedEp) {
         if (item == null || !sid.equals(item.optString("subjectId", sid))) return;
         Entry entry = new Entry();
         entry.quality = item.optInt("resolution", 0);
         entry.size = item.optLong("size", 0);
-        entry.se = item.optInt("se", type == 1 ? 0 : -1);
-        entry.ep = item.optInt("ep", type == 1 ? 0 : -1);
+        entry.se = item.has("se") ? item.optInt("se", inheritedSe) : inheritedSe >= 0 ? inheritedSe : type == 1 ? 0 : -1;
+        entry.ep = item.has("ep") ? item.optInt("ep", inheritedEp) : inheritedEp >= 0 ? inheritedEp : type == 1 ? 0 : -1;
         entry.id = item.optString("resourceId", "");
         entry.origin = DashServer.unwrapOrigin(link(item));
         if (entry.quality <= 0 || entry.size <= 1 || entry.se < 0 || entry.ep < 0

@@ -106,6 +106,37 @@ public class DownloadResourceMetadataTest {
         assertEquals(0, DownloadResourceMetadata.expectedDuration("series"));
     }
 
+    @Test public void normalSeriesSearchInheritsEpisodeCoordinatesForCatalogSizeAndDownloadRoute() throws Exception {
+        DownloadResourceMetadata.clear();
+        JSONObject detector = new JSONObject().put("type", 1).put("resourceId", "episode-r720")
+                .put("resolution", 720).put("firstSize", 700005).put("resourceLink", NOTICE)
+                .put("resolutionList", new JSONArray().put(new JSONObject().put("resourceId", "episode-r720")
+                        .put("resolution", 720).put("size", 700005).put("resourceLink", NOTICE)));
+        JSONObject episode = new JSONObject().put("ep", 4).put("resourceDetectors", new JSONArray().put(detector));
+        JSONObject season = new JSONObject().put("se", 2).put("episodes", new JSONArray().put(episode));
+        JSONObject searchDetail = new JSONObject().put("code", 0).put("data", new JSONObject()
+                .put("subjectId", "series-search").put("subjectType", 2).put("seasons", new JSONArray().put(season)));
+
+        JSONObject rewritten = new JSONObject(AppPatch.rewriteSubjectResponse(searchDetail.toString()));
+        JSONObject rewrittenEpisode = rewritten.getJSONObject("data").getJSONArray("seasons")
+                .getJSONObject(0).getJSONArray("episodes").getJSONObject(0);
+        JSONObject rewrittenVariant = rewrittenEpisode.getJSONArray("resourceDetectors").getJSONObject(0)
+                .getJSONArray("resolutionList").getJSONObject(0);
+        assertEquals(700005, rewrittenVariant.getLong("size"));
+        assertEquals(2, rewrittenVariant.getInt("se")); assertEquals(4, rewrittenVariant.getInt("ep"));
+        assertEquals("https://cdn.example.test/notice.mp4", DashServer.unwrapOrigin(rewrittenVariant.getString("resourceLink")));
+
+        JSONObject resource = new JSONObject().put("subjectId", "series-search").put("subjectType", 2)
+                .put("list", new JSONArray().put(new JSONObject().put("resourceId", "episode-r720")
+                        .put("resolution", 720).put("size", 1).put("resourceLink", NOTICE)));
+        DownloadResourceMetadata.rewriteResources(resource, "series-search", 720, -1, -1, routes);
+        JSONObject routed = resource.getJSONArray("list").getJSONObject(0);
+        assertEquals(700005, routed.getLong("size"));
+        assertEquals(2, routed.getInt("se")); assertEquals(4, routed.getInt("ep"));
+        assertTrue(routed.getString("resourceLink").contains("&se=2&ep=4&res=720&size=700005&"));
+        assertEquals("https://cdn.example.test/notice.mp4", DashServer.unwrapOrigin(routed.getString("resourceLink")));
+    }
+
     @Test public void seriesAverageAndUnknownEpisodeAreNotInventedAsMovieSizes() throws Exception {
         JSONArray rows = new JSONArray().put(row(1080, 50000000, NOTICE).put("averageSize", 50000000));
         DownloadResourceMetadata.observeSubject(detail("series", 2, rows, 90000), "series");
