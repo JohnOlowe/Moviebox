@@ -1738,6 +1738,11 @@ public final class DownloadHistoryManager {
                 CloudFrontPlayInfoClient.ensureSubjectMetadata(cleanSid);
                 if (isSeries) {
                     CloudFrontPlayInfoClient.fetchSubjectResourceJson(cleanSid, se, ep);
+                } else {
+                    String movieStem = FileNameHelper.formatVideoFileName(
+                            false, 0, 0, 0, res, cleanSid,
+                            bean.getSubjectName(), bean.getName(), bean.getReleaseDate(), bean.getResourceId());
+                    SynopsisManager.onMovieDownloadFileNameResolved(getAppContext(), cleanSid, movieStem);
                 }
             }
 

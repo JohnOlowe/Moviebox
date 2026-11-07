@@ -18265,6 +18265,7 @@
     <public type="string" name="APKTOOL_DUMMY_611" id="0x7f120611" />
     <public type="string" name="APKTOOL_DUMMY_675" id="0x7f120675" />
     <public type="string" name="APKTOOL_DUMMY_9f9" id="0x7f1209f9" />
+    <public type="string" name="hx_advanced_settings" id="0x7f120af5" />
     <public type="style" name="ActionSheetDialogLeft" id="0x7f130000" />
     <public type="style" name="ActionSheetDialogRight" id="0x7f130001" />
     <public type="style" name="ActivityTranslucent" id="0x7f130002" />

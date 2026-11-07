@@ -28,6 +28,10 @@ final class HistoryNativeSearch {
     private HistoryNativeSearch() {}
 
     static Attempt search(String query, int type, boolean v2, HistoryMatcherRequests.Budget budget) {
+        return search(query, type, v2, 1, budget);
+    }
+
+    static Attempt search(String query, int type, boolean v2, int page, HistoryMatcherRequests.Budget budget) {
         String route = v2 ? "Native search v2" : "Native search v1";
         OwnedCalls calls = null;
         boolean invoked = false;
@@ -57,7 +61,7 @@ final class HistoryNativeSearch {
             Object suspended = kotlin.coroutines.intrinsics.IntrinsicsKt.f();
             invoked = true;
             Object dto = await(search, api, new Object[]{v2 ? CloudFrontPlayInfoClient.getActiveHost()
-                    : CloudFrontPlayInfoClient.getActiveBaseUrlString(), HistoryMatcherRequests.searchBody(query, type, v2)},
+                    : CloudFrontPlayInfoClient.getActiveBaseUrlString(), HistoryMatcherRequests.searchBody(query, type, v2, page)},
                     suspended, budget);
             if (dto == null) {
                 if (!budget.operation.isCancelled()) budget.failure(route, "request did not finish");

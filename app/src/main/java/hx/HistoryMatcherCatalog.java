@@ -39,10 +39,18 @@ final class HistoryMatcherCatalog {
     private HistoryMatcherCatalog() {}
     private static String key(String sid) { return HistoryMatcherRequests.namespace() + "|" + sid; }
 
+    private static final java.util.regex.Pattern TRAILING_QUERY_YEAR =
+            java.util.regex.Pattern.compile("^(.*?)\\s*[\\(\\[]?(19\\d{2}|20\\d{2})[\\)\\]]?\\s*$");
+
     static SearchResult search(String query, int type, String fallback, HistoryMatcherRequests.Operation operation, boolean refresh) {
+        return search(query, type, type, fallback, operation, refresh);
+    }
+
+    static SearchResult search(String query, int type, int preferredSubjectType, String fallback,
+            HistoryMatcherRequests.Operation operation, boolean refresh) {
         String clean = query == null ? "" : query.trim();
         if (clean.isEmpty() || operation.isCancelled()) return new SearchResult(new ArrayList<DownloadHistoryManager.CandidateSubject>(), false, false);
-        String key = key("search:" + type + ":" + clean.toLowerCase(Locale.ROOT) + ":" + (fallback == null ? "" : fallback));
+        String key = key("search:" + type + ":" + preferredSubjectType + ":" + clean.toLowerCase(Locale.ROOT) + ":" + (fallback == null ? "" : fallback));
         if (refresh) SEARCH.invalidate(key);
         SearchResult cached = SEARCH.get(key);
         if (cached != null) return copy(cached, true);
@@ -50,29 +58,84 @@ final class HistoryMatcherCatalog {
         List<DownloadHistoryManager.CandidateSubject> out = new ArrayList<DownloadHistoryManager.CandidateSubject>();
         HashSet<String> ids = new HashSet<String>();
         boolean valid = false;
+
+        int queryYear = 0;
+        String yearStrippedTitle = "";
+        java.util.regex.Matcher ym = TRAILING_QUERY_YEAR.matcher(clean);
+        if (ym.matches()) {
+            String baseCandidate = ym.group(1) != null ? ym.group(1).trim() : "";
+            if (baseCandidate.length() >= 2) {
+                yearStrippedTitle = baseCandidate;
+                try { queryYear = Integer.parseInt(ym.group(2)); } catch (NumberFormatException ignored) {}
+            }
+        }
+
         List<String> queries = new ArrayList<String>(); queries.add(clean);
-        if (fallback != null && !fallback.trim().isEmpty() && !fallback.equalsIgnoreCase(clean)) queries.add(fallback.trim());
+        if (!yearStrippedTitle.isEmpty() && !containsIgnoreCase(queries, yearStrippedTitle)) {
+            queries.add(yearStrippedTitle);
+        }
+        if (fallback != null && !fallback.trim().isEmpty() && !containsIgnoreCase(queries, fallback.trim())) {
+            queries.add(fallback.trim());
+        }
         String simplified = DownloadHistoryManager.simplifySearchQuery(clean);
-        if (!simplified.isEmpty() && !queries.contains(simplified)) queries.add(simplified);
+        if (!simplified.isEmpty() && !containsIgnoreCase(queries, simplified)) queries.add(simplified);
+
         for (String keyword : queries) {
             for (int api = 0; api < 3 && budget.remainingMillis() > 0; api++) {
                 String route = api == 0 ? "Search v2" : api == 1 ? "Search v1" : "Search suggestions";
                 String raw = api == 2 ? HistoryMatcherRequests.suggest(keyword, budget)
-                        : HistoryMatcherRequests.search(keyword, type, api == 0, budget);
+                        : HistoryMatcherRequests.search(keyword, type, api == 0, 1, budget);
                 if (operation.isCancelled()) return new SearchResult(new ArrayList<DownloadHistoryManager.CandidateSubject>(), false, false);
+                boolean truncatedFirstPage = false;
                 if (validResponse(raw)) {
                     int before = out.size();
                     DownloadHistoryManager.parseSearchResponseInto(raw, out, ids);
                     boolean recognized = out.size() > before || searchEnvelope(raw) || HistoryMatchPolicy.pageState(raw) >= 0;
                     valid |= recognized;
                     if (!recognized) budget.failure(route, "unrecognized catalog response");
+                    truncatedFirstPage = (api == 0 || api == 1) && hasExplicitMorePages(raw);
                 } else if (raw != null) {
                     budget.failure(route, responseProblem(raw));
                 }
+
+                // When Search v2/v1 explicitly truncates a multi-hit title (e.g. "Countdown" where
+                // group[0].showMore == true and the 1968 NASA film sits on page 2), fetch follow-up pages.
+                if (truncatedFirstPage && budget.remainingMillis() > 0) {
+                    for (int page = 2; page <= 3 && budget.remainingMillis() > 0; page++) {
+                        String pageRaw = HistoryMatcherRequests.search(keyword, type, api == 0, page, budget);
+                        if (operation.isCancelled()) return new SearchResult(new ArrayList<DownloadHistoryManager.CandidateSubject>(), false, false);
+                        if (!validResponse(pageRaw)) break;
+                        int beforePage = out.size();
+                        DownloadHistoryManager.parseSearchResponseInto(pageRaw, out, ids);
+                        if (out.size() == beforePage || !hasExplicitMorePages(pageRaw)) break;
+                    }
+                    // Also supplement truncated Search v2 with Search v1 page 1 (perPage=20) when needed
+                    if (api == 0 && budget.remainingMillis() > 0) {
+                        int targetType = preferredSubjectType > 0 ? preferredSubjectType : type;
+                        String v1Raw = HistoryMatcherRequests.search(keyword, targetType, false, 1, budget);
+                        if (operation.isCancelled()) return new SearchResult(new ArrayList<DownloadHistoryManager.CandidateSubject>(), false, false);
+                        if (validResponse(v1Raw)) {
+                            DownloadHistoryManager.parseSearchResponseInto(v1Raw, out, ids);
+                        }
+                    }
+                }
+
                 if (!out.isEmpty()) break;
             }
-            if (!out.isEmpty() || budget.remainingMillis() <= 0) break;
+            if (!out.isEmpty()) {
+                // If user typed a year (e.g. "Countdown 1967") and the raw query missed a ±1 year match,
+                // keep going so the stripped title ("Countdown") also runs!
+                if (queryYear > 0 && keyword.equalsIgnoreCase(clean)
+                        && !hasNearYearMatch(out, yearStrippedTitle, queryYear)) {
+                    continue;
+                }
+                break;
+            }
+            if (budget.remainingMillis() <= 0) break;
         }
+
+        rankCandidates(out, clean, yearStrippedTitle, queryYear, preferredSubjectType);
+
         // Reuse observed normal-search data only as suggestions, never as exhaustive proof.
         String message = valid ? "" : budget.failureMessage();
         boolean recent = false;
@@ -84,6 +147,107 @@ final class HistoryMatcherCatalog {
         SearchResult result = new SearchResult(out, valid, false, message);
         if (!operation.isCancelled() && !recent && !out.isEmpty()) SEARCH.put(key, result);
         return copy(result, false);
+    }
+
+    private static boolean containsIgnoreCase(List<String> list, String value) {
+        for (int i = 0; i < list.size(); i++) {
+            if (list.get(i).equalsIgnoreCase(value)) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasExplicitMorePages(String raw) {
+        try {
+            JSONObject root = new JSONObject(raw);
+            JSONObject data = root.optJSONObject("data");
+            if (data == null) data = root;
+            org.json.JSONArray groups = data.optJSONArray("results");
+            if (groups != null) {
+                for (int i = 0; i < groups.length(); i++) {
+                    JSONObject g = groups.optJSONObject(i);
+                    if (g != null && Boolean.TRUE.equals(g.opt("showMore"))) {
+                        org.json.JSONArray subs = g.optJSONArray("subjects");
+                        String tab = g.optString("moreTabId", "");
+                        if ((subs != null && subs.length() >= 10) || "MovieTV".equalsIgnoreCase(tab)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            JSONObject pager = data.optJSONObject("pager");
+            if (pager != null) {
+                if (Boolean.TRUE.equals(pager.opt("hasMore"))) return true;
+                String next = pager.optString("nextPage", "");
+                if (!next.isEmpty() && !"1".equals(next) && !"0".equals(next)) {
+                    org.json.JSONArray items = data.optJSONArray("items");
+                    if (items != null && items.length() >= 10) return true;
+                }
+            }
+        } catch (Exception ignored) {}
+        return false;
+    }
+
+    private static boolean hasNearYearMatch(
+            List<DownloadHistoryManager.CandidateSubject> list,
+            String baseTitle,
+            int queryYear) {
+        String normBase = HistoryMatchPolicy.normalize(baseTitle);
+        for (int i = 0; i < list.size(); i++) {
+            DownloadHistoryManager.CandidateSubject c = list.get(i);
+            if (c == null) continue;
+            int cy = parseYearInt(c.getYear());
+            if (cy > 0 && Math.abs(cy - queryYear) <= 1) {
+                if (normBase.isEmpty() || normBase.equals(HistoryMatchPolicy.normalize(c.title))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static int parseYearInt(String yearStr) {
+        if (yearStr == null || yearStr.length() != 4) return 0;
+        try { return Integer.parseInt(yearStr); } catch (NumberFormatException e) { return 0; }
+    }
+
+    private static void rankCandidates(
+            List<DownloadHistoryManager.CandidateSubject> list,
+            String rawQuery,
+            String yearStrippedTitle,
+            final int queryYear,
+            final int preferredSubjectType) {
+        if (list == null || list.size() <= 1) return;
+        final String normRaw = HistoryMatchPolicy.normalize(rawQuery);
+        final String normBase = !yearStrippedTitle.isEmpty()
+                ? HistoryMatchPolicy.normalize(yearStrippedTitle)
+                : normRaw;
+        Collections.sort(list, new java.util.Comparator<DownloadHistoryManager.CandidateSubject>() {
+            @Override
+            public int compare(DownloadHistoryManager.CandidateSubject a, DownloadHistoryManager.CandidateSubject b) {
+                return candidatePriority(a) - candidatePriority(b);
+            }
+
+            private int candidatePriority(DownloadHistoryManager.CandidateSubject c) {
+                if (c == null) return 99;
+                String normTitle = HistoryMatchPolicy.normalize(c.title);
+                boolean exactTitle = (!normBase.isEmpty() && normBase.equals(normTitle))
+                        || (!normRaw.isEmpty() && normRaw.equals(normTitle));
+                int cy = parseYearInt(c.getYear());
+                boolean typeMatches = preferredSubjectType > 0
+                        && c.subjectTypeKnown && c.subjectType == preferredSubjectType;
+                if (queryYear > 0 && exactTitle && cy > 0) {
+                    int diff = Math.abs(cy - queryYear);
+                    if (diff == 0) return typeMatches ? 0 : 1;
+                    if (diff == 1) return typeMatches ? 2 : 3;
+                }
+                if (queryYear > 0 && cy > 0 && Math.abs(cy - queryYear) <= 1) {
+                    return typeMatches ? 4 : 5;
+                }
+                if (exactTitle && typeMatches) return 6;
+                if (exactTitle) return 7;
+                return 10;
+            }
+        });
     }
 
     private static SearchResult copy(SearchResult source, boolean cached) {
@@ -117,6 +281,7 @@ final class HistoryMatcherCatalog {
                             details.subject = DownloadHistoryManager.parseCandidateFromSubjectJson(subject);
                             details.qualities = HistoryCatalogQualities.parse(raw, sid);
                             DownloadResourceMetadata.observeSubject(raw, sid);
+                            SynopsisManager.captureSubjectGetResponse(raw);
                         }
                     } catch (Exception ignored) {}
                 }

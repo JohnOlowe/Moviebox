@@ -417,8 +417,12 @@ public final class FileNameHelper {
         String name = unnull(parts[7]);
         String releaseDate = unnull(parts[8]);
         String resourceId = parts.length > 9 ? unnull(parts[9]) : null;
-        return formatVideoFileName(
+        String stem = formatVideoFileName(
                 isSeries, se, ep, epse, resolution, subjectId, subjectName, name, releaseDate, resourceId);
+        if (!isSeries && se <= 0 && ep <= 0 && epse <= 0 && !stem.isEmpty()) {
+            SynopsisManager.onMovieDownloadFileNameResolved(appContext, subjectId, stem);
+        }
+        return stem;
     }
 
     /**

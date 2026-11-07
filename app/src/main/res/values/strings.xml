@@ -2851,4 +2851,5 @@ Logins"</string>
     <item type="string" name="APKTOOL_DUMMY_611">false</item>
     <item type="string" name="APKTOOL_DUMMY_675">false</item>
     <item type="string" name="APKTOOL_DUMMY_9f9">false</item>
+    <string name="hx_advanced_settings">Advanced Settings</string>
 </resources>

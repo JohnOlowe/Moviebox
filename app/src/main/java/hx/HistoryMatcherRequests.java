@@ -94,14 +94,27 @@ final class HistoryMatcherRequests {
     }
 
     static RequestBody searchBody(String query, int type, boolean v2) throws Exception {
-        // Match the native SearchResultViewModel / yq.j exactly. V2 uses 10, not 24 or tabId.
-        JSONObject json = new JSONObject().put("page", 1).put("perPage", v2 ? 10 : 24).put("keyword", query);
+        return searchBody(query, type, v2, 1);
+    }
+
+    static RequestBody searchBody(String query, int type, boolean v2, int page) throws Exception {
+        // Native Search v2 uses perPage=10; live Search v1 enforces perPage <= 20 ("LIMIT_EXCEED: Up to 20").
+        JSONObject json = new JSONObject()
+                .put("page", Math.max(1, page))
+                .put("perPage", v2 ? 10 : 20)
+                .put("keyword", query);
         if (!v2) json.put("subjectType", Math.max(0, type)).put("resultMode", 1);
         return RequestBody.create(MediaType.parse("application/json"), json.toString());
     }
 
     static String search(String query, int type, boolean v2, Budget budget) {
-        HistoryNativeSearch.Attempt nativeResult = HistoryNativeSearch.search(query, type, v2, budget);
+        return search(query, type, v2, 1, budget);
+    }
+
+    static String search(String query, int type, boolean v2, int page, Budget budget) {
+        HistoryNativeSearch.Attempt nativeResult = page <= 1
+                ? HistoryNativeSearch.search(query, type, v2, budget)
+                : HistoryNativeSearch.search(query, type, v2, page, budget);
         if (nativeResult.available || budget.remainingMillis() <= 0) return nativeResult.raw;
         String route = v2 ? "Search v2" : "Search v1";
         try {
@@ -110,7 +123,7 @@ final class HistoryMatcherRequests {
             HttpUrl url = base.newBuilder().encodedPath(v2 ? "/wefeed-mobile-bff/subject-api/search/v2"
                     : "/wefeed-mobile-bff/subject-api/search").query(null)
                     .addQueryParameter("host", v2 ? CloudFrontPlayInfoClient.getActiveHost() : CloudFrontPlayInfoClient.getActiveBaseUrlString()).build();
-            return execute(new Request.Builder().url(url).post(searchBody(query, type, v2)), budget, route);
+            return execute(new Request.Builder().url(url).post(searchBody(query, type, v2, page)), budget, route);
         } catch (Exception e) { budget.failure(route, e); return null; }
     }
 

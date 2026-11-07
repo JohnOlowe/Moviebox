@@ -280,6 +280,32 @@ public final class DownloadHistoryPortDialog {
 
         content.addView(browserDrawer, drawerLp);
 
+        // --- 2b. MOVIE SYNOPSIS BATCH BAR (%, DOWNLOADED, REMAINING + DOWNLOAD REMAINING) ---
+        LinearLayout synopsisBar = new LinearLayout(dialogCtx);
+        synopsisBar.setOrientation(LinearLayout.HORIZONTAL);
+        synopsisBar.setGravity(Gravity.CENTER_VERTICAL);
+        synopsisBar.setBackground(roundRect("#17202C", dp(dialogCtx, 8), "#2B435E"));
+        synopsisBar.setPadding(dp(dialogCtx, 10), dp(dialogCtx, 7), dp(dialogCtx, 10), dp(dialogCtx, 7));
+        LinearLayout.LayoutParams synBarLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        synBarLp.topMargin = dp(dialogCtx, 8);
+
+        final TextView tvSynopsisStats = new TextView(dialogCtx);
+        tvSynopsisStats.setText("Movie Synopses: —% · 0 downloaded · 0 remaining");
+        tvSynopsisStats.setTextColor(Color.parseColor("#CFE6FF"));
+        tvSynopsisStats.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        LinearLayout.LayoutParams synStatsLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f);
+        synStatsLp.rightMargin = dp(dialogCtx, 8);
+        synopsisBar.addView(tvSynopsisStats, synStatsLp);
+
+        final TextView btnDownloadRemainingSynopses = createPillButton(
+                dialogCtx, "Download Remaining", "#1E4D78", "#8AD2FF");
+        synopsisBar.addView(btnDownloadRemainingSynopses, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(dialogCtx, 28)));
+
+        content.addView(synopsisBar, synBarLp);
+
         // --- 3. SELECTED HISTORY ENTRY CARD + PREV/NEXT NAVIGATION ---
         LinearLayout entryCard = new LinearLayout(dialogCtx);
         entryCard.setOrientation(LinearLayout.VERTICAL);
@@ -328,6 +354,13 @@ public final class DownloadHistoryPortDialog {
         tvEntryMatchStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         statusRow.addView(tvEntryMatchStatus, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
+
+        final TextView btnEntrySynopsis = createPillButton(dialogCtx, "Download Synopsis", "#1E3A56", "#8AD2FF");
+        btnEntrySynopsis.setVisibility(View.GONE);
+        LinearLayout.LayoutParams entrySynLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(dialogCtx, 24));
+        entrySynLp.rightMargin = dp(dialogCtx, 6);
+        statusRow.addView(btnEntrySynopsis, entrySynLp);
 
         TextView btnMarkRemoved = createPillButton(dialogCtx, "Mark Removed", "#3A2226", "#FF9E9E");
         statusRow.addView(btnMarkRemoved, new LinearLayout.LayoutParams(
@@ -556,6 +589,39 @@ public final class DownloadHistoryPortDialog {
         final Runnable[] runCatalogSearchRef = new Runnable[1];
         final Runnable[] rebuildHistoryDrawerListRef = new Runnable[1];
         final Runnable[] afterVerificationRef = new Runnable[1];
+        final SynopsisManager.BatchHandle[] synopsisBatchHandle = new SynopsisManager.BatchHandle[1];
+        final Runnable[] refreshSynopsisSummaryRef = new Runnable[1];
+
+        refreshSynopsisSummaryRef[0] = new Runnable() {
+            @Override
+            public void run() {
+                if (closed[0] || allEntries.isEmpty()) return;
+                SynopsisManager.SynopsisStats st = SynopsisManager.computeHistoryStats(dialogCtx, allEntries);
+                String summary = "Movie Synopses: " + st.percent + "% · "
+                        + st.downloadedCount + " downloaded · "
+                        + st.remainingCount + " remaining";
+                if (st.unmatchedMovies > 0) {
+                    summary += " (" + st.unmatchedMovies + " unmatched)";
+                }
+                setTextIfChanged(tvSynopsisStats, summary);
+                if (synopsisBatchHandle[0] != null && !synopsisBatchHandle[0].isCancelled()) {
+                    setTextIfChanged(btnDownloadRemainingSynopses, "Stop (" + st.remainingCount + ")");
+                    btnDownloadRemainingSynopses.setBackground(roundRect("#4A2328", dp(dialogCtx, 14), "#FF8A8A"));
+                    btnDownloadRemainingSynopses.setTextColor(Color.parseColor("#FFB4B4"));
+                    btnDownloadRemainingSynopses.setEnabled(true);
+                } else if (st.remainingCount <= 0 && st.matchedMovies > 0) {
+                    setTextIfChanged(btnDownloadRemainingSynopses, "All Downloaded ✓");
+                    btnDownloadRemainingSynopses.setBackground(roundRect("#183329", dp(dialogCtx, 14), "#00C88C"));
+                    btnDownloadRemainingSynopses.setTextColor(Color.parseColor("#6BFFB8"));
+                    btnDownloadRemainingSynopses.setEnabled(false);
+                } else {
+                    setTextIfChanged(btnDownloadRemainingSynopses, "Download Remaining (" + st.remainingCount + ")");
+                    btnDownloadRemainingSynopses.setBackground(roundRect("#1E4D78", dp(dialogCtx, 14), "#4BA3E3"));
+                    btnDownloadRemainingSynopses.setTextColor(Color.parseColor("#8AD2FF"));
+                    btnDownloadRemainingSynopses.setEnabled(st.remainingCount > 0);
+                }
+            }
+        };
 
         refreshEntryHeaderRef[0] = new Runnable() {
             @Override
@@ -632,6 +698,35 @@ public final class DownloadHistoryPortDialog {
                     setTextIfChanged(tvEntryMatchStatus, "Status: Unmatched — Select the right movie/series below");
                     tvEntryMatchStatus.setTextColor(Color.parseColor("#FFB46B"));
                 }
+
+                if (SynopsisManager.isMovieEntry(entry, match)) {
+                    btnEntrySynopsis.setVisibility(View.VISIBLE);
+                    if (SynopsisManager.isMatchedMovieEntry(entry, match)) {
+                        java.io.File existingSyn = SynopsisManager.getExistingMovieSynopsisFile(dialogCtx, entry, match);
+                        btnEntrySynopsis.setEnabled(true);
+                        btnEntrySynopsis.setAlpha(1.0f);
+                        if (existingSyn != null) {
+                            setTextIfChanged(btnEntrySynopsis, "✓ Synopsis JSON");
+                            btnEntrySynopsis.setBackground(roundRect("#183329", dp(dialogCtx, 12), "#00C88C"));
+                            btnEntrySynopsis.setTextColor(Color.parseColor("#6BFFB8"));
+                        } else {
+                            setTextIfChanged(btnEntrySynopsis, "Download Synopsis");
+                            btnEntrySynopsis.setBackground(roundRect("#1E3A56", dp(dialogCtx, 12), "#4BA3E3"));
+                            btnEntrySynopsis.setTextColor(Color.parseColor("#8AD2FF"));
+                        }
+                    } else {
+                        setTextIfChanged(btnEntrySynopsis, "Synopsis (Match First)");
+                        btnEntrySynopsis.setBackground(roundRect("#252834", dp(dialogCtx, 12), "#3A3F52"));
+                        btnEntrySynopsis.setTextColor(Color.parseColor("#8890A4"));
+                        btnEntrySynopsis.setEnabled(false);
+                        btnEntrySynopsis.setAlpha(0.75f);
+                    }
+                } else {
+                    btnEntrySynopsis.setVisibility(View.GONE);
+                }
+                if (refreshSynopsisSummaryRef[0] != null) {
+                    refreshSynopsisSummaryRef[0].run();
+                }
             }
         };
 
@@ -671,7 +766,8 @@ public final class DownloadHistoryPortDialog {
                     @Override public void run() {
                         if (operation.isCancelled()) return;
                         String fallback = query.equalsIgnoreCase(entry.cleanTitle) ? entry.altSearchTitle : "";
-                        final HistoryMatcherCatalog.SearchResult result = HistoryMatcherCatalog.search(query, 0, fallback, operation, refresh);
+                        final HistoryMatcherCatalog.SearchResult result = HistoryMatcherCatalog.search(
+                                query, 0, entry.getSubjectType(), fallback, operation, refresh);
                         if (operation.isCancelled()) return;
                         getMainHandler().post(new Runnable() {
                             @Override public void run() {
@@ -853,16 +949,20 @@ public final class DownloadHistoryPortDialog {
                     } else {
                         badge = " [Unmatched]";
                     }
+                    LinearLayout rowWrap = new LinearLayout(dialogCtx);
+                    rowWrap.setOrientation(LinearLayout.HORIZONTAL);
+                    rowWrap.setGravity(Gravity.CENTER_VERTICAL);
+                    rowWrap.setBackground(roundRect(isCurrent ? "#00C88C" : "#14161E", dp(dialogCtx, 5),
+                            isCurrent ? "#00C88C" : "#242836"));
+                    rowWrap.setPadding(dp(dialogCtx, 8), dp(dialogCtx, 5), dp(dialogCtx, 6), dp(dialogCtx, 5));
+                    LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    rLp.bottomMargin = dp(dialogCtx, 4);
+
                     row.setText("#" + e.rank + " · " + e.uiTitle + " (" + e.sizeText + " · " + e.watchStatus + ")" + badge);
                     row.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
                     row.setTextColor(isCurrent ? Color.parseColor("#000000")
                             : (isVerified ? Color.parseColor("#6BFFB8") : Color.parseColor("#E0E4F0")));
-                    row.setBackground(roundRect(isCurrent ? "#00C88C" : "#14161E", dp(dialogCtx, 5),
-                            isCurrent ? "#00C88C" : "#242836"));
-                    row.setPadding(dp(dialogCtx, 8), dp(dialogCtx, 6), dp(dialogCtx, 8), dp(dialogCtx, 6));
-                    LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                    rLp.bottomMargin = dp(dialogCtx, 4);
                     row.setOnClickListener(new View.OnClickListener() {
                         @Override
                         public void onClick(View v) {
@@ -873,7 +973,47 @@ public final class DownloadHistoryPortDialog {
                             selectRankAction.run();
                         }
                     });
-                    historyListContainer.addView(row, rLp);
+                    rowWrap.addView(row, new LinearLayout.LayoutParams(
+                            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
+
+                    if (SynopsisManager.isMatchedMovieEntry(e, m)) {
+                        final DownloadHistoryManager.MatchRecord rowMatch = m;
+                        boolean hasSyn = SynopsisManager.getExistingMovieSynopsisFile(dialogCtx, e, rowMatch) != null;
+                        final TextView btnRowSyn = createPillButton(dialogCtx,
+                                hasSyn ? "✓ JSON" : "Synopsis",
+                                hasSyn ? "#183329" : "#1E3A56",
+                                hasSyn ? "#6BFFB8" : "#8AD2FF");
+                        btnRowSyn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+                        LinearLayout.LayoutParams bsLp = new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.WRAP_CONTENT, dp(dialogCtx, 24));
+                        bsLp.leftMargin = dp(dialogCtx, 6);
+                        btnRowSyn.setOnClickListener(new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                btnRowSyn.setEnabled(false);
+                                btnRowSyn.setText("…");
+                                SynopsisManager.downloadSingleMovieSynopsisAsync(dialogCtx, e, rowMatch, false,
+                                        new SynopsisManager.SingleCallback() {
+                                            @Override
+                                            public void onComplete(boolean success, java.io.File file, String message) {
+                                                if (closed[0]) return;
+                                                btnRowSyn.setEnabled(true);
+                                                if (success) {
+                                                    btnRowSyn.setText("✓ JSON");
+                                                    btnRowSyn.setBackground(roundRect("#183329", dp(dialogCtx, 12), "#00C88C"));
+                                                    btnRowSyn.setTextColor(Color.parseColor("#6BFFB8"));
+                                                } else {
+                                                    btnRowSyn.setText("Retry");
+                                                }
+                                                refreshEntryHeaderRef[0].run();
+                                                Toast.makeText(dialogCtx, message, Toast.LENGTH_SHORT).show();
+                                            }
+                                        });
+                            }
+                        });
+                        rowWrap.addView(btnRowSyn, bsLp);
+                    }
+                    historyListContainer.addView(rowWrap, rLp);
                     rendered++;
                 }
                 if (rendered < shown) {
@@ -1188,6 +1328,77 @@ public final class DownloadHistoryPortDialog {
             }
         });
 
+        btnEntrySynopsis.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                final DownloadHistoryManager.HistoryEntry entry =
+                        DownloadHistoryManager.getEntryByRank(currentRank[0]);
+                final DownloadHistoryManager.MatchRecord match =
+                        entry != null ? DownloadHistoryManager.getMatchRecord(entry.rank) : null;
+                if (!SynopsisManager.isMatchedMovieEntry(entry, match)) {
+                    Toast.makeText(dialogCtx, "Match this movie first to download its synopsis.", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                btnEntrySynopsis.setEnabled(false);
+                btnEntrySynopsis.setText("Downloading…");
+                SynopsisManager.downloadSingleMovieSynopsisAsync(dialogCtx, entry, match, true,
+                        new SynopsisManager.SingleCallback() {
+                            @Override
+                            public void onComplete(boolean success, java.io.File file, String message) {
+                                if (closed[0]) return;
+                                refreshEntryHeaderRef[0].run();
+                                requestDrawerRefresh.run();
+                                Toast.makeText(dialogCtx, message, Toast.LENGTH_SHORT).show();
+                            }
+                        });
+            }
+        });
+
+        btnDownloadRemainingSynopses.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (synopsisBatchHandle[0] != null && !synopsisBatchHandle[0].isCancelled()) {
+                    synopsisBatchHandle[0].cancel();
+                    synopsisBatchHandle[0] = null;
+                    refreshSynopsisSummaryRef[0].run();
+                    Toast.makeText(dialogCtx, "Stopping batch synopsis download…", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                if (allEntries.isEmpty()) return;
+                synopsisBatchHandle[0] = SynopsisManager.downloadRemainingSynopsesAsync(
+                        dialogCtx,
+                        allEntries,
+                        new SynopsisManager.BatchCallback() {
+                            @Override
+                            public void onProgress(
+                                    SynopsisManager.SynopsisStats stats,
+                                    String lastTitle,
+                                    int failedCount,
+                                    boolean finished,
+                                    boolean cancelled) {
+                                if (closed[0]) return;
+                                if (finished) {
+                                    synopsisBatchHandle[0] = null;
+                                }
+                                refreshEntryHeaderRef[0].run();
+                                requestDrawerRefresh.run();
+                                if (finished) {
+                                    String doneMsg = cancelled
+                                            ? ("Synopsis batch stopped: " + stats.percent + "% ("
+                                                    + stats.downloadedCount + " downloaded, "
+                                                    + stats.remainingCount + " remaining)")
+                                            : ("Movie synopses: " + stats.percent + "% ("
+                                                    + stats.downloadedCount + " downloaded, "
+                                                    + stats.remainingCount + " remaining"
+                                                    + (failedCount > 0 ? ", " + failedCount + " failed" : "") + ")");
+                                    Toast.makeText(dialogCtx, doneMsg, Toast.LENGTH_LONG).show();
+                                }
+                            }
+                        });
+                refreshSynopsisSummaryRef[0].run();
+            }
+        });
+
         btnSearchCatalog.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -1222,6 +1433,7 @@ public final class DownloadHistoryPortDialog {
                 HistoryMatcherCatalog.endInteractive();
                 DownloadHistoryManager.startBackgroundCoverSync(dialogCtx.getApplicationContext());
                 if (exactJob[0] != null) exactJob[0].cancel();
+                if (synopsisBatchHandle[0] != null) synopsisBatchHandle[0].cancel();
                 stopVideoPlayer.run();
                 DownloadHistoryManager.notifyHistoryChanged();
             }
@@ -1241,7 +1453,8 @@ public final class DownloadHistoryPortDialog {
         }
 
         final View[] historyControls = new View[]{btnReseed, btnCheckExact, btnVerifyExact,
-                btnPrevRank, btnNextRank, btnSearchCatalog, btnMarkRemoved, etFilterHistory, etSearchCatalog};
+                btnPrevRank, btnNextRank, btnSearchCatalog, btnMarkRemoved, btnEntrySynopsis,
+                btnDownloadRemainingSynopses, etFilterHistory, etSearchCatalog};
         for (View control : historyControls) control.setEnabled(false);
         tvResultsHeader.setText("Loading local history and saved choices…");
         content.requestFocus();

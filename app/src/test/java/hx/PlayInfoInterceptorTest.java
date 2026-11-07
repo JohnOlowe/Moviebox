@@ -1,5 +1,6 @@
 package hx;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.After;
 import org.junit.Before;
@@ -427,5 +428,77 @@ public class PlayInfoInterceptorTest {
         assertNotEquals(taintedDeviceId, sent.getString("device_id"));
         assertTrue(sent.optString("gaid", "").length() >= 32);
         t.assertClosed();
+    }
+
+    private static final class AppLifeStatusInterceptor implements Interceptor {
+        @Override public Response intercept(Chain chain) throws IOException {
+            throw new AssertionError("AppLifeStatusInterceptor must be stripped by AppPatch");
+        }
+    }
+
+    @Test public void stripsFreePremiumPromoUnlocksLinkDevicesAndSuppressesKidsConsumeJudge() throws Exception {
+        final String operatingBody = new JSONObject()
+                .put("code", 0)
+                .put("data", new JSONObject()
+                        .put("operatingList", new JSONArray()
+                                .put(new JSONObject().put("type", "BANNER").put("title", "Banner_Africa"))
+                                .put(new JSONObject().put("type", "SINGLE_IMAGE").put("title", "Get Free Premium")
+                                        .put("banner", new JSONObject().put("title", "Invite New Friends. Get Free Premium. Go")
+                                                .put("url", "oneroom://com.community.oneroom/web?url=https://h5.aoneroom.com/fission_reward/invite-friends")))
+                                .put(new JSONObject().put("type", "SINGLE_IMAGE").put("title", "Watch on TV & Web"))))
+                .toString();
+
+        OkHttpClient.Builder b = new OkHttpClient.Builder();
+        b.addInterceptor(new AppLifeStatusInterceptor());
+        AppPatch.installInterceptorsOnList(b.interceptors());
+        b.addInterceptor(new Interceptor() {
+            @Override public Response intercept(Chain chain) throws IOException {
+                Request req = chain.request();
+                String p = req.url().encodedPath();
+                if (p.endsWith("/tab-operating")) {
+                    return new Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                            .body(ResponseBody.create(MediaType.parse("application/json"), operatingBody)).build();
+                }
+                if (p.endsWith("/user-api/device-sessions")) {
+                    return new Response.Builder().request(req).protocol(Protocol.HTTP_1_1).code(403).message("Forbidden")
+                            .body(ResponseBody.create(MediaType.parse("application/json"),
+                                    "{\"code\":403,\"reason\":\"INVALID_USER_TYPE\",\"message\":\"Invalid user type\"}")).build();
+                }
+                throw new AssertionError("Unexpected upstream call for " + p);
+            }
+        });
+        OkHttpClient c = b.build();
+        clients.add(c);
+
+        // 1. /tab-operating removes "Get Free Premium" and keeps "Banner_Africa" + "Watch on TV & Web"
+        try (Response opResp = c.newCall(new Request.Builder()
+                .url("https://api.example.test/wefeed-mobile-bff/tab-operating").get().build()).execute()) {
+            assertEquals(200, opResp.code());
+            JSONArray list = new JSONObject(opResp.body().string())
+                    .getJSONObject("data").getJSONArray("operatingList");
+            assertEquals(2, list.length());
+            assertEquals("Banner_Africa", list.getJSONObject(0).getString("title"));
+            assertEquals("Watch on TV & Web", list.getJSONObject(1).getString("title"));
+        }
+
+        // 2. /user-api/device-sessions 403 INVALID_USER_TYPE becomes 200 empty data[] (and AppLifeStatusInterceptor was stripped)
+        try (Response devResp = c.newCall(new Request.Builder()
+                .url("https://api.example.test/wefeed-mobile-bff/user-api/device-sessions")
+                .post(okhttp3.RequestBody.create(MediaType.parse("application/json"), "{}")).build()).execute()) {
+            assertEquals(200, devResp.code());
+            JSONObject devJson = new JSONObject(devResp.body().string());
+            assertEquals(0, devJson.getInt("code"));
+            assertEquals(0, devJson.getJSONArray("data").length());
+        }
+
+        // 3. Kids consume-judge ("USER_CONSUME_EDUCATION") is intercepted before hitting upstream
+        try (Response kidsResp = c.newCall(new Request.Builder()
+                .url("https://api.example.test/wefeed-mobile-bff/subject-api/consume-judge")
+                .post(okhttp3.RequestBody.create(MediaType.parse("application/json"),
+                        "{\"consumeTypes\":[\"USER_CONSUME_EDUCATION\"]}")).build()).execute()) {
+            assertEquals(200, kidsResp.code());
+            JSONObject kidsJson = new JSONObject(kidsResp.body().string());
+            assertEquals(0, kidsJson.getJSONObject("data").getJSONArray("list").length());
+        }
     }
 }

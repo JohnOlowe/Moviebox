@@ -130,7 +130,9 @@ public final class AppPatch {
     static void installInterceptorsOnList(List<Interceptor> interceptors) {
         for (int i = interceptors.size() - 1; i >= 0; i--) {
             Interceptor it = interceptors.get(i);
-            if (it != null && it.getClass().getName().toLowerCase(Locale.US).contains("cronet")) {
+            if (it == null) continue;
+            String clsName = it.getClass().getName().toLowerCase(Locale.US);
+            if (clsName.contains("cronet") || clsName.contains("applifestatusinterceptor")) {
                 interceptors.remove(i);
             }
         }
@@ -353,6 +355,39 @@ public final class AppPatch {
             }
             req = reqBuilder.build();
             String path = req.url().encodedPath();
+            if (HomePromoFilter.isKidsConsumeJudgeRequest(req)) {
+                return syntheticJsonResponse(req, HomePromoFilter.emptyKidsConsumeJudgeJson());
+            }
+            if (HomePromoFilter.isDeviceSessionsPath(path)) {
+                try {
+                    Response devResp = chain.proceed(req);
+                    if (devResp != null && devResp.isSuccessful() && devResp.body() != null) {
+                        MediaType ct = devResp.body().contentType();
+                        String rawDev = devResp.body().string();
+                        if (rawDev.contains("\"code\":0") || rawDev.contains("\"code\": 0")) {
+                            return devResp.newBuilder()
+                                    .removeHeader("Content-Length")
+                                    .body(ResponseBody.create(ct, rawDev))
+                                    .build();
+                        }
+                    } else if (devResp != null && devResp.body() != null) {
+                        devResp.close();
+                    }
+                } catch (Throwable ignored) {}
+                return syntheticJsonResponse(req, HomePromoFilter.emptyDeviceSessionsJson());
+            }
+            if (HomePromoFilter.isOperatingPath(path)) {
+                Response opResp = chain.proceed(req);
+                ResponseBody opBody = opResp.body();
+                if (opBody == null) return opResp;
+                MediaType ct = opBody.contentType();
+                String rawOp = opBody.string();
+                String filteredOp = HomePromoFilter.filterOperatingJson(rawOp);
+                return opResp.newBuilder()
+                        .removeHeader("Content-Length")
+                        .body(ResponseBody.create(ct, filteredOp != null ? filteredOp : rawOp))
+                        .build();
+            }
             boolean isPlayInfo = path.contains("/subject-api/play-info");
             boolean isResource = !isPlayInfo && path.contains("/subject-api/resource");
             boolean isSearch = !isPlayInfo && !isResource
@@ -389,6 +424,11 @@ public final class AppPatch {
                     }
                 }
             } else {
+                if (path.endsWith("/subject-api/get")) {
+                    try {
+                        SynopsisManager.captureSubjectGetResponse(raw);
+                    } catch (Throwable ignored) {}
+                }
                 out = rewriteSubjectResponse(req, raw);
             }
             return resp.newBuilder()
@@ -398,6 +438,17 @@ public final class AppPatch {
         } catch (Throwable t) {
             throw sneakyThrow(t);
         }
+    }
+
+    private static Response syntheticJsonResponse(Request req, String json) {
+        return new Response.Builder()
+                .request(req)
+                .protocol(okhttp3.Protocol.valueOf("HTTP_1_1"))
+                .code(200)
+                .message("OK")
+                .header("Content-Type", "application/json; charset=utf-8")
+                .body(ResponseBody.create(MediaType.parse("application/json; charset=utf-8"), json))
+                .build();
     }
 
     public static String rewritePlayInfo(String body) {

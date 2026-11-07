@@ -430,11 +430,13 @@ public class DownloadPathInputView extends LinearLayout {
         File videoDir = new File(baseDir, "d");
         File subDir = new File(baseDir, "subtitle");
         File subZipDir = new File(baseDir, "subtitle_zip");
+        File synopsisDir = new File(baseDir, SynopsisManager.SYNOPSIS_FOLDER_NAME);
         try {
             baseDir.mkdirs();
             videoDir.mkdirs();
             subDir.mkdirs();
             subZipDir.mkdirs();
+            synopsisDir.mkdirs();
         } catch (Throwable ignored) {
         }
         try {

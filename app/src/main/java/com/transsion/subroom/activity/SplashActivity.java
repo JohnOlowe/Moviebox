@@ -178,6 +178,7 @@ public final class SplashActivity extends AppCompatActivity {
         hx.FileNameHelper.init(this);
         hx.AppPatch.install(SplashActivity.class.getClassLoader());
         hx.DownloadPathInputView.syncSavedOutputDir(this);
+        hx.AdvancedSettingsInstaller.install(getApplication());
         super.onCreate(bundle);
         AppStartReport appStartReport = AppStartReport.a;
         appStartReport.f(new AppStartDotState("splash_start", 0, 2, (DefaultConstructorMarker) null));
