@@ -1796,8 +1796,12 @@ public final class DownloadHistoryManager {
     public static void onUpdateDownloadedList(Object fragment, Object adapterObj, List<?> newList) {
         if (adapterObj == null || newList == null) return;
         ensureInitializedAsync();
-        lastDownloadedFragment = new WeakReference<Object>(fragment);
-        lastDownloadedAdapter = new WeakReference<Object>(adapterObj);
+        boolean isDownloadingList = fragment != null
+                && fragment.getClass().getName().endsWith("DownloadingListFragment");
+        if (!isDownloadingList) {
+            lastDownloadedFragment = new WeakReference<Object>(fragment);
+            lastDownloadedAdapter = new WeakReference<Object>(adapterObj);
+        }
 
         for (int i = 0; i < newList.size(); i++) {
             Object item = newList.get(i);
@@ -1818,6 +1822,10 @@ public final class DownloadHistoryManager {
         try {
             com.chad.library.adapter.base.BaseQuickAdapter adapter =
                     (com.chad.library.adapter.base.BaseQuickAdapter) adapterObj;
+            if (isDownloadingList) {
+                adapter.n1((java.util.Collection) newList);
+                return;
+            }
             List currentData = adapter.getData();
 
             androidx.recyclerview.widget.RecyclerView rv = findRecyclerViewInFragment(fragment);

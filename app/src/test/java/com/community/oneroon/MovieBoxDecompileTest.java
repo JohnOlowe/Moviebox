@@ -444,11 +444,34 @@ public class MovieBoxDecompileTest {
         assertNotNull(hx.DownloadHistoryPortDialog.class.getDeclaredMethod(
                 "showForRank", android.content.Context.class, int.class));
 
-        // 4. Verify fragment_file_manager.xml no longer has layout_scrollFlags on AppBarLayout child
+        // 4. Verify fragment_file_manager.xml enables scroll|exitUntilCollapsed on the
+        //    flDownloadingContainer wrapper and attaches DownloadsAppBarBehavior +
+        //    DownloadsScrollingViewBehavior so multi-episode season downloads scroll smoothly
+        //    and never produce negative MeasureSpec heights (~16,776,915 px ANR).
         java.io.File fmLayout = new java.io.File("app/src/main/res/layout/fragment_file_manager.xml");
         String fmXml = new String(java.nio.file.Files.readAllBytes(fmLayout.toPath()), "UTF-8");
-        assertTrue("AppBarLayout child must not have layout_scrollFlags",
-                !fmXml.contains("app:layout_scrollFlags"));
+        assertTrue("AppBarLayout child wrapping flDownloadingContainer must have scroll|exitUntilCollapsed",
+                fmXml.contains("app:layout_scrollFlags=\"scroll|exitUntilCollapsed\""));
+        assertTrue("AppBarLayout must use hx.DownloadsAppBarBehavior",
+                fmXml.contains("app:layout_behavior=\"hx.DownloadsAppBarBehavior\""));
+        assertTrue("NestedScrollableHost must use hx.DownloadsScrollingViewBehavior",
+                fmXml.contains("app:layout_behavior=\"hx.DownloadsScrollingViewBehavior\""));
+        assertNotNull(hx.DownloadsAppBarBehavior.class.getConstructor(
+                android.content.Context.class, android.util.AttributeSet.class));
+        assertNotNull(hx.DownloadsScrollingViewBehavior.class.getConstructor(
+                android.content.Context.class, android.util.AttributeSet.class));
+
+        int exactlyMode = 0x1 << 30;
+        int sizeMask = ~(0x3 << 30);
+        int spec1419 = (1419 & sizeMask) | exactlyMode;
+        // Normal season download (10 episodes = 1576px, AppBarLayout = 1720px, scrollRange = 1576px):
+        int normalClamped = hx.DownloadsScrollingViewBehavior.clampParentHeightMeasureSpec(spec1419, 1720, 1576);
+        assertEquals(1419, normalClamped & sizeMask);
+        assertEquals(1275, (normalClamped & sizeMask) - 1720 + 1576);
+        // Transient 0 scrollRange or tiny split-screen: must clamp to 1720 (0px child) instead of -301 (16,776,915px):
+        int transientClamped = hx.DownloadsScrollingViewBehavior.clampParentHeightMeasureSpec(spec1419, 1720, 0);
+        assertEquals(1720, transientClamped & sizeMask);
+        assertEquals(0, (transientClamped & sizeMask) - 1720 + 0);
 
         // 5. Verify DEX patches for DownloadEsHelper.A (0x351D64), DownloadUtil.s (0x3602EC),
         //    DownloadListBaseFragment.D0 (0x9BAC78), ly.f.A (0xB17C3C), LocalVideoNotExistUtil$download$1 (0xA05120),
