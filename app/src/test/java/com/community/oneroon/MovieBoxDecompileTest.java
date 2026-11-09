@@ -554,6 +554,99 @@ public class MovieBoxDecompileTest {
     }
 
     @Test
+    public void testDownloadTargetAllocationPauseRestartAndCollisionSafety() throws Exception {
+        java.io.File dir = java.nio.file.Files.createTempDirectory("moviebox-targets").toFile();
+        try {
+            // A target allocated before the first byte is written is durably owned, so pause/resume
+            // and a fresh-process (app-close/reopen) allocation both reuse it.
+            java.io.File paused = hx.DownloadFileAllocator.allocateTarget(dir, "Movie_1080P.mp4", "movie-A|1080");
+            assertTrue(paused.exists());
+            assertEquals(0L, paused.length());
+            java.io.File resumed = hx.DownloadFileAllocator.allocateTarget(dir, "Movie_1080P.mp4", "movie-A|1080");
+            java.io.File afterRestart = hx.DownloadFileAllocator.allocateTarget(dir, "Movie_1080P.mp4", "movie-A|1080");
+            assertEquals(paused.getAbsolutePath(), resumed.getAbsolutePath());
+            assertEquals(paused.getAbsolutePath(), afterRestart.getAbsolutePath());
+            assertEquals(1, countVideoFiles(dir, "Movie_1080P"));
+
+            // A legacy orphaned 0-byte duplicate is not retained when the same download is
+            // allocated; an unowned zero-byte base stub is reused and duplicate stubs are removed.
+            java.io.File legacyBase = new java.io.File(dir, "Legacy.mp4");
+            java.io.File legacyDuplicate = new java.io.File(dir, "Legacy_1.mp4");
+            assertTrue(legacyBase.createNewFile());
+            assertTrue(legacyDuplicate.createNewFile());
+            java.io.File legacyTarget = hx.DownloadFileAllocator.allocateTarget(dir, "Legacy.mp4", "legacy-movie|720");
+            assertEquals(legacyBase.getAbsolutePath(), legacyTarget.getAbsolutePath());
+            assertTrue(legacyBase.exists());
+            assertFalse("unstarted orphan duplicate must be cleaned", legacyDuplicate.exists());
+
+            // Partial-byte resumes keep both the path and downloaded bytes.
+            java.io.FileOutputStream partialOut = new java.io.FileOutputStream(paused);
+            partialOut.write(new byte[]{1, 2, 3, 4, 5});
+            partialOut.close();
+            java.io.File partialResume = hx.DownloadFileAllocator.allocateTarget(dir, "Movie_1080P.mp4", "movie-A|1080");
+            assertEquals(paused.getAbsolutePath(), partialResume.getAbsolutePath());
+            assertEquals(5L, partialResume.length());
+
+            // Truly different download identities collide deterministically into _1/_2, and
+            // the previous valid media files are never overwritten or deleted.
+            java.io.File second = hx.DownloadFileAllocator.allocateTarget(dir, "Shared.mp4", "movie-B|720");
+            java.io.FileOutputStream secondOut = new java.io.FileOutputStream(second);
+            secondOut.write(new byte[]{11, 12, 13});
+            secondOut.close();
+            java.io.File third = hx.DownloadFileAllocator.allocateTarget(dir, "Shared.mp4", "movie-C|720");
+            assertEquals("Shared_1.mp4", third.getName());
+            java.io.FileOutputStream thirdOut = new java.io.FileOutputStream(third);
+            thirdOut.write(new byte[]{21, 22});
+            thirdOut.close();
+            java.io.File fourth = hx.DownloadFileAllocator.allocateTarget(dir, "Shared.mp4", "movie-D|720");
+            assertEquals("Shared_2.mp4", fourth.getName());
+            assertEquals(3L, second.length());
+            assertEquals(2L, third.length());
+            assertTrue(fourth.exists());
+
+            // A pending 0-byte target with a persisted different owner is not mistaken for
+            // this download's orphan; it stays in place and the new task gets _1.
+            java.io.File pendingOwner = hx.DownloadFileAllocator.allocateTarget(dir, "Pending.mp4", "pending-resource-A");
+            java.io.File otherPending = hx.DownloadFileAllocator.allocateTarget(dir, "Pending.mp4", "pending-resource-B");
+            assertEquals("Pending_1.mp4", otherPending.getName());
+            assertTrue(pendingOwner.exists());
+            assertEquals(0L, pendingOwner.length());
+
+            // Existing unowned non-empty media is also preserved and forces a suffix.
+            java.io.File preserved = new java.io.File(dir, "Existing.mp4");
+            java.io.FileOutputStream keepOut = new java.io.FileOutputStream(preserved);
+            keepOut.write(new byte[]{31, 32, 33, 34});
+            keepOut.close();
+            java.io.File newDownload = hx.DownloadFileAllocator.allocateTarget(dir, "Existing.mp4", "different-resource");
+            assertEquals("Existing_1.mp4", newDownload.getName());
+            assertEquals(4L, preserved.length());
+
+            String build = new String(java.nio.file.Files.readAllBytes(new java.io.File("build.sh").toPath()), "UTF-8");
+            String patcher = new String(java.nio.file.Files.readAllBytes(new java.io.File("toolchain/PatchDownloadTargets.java").toPath()), "UTF-8");
+            assertTrue("target allocator patch must be run on classes2.dex", build.contains("PatchDownloadTargets"));
+            assertTrue("native DownloadUtil.s must call the allocator", patcher.contains("hx/DownloadFileAllocator")
+                    && patcher.contains("DownloadUtil.s"));
+        } finally {
+            deleteTree(dir);
+        }
+    }
+
+    private static int countVideoFiles(java.io.File dir, String stem) {
+        java.io.File[] files = dir.listFiles();
+        int count = 0;
+        if (files != null) for (java.io.File file : files)
+            if (file.isFile() && (file.getName().equals(stem + ".mp4") || file.getName().matches(java.util.regex.Pattern.quote(stem) + "_\\d+\\.mp4"))) count++;
+        return count;
+    }
+
+    private static void deleteTree(java.io.File file) {
+        if (file == null || !file.exists()) return;
+        java.io.File[] children = file.listFiles();
+        if (children != null) for (java.io.File child : children) deleteTree(child);
+        file.delete();
+    }
+
+    @Test
     public void testDatabaseTransactionCommitAndNativeSearchIntegration() throws Exception {
         java.io.File mgrFile = new java.io.File("app/src/main/java/hx/DownloadHistoryManager.java");
         String mgrSrc = new String(java.nio.file.Files.readAllBytes(mgrFile.toPath()), "UTF-8");

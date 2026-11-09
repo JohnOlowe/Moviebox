@@ -75,7 +75,8 @@ NATIVE_PATCH_CLASSES="$WORK/native-dex-tools"
 mkdir -p "$NATIVE_PATCH_CLASSES"
 "$JAVA" -jar "$ECJ" -source 8 -target 8 -proc:none -nowarn \
     -bootclasspath "$ANDROID_JAR:$LAMBDA_STUBS" -classpath "$NATIVE_DEX_JAR" \
-    -d "$NATIVE_PATCH_CLASSES" "$ROOT/toolchain/PatchNativeListLoads.java"
+    -d "$NATIVE_PATCH_CLASSES" "$ROOT/toolchain/PatchNativeListLoads.java" \
+    "$ROOT/toolchain/PatchDownloadTargets.java"
 
 # 3. Compile all decompiled Java sources in app/src/main/java/
 MAIN_CLASSES="$WORK/classes/main"
@@ -241,7 +242,10 @@ fi
 cp "$DEX1_DIR/classes.dex" "$STAGE/classes.dex"
 cp "$DEX10_DIR/classes.dex" "$STAGE/classes10.dex"
 python3 "$ROOT/toolchain/patch_dex.py" "$STAGE"
-# Fixed-offset patches must precede this symbolic rewrite; DEX IDs/offsets are rebuilt safely.
+# Fixed-offset patches must precede these symbolic rewrites; DEX IDs/offsets are rebuilt safely.
+"$JAVA" -Xmx768m -cp "$NATIVE_PATCH_CLASSES:$NATIVE_DEX_JAR" PatchDownloadTargets \
+    "$STAGE/classes2.dex" "$WORK/download-targets.dex"
+cp "$WORK/download-targets.dex" "$STAGE/classes2.dex"
 "$JAVA" -Xmx768m -cp "$NATIVE_PATCH_CLASSES:$NATIVE_DEX_JAR" PatchNativeListLoads \
     "$STAGE/classes8.dex" "$WORK/native-lists.dex"
 cp "$WORK/native-lists.dex" "$STAGE/classes8.dex"
