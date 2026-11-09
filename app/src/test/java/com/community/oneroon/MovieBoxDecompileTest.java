@@ -647,6 +647,52 @@ public class MovieBoxDecompileTest {
     }
 
     @Test
+    public void testWatchHistoryRefreshKeepsItsVisibleRowAnchor() throws Exception {
+        java.util.List<Object> before = new java.util.ArrayList<Object>();
+        before.add(new FakeWatchHistoryRow("movie-a", 1, 1));
+        before.add(new FakeWatchHistoryRow("series-42", 2, 7));
+        before.add(new FakeWatchHistoryRow("movie-b", 1, 1));
+        String anchor = hx.WatchHistoryScrollAnchor.stableItemKey(before.get(1));
+
+        java.util.List<Object> refreshed = new java.util.ArrayList<Object>();
+        refreshed.add(new FakeWatchHistoryRow("movie-new", 1, 1));
+        refreshed.add(new FakeWatchHistoryRow("movie-a", 1, 1));
+        refreshed.add(new FakeWatchHistoryRow("series-42", 2, 7));
+        assertEquals("refreshed ordering must find the same subject and episode", 2,
+                hx.WatchHistoryScrollAnchor.findPosition(refreshed, anchor));
+        assertEquals(-1, hx.WatchHistoryScrollAnchor.findPosition(refreshed, "missing|id|1|1|"));
+
+        String build = new String(java.nio.file.Files.readAllBytes(new java.io.File("build.sh").toPath()), "UTF-8");
+        String patcher = new String(java.nio.file.Files.readAllBytes(
+                new java.io.File("toolchain/PatchWatchHistoryScroll.java").toPath()), "UTF-8");
+        assertTrue("watch-history scroll anchor must be injected into the native fragment", build.contains("PatchWatchHistoryScroll"));
+        assertTrue("both watch-history list observers must route through the anchor helper",
+                patcher.contains("method.getName().equals(\"R0\")")
+                        && patcher.contains("method.getName().equals(\"S0\")")
+                        && patcher.contains("WatchHistoryScrollAnchor") && patcher.contains("replaceData"));
+    }
+
+    public static final class FakeWatchHistoryRow {
+        private final FakeWatchVideo streamVideo;
+        public FakeWatchHistoryRow(String subjectId, int season, int episode) {
+            streamVideo = new FakeWatchVideo(subjectId, season, episode);
+        }
+        public FakeWatchVideo getStreamVideo() { return streamVideo; }
+    }
+
+    public static final class FakeWatchVideo {
+        private final String subjectId;
+        private final int season;
+        private final int episode;
+        public FakeWatchVideo(String subjectId, int season, int episode) {
+            this.subjectId = subjectId; this.season = season; this.episode = episode;
+        }
+        public String getSubjectId() { return subjectId; }
+        public int getSe() { return season; }
+        public int getEp() { return episode; }
+    }
+
+    @Test
     public void testDatabaseTransactionCommitAndNativeSearchIntegration() throws Exception {
         java.io.File mgrFile = new java.io.File("app/src/main/java/hx/DownloadHistoryManager.java");
         String mgrSrc = new String(java.nio.file.Files.readAllBytes(mgrFile.toPath()), "UTF-8");

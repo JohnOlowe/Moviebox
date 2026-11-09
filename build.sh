@@ -76,7 +76,8 @@ mkdir -p "$NATIVE_PATCH_CLASSES"
 "$JAVA" -jar "$ECJ" -source 8 -target 8 -proc:none -nowarn \
     -bootclasspath "$ANDROID_JAR:$LAMBDA_STUBS" -classpath "$NATIVE_DEX_JAR" \
     -d "$NATIVE_PATCH_CLASSES" "$ROOT/toolchain/PatchNativeListLoads.java" \
-    "$ROOT/toolchain/PatchDownloadTargets.java"
+    "$ROOT/toolchain/PatchDownloadTargets.java" \
+    "$ROOT/toolchain/PatchWatchHistoryScroll.java"
 
 # 3. Compile all decompiled Java sources in app/src/main/java/
 MAIN_CLASSES="$WORK/classes/main"
@@ -248,7 +249,9 @@ python3 "$ROOT/toolchain/patch_dex.py" "$STAGE"
 cp "$WORK/download-targets.dex" "$STAGE/classes2.dex"
 "$JAVA" -Xmx768m -cp "$NATIVE_PATCH_CLASSES:$NATIVE_DEX_JAR" PatchNativeListLoads \
     "$STAGE/classes8.dex" "$WORK/native-lists.dex"
-cp "$WORK/native-lists.dex" "$STAGE/classes8.dex"
+"$JAVA" -Xmx768m -cp "$NATIVE_PATCH_CLASSES:$NATIVE_DEX_JAR" PatchWatchHistoryScroll \
+    "$WORK/native-lists.dex" "$WORK/watch-history-scroll.dex"
+cp "$WORK/watch-history-scroll.dex" "$STAGE/classes8.dex"
 
 UNSIGNED_APK="$WORK/unsigned.apk"
 rm -f "$UNSIGNED_APK"
