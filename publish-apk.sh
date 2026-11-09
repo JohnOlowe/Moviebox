@@ -261,7 +261,12 @@ if [ "$PUSH" = "1" ]; then
   git config "remote.$REMOTE.promisor" true
   git config "remote.$REMOTE.partialclonefilter" blob:none
   mkdir -p "$REAL_OBJ_DIR/pack"
-  META_PACK="$(printf '%s\n' "$COMMIT" "$TREE" "$README_BLOB" | git pack-objects "$REAL_OBJ_DIR/pack/pack")"
+  # Write the metadata pack in the repository object directory while reading the
+  # temporary APK/README/tree objects from their alternate store. This avoids a
+  # cross-device rename when /tmp and the checkout use different filesystems.
+  META_PACK="$(printf '%s\n' "$COMMIT" "$TREE" "$README_BLOB" | \
+    GIT_OBJECT_DIRECTORY="$REAL_OBJ_DIR" GIT_ALTERNATE_OBJECT_DIRECTORIES="$TMP_OBJ_DIR:$REAL_OBJ_DIR" \
+    git pack-objects "$REAL_OBJ_DIR/pack/pack")"
   : > "$REAL_OBJ_DIR/pack/pack-$META_PACK.promisor"
   echo "pushing -> $REMOTE $BRANCH (lease-checked replacement of the prior [apk-publish] tip)"
   git push --force-with-lease="refs/heads/$BRANCH:$EXPECTED_REMOTE" "$REMOTE" "$COMMIT:refs/heads/$BRANCH"
