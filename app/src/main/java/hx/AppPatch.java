@@ -404,6 +404,9 @@ public final class AppPatch {
             if (isSearch) {
                 String out = rewriteSubjectResponse(req, raw, false);
                 try {
+                    logI("search " + req.url().encodedPath() + " -> " + searchOutcome(resp.code(), raw));
+                } catch (Throwable ignored) {}
+                try {
                     DownloadHistoryManager.recordLiveSearchResponse(raw);
                 } catch (Throwable ignored) {}
                 return resp.newBuilder()
@@ -846,6 +849,57 @@ public final class AppPatch {
                     ? java.util.Base64.getUrlDecoder().decode(input)
                     : java.util.Base64.getDecoder().decode(input);
         }
+    }
+
+    /**
+     * A failed search was indistinguishable from an empty one in the field logs. Report only the
+     * HTTP status, the API code, and the number of result items actually returned - never request
+     * text, keywords, titles, hosts or the response body itself.
+     */
+    static String searchOutcome(int httpCode, String body) {
+        int code = 0;
+        int items = 0;
+        boolean codeKnown = false;
+        try {
+            if (body != null && !body.isEmpty()) {
+                JSONObject root = new JSONObject(body);
+                String rawCode = root.optString("code", "");
+                if (!rawCode.isEmpty()) {
+                    codeKnown = true;
+                    try { code = Integer.parseInt(rawCode.trim()); } catch (NumberFormatException ignored) {}
+                }
+                items = countSubjects(root.opt("data")) + countSubjects(root.opt("items"));
+                if (items == 0) items = countSubjects(root.opt("result"));
+            }
+        } catch (Throwable ignored) {}
+        return "HTTP " + httpCode + " code=" + (codeKnown ? String.valueOf(code) : "none")
+                + " items=" + items;
+    }
+
+    private static int countSubjects(Object node) {
+        if (node instanceof JSONArray) {
+            JSONArray array = (JSONArray) node;
+            int n = 0;
+            for (int i = 0; i < array.length(); i++) {
+                JSONObject item = array.optJSONObject(i);
+                if (item != null && !item.optString("subjectId", "").isEmpty()) n++;
+            }
+            return n;
+        }
+        if (!(node instanceof JSONObject)) return 0;
+        JSONObject object = (JSONObject) node;
+        int n = 0;
+        for (String name : new String[]{"list", "items", "subjects", "subjectList", "result"}) {
+            JSONArray array = object.optJSONArray(name);
+            if (array == null) continue;
+            for (int i = 0; i < array.length(); i++) {
+                JSONObject item = array.optJSONObject(i);
+                if (item != null && (!item.optString("subjectId", "").isEmpty()
+                        || !item.optString("subjectName", "").isEmpty())) n++;
+            }
+        }
+        if (n == 0 && !object.optString("subjectId", "").isEmpty()) n = 1;
+        return n;
     }
 
     private static void logI(String msg) {
