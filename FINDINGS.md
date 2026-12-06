@@ -25,7 +25,14 @@ treat it as unproven.
 
 ---
 
-## 1. The series "0.0B" bug — SOLVED, cause found
+## 1. The series "0.0B" bug — *partly* explained; read `CORRECTION.md` first
+
+> **Correction (written after the user challenged the history).** The flat-12-second probe was
+> added on **2026-11-06** (`f990d29`) — 72 hours *before* the last successful series download on
+> 2026-11-09. So the deadline cannot be the whole story, and "the catalog withholds the size" is
+> the notice signature rather than a normal response. The deadline is still a real defect and the
+> fix still stands, but the leading hypothesis for December is now a **series-only server-side
+> notice**. See `CORRECTION.md` for the timeline and the one log line that settles it.
 
 ### What the user saw
 Movies download normally. Series episodes render as `0.0B` and never download.
