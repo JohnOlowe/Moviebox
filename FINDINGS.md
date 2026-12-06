@@ -15,7 +15,7 @@ treat it as unproven.
 | | |
 |---|---|
 | Branch | `dev` |
-| Source head | `8f6abb5` |
+| Source head | `git log -1 --oneline` — deliberately not pinned here, it goes stale |
 | APK sha256 (prefix) | `f3e6e74a7ce70948c` |
 | Checks | 51 + 14 + 130 Java, 18 + 6 Python = **219** |
 | Repo | `https://github.com/JohnOlowe/Moviebox.git` |
