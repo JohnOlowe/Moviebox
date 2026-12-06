@@ -72,6 +72,13 @@ public final class DownloadHistoryManager {
                     Thread t = new Thread(r, "mb-history-local"); t.setDaemon(true); return t;
                 }
             });
+    /** Optional catalog lookups (naming the exact-title alternative); never on UI/interceptor threads. */
+    private static final java.util.concurrent.ExecutorService HISTORY_IO =
+            java.util.concurrent.Executors.newSingleThreadExecutor(new java.util.concurrent.ThreadFactory() {
+                @Override public Thread newThread(Runnable r) {
+                    Thread t = new Thread(r, "mb-history-io"); t.setDaemon(true); return t;
+                }
+            });
     private static final AtomicBoolean SEEDED_MEM = new AtomicBoolean(false);
     private static final AtomicBoolean BG_SYNC_RUNNING = new AtomicBoolean(false);
     private static volatile HistoryMatcherRequests.Operation backgroundSearch;
@@ -84,6 +91,8 @@ public final class DownloadHistoryManager {
     private static final Object DB_LOCK = new Object();
     private static final Object MATCH_LOCK = new Object();
     private static final Set<Integer> NATIVE_SYNC_QUEUED = Collections.newSetFromMap(
+            new ConcurrentHashMap<Integer, Boolean>());
+    private static final Set<Integer> ALTERNATE_LOOKUP_QUEUED = Collections.newSetFromMap(
             new ConcurrentHashMap<Integer, Boolean>());
     private static final java.util.concurrent.ExecutorService NATIVE_SYNC =
             java.util.concurrent.Executors.newSingleThreadExecutor(new java.util.concurrent.ThreadFactory() {
@@ -3494,12 +3503,9 @@ public final class DownloadHistoryManager {
                 next.catalogCapability = CatalogSubjectCapability.NO_RESOURCES;
                 next.nativeSyncComplete = false;
                 next.nativeSyncMessage = "This catalog entry has a trailer but no downloadable files.";
-                CandidateSubject alternate = findResourceBearingExact(entry, original);
-                if (alternate != null) {
-                    next.catalogAlternateAvailable = true;
-                    next.catalogAlternateTitle = alternate.title;
-                    next.nativeSyncMessage += " \"" + alternate.title + "\" has the files; use Fix Match.";
-                }
+                // Naming the alternative requires a catalog search. Queue it after this transaction
+                // so a slow catalog can never stall or fail the capability write.
+                queueAlternateLookup(rank);
             }
             Context context = getAppContext();
             boolean writeRows = !next.nativeResources.isEmpty() && (resourcesChanged
@@ -3537,16 +3543,48 @@ public final class DownloadHistoryManager {
                 next.catalogCapability = CatalogSubjectCapability.NO_RESOURCES;
                 next.nativeSyncComplete = false;
                 next.nativeSyncMessage = "This catalog entry has a trailer but no downloadable files.";
-                CandidateSubject alternate = findResourceBearingExact(entry, next);
-                if (alternate != null) {
-                    next.catalogAlternateAvailable = true;
-                    next.catalogAlternateTitle = alternate.title;
-                    next.nativeSyncMessage += " \"" + alternate.title + "\" has the files; use Fix Match.";
-                }
                 saveMatchRecord(getAppContext(), entry.rank, next);
                 refreshVisibleAdapterRowOnMainThread(entry.rank, entry, next);
             }
+            // Naming the alternative needs one bounded catalog search. That search must never run
+            // on the OkHttp interceptor thread or the UI thread that reported the empty answer.
+            queueAlternateLookup(entry.rank);
         }
+    }
+
+    /** One bounded, deduplicated catalog search that names the resource-bearing exact twin. */
+    private static void queueAlternateLookup(final int rank) {
+        if (!ALTERNATE_LOOKUP_QUEUED.add(Integer.valueOf(rank))) return;
+        HISTORY_IO.execute(new Runnable() {
+            @Override public void run() {
+                try {
+                    final MatchRecord cur = MATCH_BY_RANK.get(Integer.valueOf(rank));
+                    final HistoryEntry row = ENTRY_BY_RANK.get(Integer.valueOf(rank));
+                    if (cur == null || row == null || !verifiedCatalogMatch(cur)
+                            || cur.catalogCapability != CatalogSubjectCapability.NO_RESOURCES) return;
+                    if (cur.catalogAlternateAvailable) return;
+                    final String sid = cur.subjectId;
+                    CandidateSubject alternate = findResourceBearingExact(row, cur);
+                    if (alternate == null) return;
+                    synchronized (MATCH_LOCK) {
+                        MatchRecord now = MATCH_BY_RANK.get(Integer.valueOf(rank));
+                        if (now == null || !sid.equals(now.subjectId)
+                                || now.catalogCapability != CatalogSubjectCapability.NO_RESOURCES) return;
+                        MatchRecord withAlt = now.copy();
+                        withAlt.catalogAlternateAvailable = true;
+                        withAlt.catalogAlternateTitle = alternate.title;
+                        withAlt.nativeSyncMessage = "This catalog entry has a trailer but no downloadable files. \""
+                                + alternate.title + "\" has the files; use Fix Match.";
+                        saveMatchRecord(getAppContext(), rank, withAlt);
+                    }
+                    notifyHistoryChanged();
+                } catch (Throwable ignored) {
+                    // A repair hint is optional; the Fix Match button still re-searches on demand.
+                } finally {
+                    ALTERNATE_LOOKUP_QUEUED.remove(Integer.valueOf(rank));
+                }
+            }
+        });
     }
 
     /** Refresh canonical identities from ordinary search/detail resource responses BEFORE their UI binds. */
