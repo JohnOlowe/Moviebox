@@ -15,8 +15,8 @@ treat it as unproven.
 | | |
 |---|---|
 | Branch | `dev` |
-| Source head | `dc631d2` |
-| Published APK tip | `37a4e29` (source parent `dc631d2`) |
+| Source head | `10499ac` |
+| Published APK tip | `21c219b` (source parent `10499ac`) |
 | APK sha256 (prefix) | `f3e6e74a7ce70948c` |
 | Checks | 51 + 14 + 130 Java, 18 + 6 Python = **219** |
 | Repo | `https://github.com/JohnOlowe/Moviebox.git` |
