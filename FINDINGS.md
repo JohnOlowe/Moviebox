@@ -24,59 +24,32 @@ treat it as unproven.
 
 ---
 
-## 1. The series "0.0B" bug — *partly* explained; read `CORRECTION.md` first
+## 1. The series "0.0B" bug — the notice, not the deadline
 
-> **Correction (written after the user challenged the history).** The flat-12-second probe was
-> added on **2026-11-06** (`f990d29`) — 72 hours *before* the last successful series download on
-> 2026-11-09. So the deadline cannot be the whole story, and "the catalog withholds the size" is
-> the notice signature rather than a normal response. The deadline is still a real defect and the
-> fix still stands, but the leading hypothesis for December is now a **series-only server-side
-> notice**. See `CORRECTION.md` for the timeline and the one log line that settles it.
+> **Read `CORRECTION.md` and `CORRECTION_2.md` first; they supersede earlier drafts of this
+> section.** The short version: I ran the real `hx` classes against the live API. Under a
+> notice the entire 10-item size probe completes in **216 ms**, so the 12-second deadline never
+> fires and the "starved probe" theory is **retracted as the cause**.
 
-### What the user saw
-Movies download normally. Series episodes render as `0.0B` and never download.
+What reproduces the user's symptom exactly, measured with the app's own code:
 
-### The actual cause: a size-probe deadline, not the notice, not the router
-A series popup returns one file per episode whose `size` the catalog withheld. `AppPatch.probeMissingResourceListSizes`
-opens each episode's DASH manifest to learn its exact length. It did that under a **flat 12-second
-deadline for the whole batch across 4 threads**.
+| stage | live result |
+|---|---|
+| `/subject-api/resource` | 10 items, 1 link, 1 size (824,720 B, 23 s), all `/other/` |
+| `rewriteResourceList` | every `size` → 0, links → loopback `stream.mp4` |
+| `DashServer.probeExactLength` | 0 in ~2 ms (notice URL short-circuits) |
+| resulting row | `size=0`, `sizeFormat=Resolving…`, `status=5` ← the user's `0.0B` |
 
-Measured cost per episode on the device: **1.3–3.5 s** (play-info round trip + manifest fetch),
-8 s worst case. Waves needed = `ceil(items/4)`, so with 8 items the last wave starts at ~10.5 s
-and has 1.5 s left. The episodes that lose the race keep `size = 0` and are written as
-**completed** rows reading `Resolving…` / `0.0B`.
+`NoticeSignature` correctly reports `NOTICE` on live bytes. The router correctly refuses to
+certify a 23-second clip as an episode. Both behaviours are right; the catalog is the problem.
 
-A movie list has exactly **one** item, so it always finished in time. That is the whole
-"movies work, series don't" asymmetry.
+Keeping the deadline work (`63b04c9`) is still worthwhile for genuinely slow catalogs, but it is
+**not** the fix and must not be presented as one.
 
-Reproduced with the same arithmetic (this is in `ZERO_BYTE_SERIES_BUDGET_FIX.md`):
-
-| episodes | s/episode | old 12 s | new budget |
-|---|---|---|---|
-| 8 | 6.0 | 7/8 | 8/8 |
-| 10 | 4.5 | 8/10 | 10/10 |
-| 12 | 8.0 | 4/12 | 12/12 |
-| 16 | 6.0 | 7/16 | 16/16 |
-
-### What was changed (`63b04c9`)
-1. `AppPatch.resourceProbeDeadlineMs(items, pool)` = `ceil(items/pool) × 20 s + 5 s`. Testable
-   without a device; `poolSize <= 0` clamps to 1 so it cannot divide by zero.
-2. A lost race is retried once in a fresh batch (`RESOURCE_PROBE_RETRY_ATTEMPTS = 2`).
-3. `HistoryResources.Resource.isResolvedWithoutSize()` — a file the catalog **named** with no
-   byte count keeps its resource/post identity. `isUsable()` still requires `size > 0`, so an
-   unsized file can never be certified or counted as done.
-4. `HistoryResourceResolver.allSized()` — "complete" now means every episode has a real size.
-5. The resource log line prints `cause=notice|no-link|no-quality|no-coordinates|probe-timeout|partial-probe-timeout`.
-
-### The distinction that makes it safe
-| payload | meaning | behaviour |
-|---|---|---|
-| `{"resourceId":…, "size": 0}` | catalog named the file, bytes unknown | **keep** the identity, never count as done |
-| `{…}` with no `size` field at all | malformed / junk | drop, mark `malformedResources` |
-
-Pinned by `HistoryRecoveryTest.anExplicitZeroSizeKeepsTheNamedFileButAMissingSizeIsStillMalformed`.
-
----
+**The one fact that decides everything:** the account reachable from a cloud sandbox is
+notice-gated for **movies too**, while the user's account only fails on **series**. So the
+server is gating on account state. Episode titles settle it — a failing series whose episode
+names render normally is being served the *real* list; blank episode names mean the notice.
 
 ## 2. Ruled out — do not spend time here again
 
