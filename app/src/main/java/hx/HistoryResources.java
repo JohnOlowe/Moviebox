@@ -41,6 +41,19 @@ public final class HistoryResources {
                     && se >= 0 && ep >= 0;
         }
 
+        /**
+         * The catalog named a real, downloadable file for this exact episode and quality, but
+         * the byte count is not known yet. That is a different thing from "no file", and it is
+         * the state a size probe leaves behind when it runs out of time. Callers must not treat
+         * it as zero bytes.
+         */
+        public boolean isResolvedWithoutSize() {
+            return size <= 0 && !subjectId.isEmpty() && !resourceId.isEmpty()
+                    && !resourceId.startsWith("ported_") && !postId.isEmpty()
+                    && !postId.startsWith("ported_") && resolution > 0
+                    && se >= 0 && ep >= 0;
+        }
+
         public String episodeKey() { return key(se, ep); }
 
         public JSONObject toJson() {
@@ -233,7 +246,8 @@ public final class HistoryResources {
     public static Resource fromJson(JSONObject o) {
         if (o == null) return null;
         Resource r = readResource(o, new Resource());
-        return r.isUsable() ? r : null;
+        if (r.isUsable()) return r;
+        return o.has("size") && r.isResolvedWithoutSize() ? r : null;
     }
 
     private static void readArray(JSONArray arr, Resource parent, Map<String, Resource> out, int depth, Page page) {
@@ -255,6 +269,12 @@ public final class HistoryResources {
             if (!nested) {
                 if (r.resolution > 0) page.qualities.add(Integer.valueOf(r.resolution));
                 if (r.isUsable()) out.put(r.resourceId + ":" + r.resolution + ":" + r.episodeKey(), r);
+                else if (o.has("size") && r.isResolvedWithoutSize()) {
+                    // The router stamped size=0 on a file the catalog named: the byte count is
+                    // unknown, not absent. Keep the identity a retry needs.
+                    // (An item that omits "size" entirely is malformed and still dropped.)
+                    out.put(r.resourceId + ":" + r.resolution + ":" + r.episodeKey(), r);
+                }
                 else if (o.has("resourceId") || o.has("size")) page.malformedResources = true;
             }
         }

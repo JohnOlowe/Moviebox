@@ -45,7 +45,11 @@ public final class AppPatch {
     private static final Set<String> CLEAN_DEVICE_IDS = Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
     private static volatile String activeCleanDeviceId;
     private static volatile String fallbackRawDeviceSeed;
-    private static final ExecutorService RESOURCE_PROBE_POOL = Executors.newFixedThreadPool(4, new ThreadFactory() {
+    static final int RESOURCE_PROBE_POOL_SIZE = 4;
+    /** One retry for a file that lost the previous size race; two is enough and stays bounded. */
+    static final int RESOURCE_PROBE_RETRY_ATTEMPTS = 2;
+    private static final ExecutorService RESOURCE_PROBE_POOL =
+            Executors.newFixedThreadPool(RESOURCE_PROBE_POOL_SIZE, new ThreadFactory() {
         @Override public Thread newThread(Runnable r) {
             Thread t = new Thread(r, "mb-res-probe");
             t.setDaemon(true);
@@ -598,7 +602,43 @@ public final class AppPatch {
         }
     }
 
+    /**
+     * Opening one episode's DASH manifest costs a play-info round trip plus a manifest fetch.
+     * The device log measures 1.3–3.5 s per episode when the network is healthy. A flat deadline
+     * for the whole batch therefore resolved only the first few probes, and every episode that
+     * lost that race was stored as an unknown size — the "0.0B" rows. Size the deadline from the
+     * work: full waves through {@link #RESOURCE_PROBE_POOL}, plus slack.
+     */
+    static long resourceProbeDeadlineMs(int targets, int poolSize) {
+        long perItem = 20_000L; // DashServer.PROBE_TIMEOUT_MS is 8 s twice over; this is generous.
+        long waves = (Math.max(1, targets) + Math.max(1, poolSize) - 1L) / Math.max(1, poolSize);
+        return waves * perItem + 5_000L;
+    }
+
     private static int probeMissingResourceListSizes(JSONObject data, final String subjectId, int fallbackQuality) {
+        int updated = probeMissingResourceListSizesOnce(data, subjectId, fallbackQuality);
+        // A file the catalog named but could not be sized yet is retried once, in a fresh batch.
+        // Losing one race must not leave the row showing 0 B until the user Syncs by hand.
+        for (int attempt = 0; attempt < RESOURCE_PROBE_RETRY_ATTEMPTS; attempt++) {
+            if (countUnsizedResourceRows(data) == 0) break;
+            updated += probeMissingResourceListSizesOnce(data, subjectId, fallbackQuality);
+        }
+        return updated;
+    }
+
+    private static int countUnsizedResourceRows(JSONObject data) {
+        JSONArray list = data == null ? null : data.optJSONArray("list");
+        if (list == null) return 0;
+        int n = 0;
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject item = list.optJSONObject(i);
+            if (item != null && item.optLong("size", 0L) <= 1L
+                    && !item.optString("resourceLink", "").isEmpty()) n++;
+        }
+        return n;
+    }
+
+    private static int probeMissingResourceListSizesOnce(JSONObject data, final String subjectId, int fallbackQuality) {
         JSONArray list = data.optJSONArray("list");
         if (list == null || list.length() == 0 || list.length() > 16) return 0;
         final List<JSONObject> targets = new ArrayList<JSONObject>();
@@ -632,7 +672,8 @@ public final class AppPatch {
                     }
                 }));
             }
-            long deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(12);
+            long deadlineNs = System.nanoTime()
+                    + TimeUnit.MILLISECONDS.toNanos(resourceProbeDeadlineMs(targets.size(), RESOURCE_PROBE_POOL_SIZE));
             for (int i = 0; i < futures.size(); i++) {
                 long remMs = Math.max(50L, TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime()));
                 try {
@@ -953,6 +994,24 @@ public final class AppPatch {
         return traceZeroSeriesSizes(req, data, subjectId);
     }
 
+    /**
+     * The single reason {@link #probeMissingResourceListSizes} could have left these rows at 0.
+     * Ordered from "the catalog sent nothing usable" to "we ran out of time".
+     */
+    static String zeroSizeCause(JSONArray list, JSONObject first, boolean placeholder) {
+        if (list == null || first == null) return "no-rows";
+        if (placeholder) return "notice";
+        String link = first.optString("resourceLink", "");
+        if (link.isEmpty()) return "no-link";
+        if (first.optInt("resolution", 0) <= 0) return "no-quality";
+        if (first.optInt("se", -1) < 0 || first.optInt("ep", -1) < 0) return "no-coordinates";
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject item = list.optJSONObject(i);
+            if (item != null && item.optLong("size", 0L) > 1L) return "partial-probe-timeout";
+        }
+        return "probe-timeout";
+    }
+
     private static String traceZeroSeriesSizes(Request req, JSONObject data, String subjectId) {
         try {
             JSONArray list = data.optJSONArray("list");
@@ -977,10 +1036,13 @@ public final class AppPatch {
               .append(" parentEp=").append(data.has("ep") ? data.optString("ep") : "absent");
             if (first != null) {
                 String link = first.optString("resourceLink", "");
+                boolean placeholder = DashServer.isPlaceholderUrl(link);
                 sb.append(" item0Size=").append(first.optLong("size", -1))
                   .append(" item0Res=").append(first.optInt("resolution", -1))
-                  .append(" placeholder=").append(DashServer.isPlaceholderUrl(link))
+                  .append(" placeholder=").append(placeholder)
                   .append(" blanked=").append(blankLink);
+                // One word for the cause, so "0.0 B" is never left unexplained.
+                sb.append(" cause=").append(zeroSizeCause(list, first, placeholder));
                 // Path only: enough to tell "other/" from a CDN path, no token or hash.
                 int slash = link.indexOf('/', link.indexOf("//") + 2);
                 if (slash > 0) {
