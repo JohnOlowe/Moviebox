@@ -1,5 +1,9 @@
 # AGENTS.md — MovieBox Decompilation, Build & Publish Guide
 
+> **Read [`FINDINGS.md`](FINDINGS.md) first.** It is the evidence ledger: what has been
+> measured, what was ruled out and why, the device-DB cheat-sheet, the log vocabulary, the
+> live-API client, and the build/publish traps. This file is the rulebook; that one is the map.
+
 ## Overview
 
 This repository contains the decompiled source code, resources, manifest, SDK-less
@@ -64,6 +68,15 @@ built using the toolchain from [`JohnOlowe/GhostHand`](https://github.com/JohnOl
    from a grouped file count or total size. Bound/cache/coalesce foreground catalog work,
    cancel stale searches, and keep image work off the save queue. A fast suggestion cache
    is not exhaustive unique-exact-match proof.
+
+10. **Never leave a zero unexplained:** when a size, duration or count cannot be learned,
+    record *why* in one field-log line and keep the identity you do have. A file the catalog
+    named with an unknown byte count is not the same as a missing file — see the `size: 0`
+    vs. no-`size`-key rule in `FINDINGS.md` §1. Do not certify an unsized file as complete.
+11. **Budget probes by work, not by a flat ceiling:** remote size probes run through a bounded
+    pool; the deadline must be `ceil(items/pool) × timeout`, retried once. A flat deadline
+    silently starves the tail of a list, and a series list is always the tail. That exact bug
+    produced the "0.0B" episodes.
 
 9. **Bound memory work at the real native entry points:** Do not fan out full Downloads
    reloads through both event buses and repeated reflective fragment/ViewModel calls.
