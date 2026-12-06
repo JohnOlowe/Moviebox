@@ -46,6 +46,10 @@ public final class AppPatch {
     private static volatile String activeCleanDeviceId;
     private static volatile String fallbackRawDeviceSeed;
     static final int RESOURCE_PROBE_POOL_SIZE = 4;
+    /** Hard ceiling on how long a size probe may block the thread that asked for the list. */
+    static final long PROBE_WALL_CEILING_MS = 6_000L;
+    /** Shown per episode when the catalog withholds the file. Never a fabricated byte count. */
+    static final String NOTICE_SIZE_LABEL = "Unavailable";
     /** One retry for a file that lost the previous size race; two is enough and stays bounded. */
     static final int RESOURCE_PROBE_RETRY_ATTEMPTS = 2;
     private static final ExecutorService RESOURCE_PROBE_POOL =
@@ -586,6 +590,9 @@ public final class AppPatch {
                     // notice, not the title. Say so once, plainly, instead of letting a
                     // 23-second clip become a "completed" episode at 824 KB.
                     logE("catalog is serving one file for every item (notice), subject " + subjectId, null);
+                    // A bare "0 B" reads like a bug in the app. State the real reason on the
+                    // rows themselves, and keep hasSize=true so the step buttons still work.
+                    if (labelNoticeRows(data, subjectId) > 0) return root.toString();
                 }
             } catch (Throwable ignored) {}
             if (routed == 0 && !subjectId.isEmpty()) {
@@ -610,9 +617,50 @@ public final class AppPatch {
      * work: full waves through {@link #RESOURCE_PROBE_POOL}, plus slack.
      */
     static long resourceProbeDeadlineMs(int targets, int poolSize) {
-        long perItem = 20_000L; // DashServer.PROBE_TIMEOUT_MS is 8 s twice over; this is generous.
+        // This runs INSIDE rewriteResourceList, i.e. on the OkHttp interceptor thread, so every
+        // millisecond here freezes the sheet that triggered the request. The 12 s flat deadline
+        // was replaced by `waves x 20 s + 5 s` (45-85 s, 135-255 s with retries), which would
+        // have turned the user's 10-second wait into minutes. A healthy episode resolves in
+        // 1.3-3.5 s (measured 2026-12-05), so a short ceiling resolves every episode that is
+        // going to resolve at all, and bounds the UI cost when the catalog withholds the file.
+        long perItem = 4_000L;
         long waves = (Math.max(1, targets) + Math.max(1, poolSize) - 1L) / Math.max(1, poolSize);
-        return waves * perItem + 5_000L;
+        return Math.min(waves * perItem, PROBE_WALL_CEILING_MS);
+    }
+
+    /**
+     * The catalog is serving one preview clip for every coordinate, so no episode has a real
+     * file. A bare "0 B" looks like an app bug; this states the actual cause on each row.
+     * hasSize stays true so the sheet keeps treating the row as a downloadable card rather
+     * than collapsing the episode list.
+     */
+    static int labelNoticeRows(JSONObject data, String subjectId) {
+        JSONArray list = data == null ? null : data.optJSONArray("list");
+        if (list == null) return 0;
+        int labelled = 0;
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject item = list.optJSONObject(i);
+            if (item == null) continue;
+            if (item.optLong("size", 0L) > 1L) continue;
+            try {
+                item.put("size", 0);
+                item.put("hasSize", true);
+                item.put("sizeFormat", NOTICE_SIZE_LABEL);
+                labelled++;
+            } catch (Throwable ignored) {}
+        }
+        // The quality chips read averageSize; zero them too so the sheet stops promising a size.
+        JSONArray choices = data.optJSONArray("collectionResolutions");
+        if (choices != null) for (int i = 0; i < choices.length(); i++) {
+            JSONObject choice = choices.optJSONObject(i);
+            if (choice != null) {
+                try { choice.put("averageSize", 0); } catch (Throwable ignored) {}
+            }
+        }
+        if (labelled > 0) {
+            logI("labelled " + labelled + " notice rows for " + subjectId);
+        }
+        return labelled;
     }
 
     private static int probeMissingResourceListSizes(JSONObject data, final String subjectId, int fallbackQuality) {

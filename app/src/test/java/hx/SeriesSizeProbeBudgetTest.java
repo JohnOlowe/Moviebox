@@ -22,29 +22,35 @@ public class SeriesSizeProbeBudgetTest {
 
     // ---------------------------------------------------------------- deadline arithmetic
 
-    @Test public void eightEpisodesGetARealisticBudgetNotTwelveSeconds() {
-        long ms = AppPatch.resourceProbeDeadlineMs(8, AppPatch.RESOURCE_PROBE_POOL_SIZE);
-        // 2 waves x 20 s + 5 s slack. The old flat 12 s covered 4.5 s/episode and failed at 6 s.
-        assertEquals(45_000L, ms);
-        assertTrue("must exceed the old 12 s ceiling that starved later episodes", ms > 12_000L);
+    @Test public void theProbeNeverFreezesTheDownloadSheetForLong() {
+        // Regression: the budget was briefly raised to waves x 20 s + 5 s (45-85 s, and
+        // 135-255 s with retries) to "stop starving" the probe. It runs on the interceptor
+        // thread, so that froze the sheet the user had to wait on. The ceiling is now hard.
+        for (int n : new int[]{1, 7, 8, 10, 16, 40}) {
+            long ms = AppPatch.resourceProbeDeadlineMs(n, AppPatch.RESOURCE_PROBE_POOL_SIZE);
+            assertTrue("n=" + n + " blocked the sheet for " + ms + "ms",
+                    ms <= AppPatch.PROBE_WALL_CEILING_MS);
+        }
+        assertEquals("a small batch finishes inside one short wave", 4_000L,
+                AppPatch.resourceProbeDeadlineMs(4, 4));
     }
 
-    @Test public void budgetScalesWithTheNumberOfWavesNotAsAFlatCeiling() {
-        long one = AppPatch.resourceProbeDeadlineMs(1, 4);
-        long sixteen = AppPatch.resourceProbeDeadlineMs(16, 4);
-        long eight = AppPatch.resourceProbeDeadlineMs(8, 4);
-        assertTrue("more episodes need more wall clock", sixteen > eight);
-        assertTrue(eight > one);
-        assertEquals("a single episode must still be bounded by one timeout", 25_000L, one);
-        assertEquals("4 waves for 16 episodes on 4 threads", 85_000L, sixteen);
+    @Test public void aHealthyEpisodeAtThreePointFiveSecondsStillFits() {
+        // Measured on the device 2026-12-05: 1.3-3.5 s per real episode.
+        assertTrue(AppPatch.resourceProbeDeadlineMs(1, 4) >= 3_500L);
+    }
+
+    @Test public void theCeilingIsShorterThanTheWaitTheUserAlreadyComplainsAbout() {
+        // They reported ~10 s for a season. The fix must be strictly faster, not slower.
+        assertTrue(AppPatch.PROBE_WALL_CEILING_MS < 10_000L);
     }
 
     @Test public void degenerateInputDoesNotDivideByZero() {
-        assertEquals("an empty batch still gets one timeout", 25_000L,
+        assertEquals("an empty batch still gets one wave", 4_000L,
                 AppPatch.resourceProbeDeadlineMs(0, 4));
-        assertEquals("negative counts clamp to one wave", 25_000L,
+        assertEquals("negative counts clamp to one wave", 4_000L,
                 AppPatch.resourceProbeDeadlineMs(-3, 4));
-        assertEquals("a bad pool size must not divide by zero", 165_000L,
+        assertEquals("a bad pool size must not divide by zero", AppPatch.PROBE_WALL_CEILING_MS,
                 AppPatch.resourceProbeDeadlineMs(8, 0));
     }
 

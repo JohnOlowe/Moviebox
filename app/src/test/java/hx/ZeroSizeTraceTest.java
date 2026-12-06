@@ -44,4 +44,42 @@ public class ZeroSizeTraceTest {
         assertFalse("the notice hash must not be logged", line.contains("80da5272"));
         assertFalse("a full URL must not be logged", line.contains("https://"));
     }
+
+    @Test public void noticeRowsAreLabelledHonestlyInsteadOfShowingABareZero() throws Exception {
+        // The user sees "0 B" for every episode and it reads like an app bug. When the catalog
+        // serves one preview clip for every coordinate, the rows must say so, keep the card
+        // usable, and never carry a fabricated byte count.
+        JSONObject data = new JSONObject().put("subjectId", "5209002732488643616").put("subjectType", 2)
+                .put("list", new JSONArray()
+                        .put(new JSONObject().put("resourceId", "r1").put("se", 1).put("ep", 1)
+                                .put("resolution", 360).put("size", 0)
+                                .put("resourceLink", "http://127.0.0.1:1/stream.mp4?subjectId=x"))
+                        .put(new JSONObject().put("resourceId", "r2").put("se", 1).put("ep", 2)
+                                .put("resolution", 360).put("size", 0)
+                                .put("resourceLink", "http://127.0.0.1:1/stream.mp4?subjectId=x")))
+                .put("collectionResolutions", new JSONArray().put(
+                        new JSONObject().put("resolution", 360).put("averageSize", 91_421_822)));
+
+        int labelled = AppPatch.labelNoticeRows(data, "5209002732488643616");
+
+        assertEquals(2, labelled);
+        for (int i = 0; i < 2; i++) {
+            JSONObject row = data.getJSONArray("list").getJSONObject(i);
+            assertEquals("no invented bytes", 0L, row.getLong("size"));
+            assertEquals(AppPatch.NOTICE_SIZE_LABEL, row.getString("sizeFormat"));
+            assertTrue("the card must stay usable so the episode list does not collapse",
+                    row.getBoolean("hasSize"));
+        }
+        assertEquals("a promised averageSize must not survive a notice",
+                0L, data.getJSONArray("collectionResolutions").getJSONObject(0).getLong("averageSize"));
+    }
+
+    @Test public void aRowThatAlreadyHasARealSizeIsNeverRelabelled() throws Exception {
+        JSONObject data = new JSONObject().put("list", new JSONArray().put(
+                new JSONObject().put("resourceId", "r1").put("se", 1).put("ep", 1)
+                        .put("resolution", 1080).put("size", 699_086_118L)));
+        assertEquals(0, AppPatch.labelNoticeRows(data, "sid"));
+        assertEquals(699_086_118L, data.getJSONArray("list").getJSONObject(0).getLong("size"));
+        assertFalse(data.getJSONArray("list").getJSONObject(0).has("sizeFormat"));
+    }
 }
