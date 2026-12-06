@@ -137,7 +137,7 @@ if [ "$RUN_TESTS" -eq 1 ]; then
             "$ROOT/toolchain/test_support/android/util/Log.java" "$ROOT/toolchain/test_support/android/util/Xml.java"
         # Real HTTP, JSON, XML and fragmented-MP4 data; only Android logging/XML entry points are bridged.
         "$JAVA" -cp "$TEST_BRIDGES:$TEST_CLASSES:$MAIN_CLASSES:$TEST_HTTP_JAR:$VENDOR/test-json-20250517.jar:$TEST_XML_JAR:$CLASSPATH_JAR:$VENDOR/kotlin-stdlib.jar:$VENDOR/junit.jar:$VENDOR/hamcrest.jar:$ANDROID_JAR" \
-            org.junit.runner.JUnitCore hx.DownloadResourceMetadataTest hx.DownloadTransportTest hx.HistoryMatcherTest hx.HistoryNativeSearchTest hx.HistoryStartupTest hx.HistoryMatcherNavigationTest hx.TrailerOnlySubjectTest hx.ResourceShapeDiagnosticTest
+            org.junit.runner.JUnitCore hx.DownloadResourceMetadataTest hx.DownloadTransportTest hx.HistoryMatcherTest hx.HistoryNativeSearchTest hx.HistoryStartupTest hx.HistoryMatcherNavigationTest hx.TrailerOnlySubjectTest hx.ResourceShapeDiagnosticTest hx.NoticeSignatureTest
         # Constrained-heap concurrency/range regression: do not hide a 512 MiB phone OOM behind a large host heap.
         "$JAVA" -Xmx64m -cp "$TEST_BRIDGES:$TEST_CLASSES:$MAIN_CLASSES:$TEST_HTTP_JAR:$VENDOR/test-json-20250517.jar:$TEST_XML_JAR:$CLASSPATH_JAR:$VENDOR/kotlin-stdlib.jar:$VENDOR/junit.jar:$VENDOR/hamcrest.jar:$ANDROID_JAR" \
             org.junit.runner.JUnitCore hx.NativeListLoadSchedulerTest hx.DashReadMemoryTest

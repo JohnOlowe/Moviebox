@@ -573,7 +573,15 @@ public final class AppPatch {
             }
             logI("resource list " + subjectId + ": routed " + routed + " items");
             try {
-                logI("resource shape " + describeResourceShape(req, body, data, routed));
+                NoticeSignature.Verdict verdict = NoticeSignature.inspect(data);
+                logI("resource shape " + describeResourceShape(req, body, data, routed)
+                        + " " + verdict.describe());
+                if (verdict.notice) {
+                    // Every coordinate resolves to one file: the catalog is serving the
+                    // notice, not the title. Say so once, plainly, instead of letting a
+                    // 23-second clip become a "completed" episode at 824 KB.
+                    logE("catalog is serving one file for every item (notice), subject " + subjectId, null);
+                }
             } catch (Throwable ignored) {}
             if (routed == 0 && !subjectId.isEmpty()) {
                 // Answer the earlier open question in the field log without dumping a body:
