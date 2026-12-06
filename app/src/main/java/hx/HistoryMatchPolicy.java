@@ -71,12 +71,28 @@ public final class HistoryMatchPolicy {
                 else if (c.subjectType == subjectType) exact.put(c.subjectId, c);
             }
         }
+        // A trailer-only twin is the same title, year and type, so it counts as an exact hit
+        // unless one of the hits is positively known to own files. In that case the resource-
+        // bearing subject is the only acceptable unique match.
+        boolean anyHasResources = false;
+        for (DownloadHistoryManager.CandidateSubject c : exact.values()) {
+            if (c.catalogCapability == CatalogSubjectCapability.HAS_RESOURCES) { anyHasResources = true; break; }
+        }
+        if (anyHasResources) {
+            java.util.Iterator<Map.Entry<String, DownloadHistoryManager.CandidateSubject>> it =
+                    exact.entrySet().iterator();
+            while (it.hasNext()) {
+                if (it.next().getValue().catalogCapability == CatalogSubjectCapability.NO_RESOURCES) it.remove();
+            }
+            untypedExact.clear();
+        }
         out.exactCount = exact.size();
         if (out.exactCount == 1) {
             out.unique = exact.values().iterator().next();
             boolean yearAgrees = hintYear == null || hintYear.isEmpty() || hintYear.equals(out.unique.getYear());
             untypedExact.removeAll(exact.keySet());
-            out.safe = complete && yearAgrees && untypedExact.isEmpty();
+            out.safe = complete && yearAgrees && untypedExact.isEmpty()
+                    && !CatalogSubjectCapability.blocksDownloads(out.unique.catalogCapability);
         }
         return out;
     }

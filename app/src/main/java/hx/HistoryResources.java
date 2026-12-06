@@ -74,6 +74,8 @@ public final class HistoryResources {
         public final Set<Integer> qualities = new TreeSet<Integer>(Collections.reverseOrder());
         public boolean valid;
         public boolean qualitiesKnown;
+        /** Successful response that positively declares no files (hasResource:false or empty list). */
+        public boolean catalogEmpty;
         public boolean malformedResources;
         public boolean hasMore;
         public boolean pagingKnown;
@@ -202,6 +204,18 @@ public final class HistoryResources {
                 if ((quality == null ? declared.optInt(i, 0) : quality.optInt("resolution", 0)) <= 0) page.qualitiesKnown = false;
             }
             page.qualities.addAll(collectionQualities);
+            // Only a successful, subject-scoped response can testify that a title owns no files.
+            // A resource list that exists but is empty, or an explicit hasResource:false, is a
+            // trailer-only catalog entry: no episode can ever have a real size.
+            boolean hasResource = CatalogSubjectCapability.parseHasResource(raw) == CatalogSubjectCapability.NO_RESOURCES;
+            boolean sawListField = data.has("list") || data.has("items") || data.has("downloads")
+                    || data.has("resourceDetectors");
+            // An empty list with no declared qualities is only proof when the response also
+            // carries no total/paging volume; an empty first page of a real catalog is not.
+            int declaredCount = data.optInt("totalEpisode", data.optInt("totalCount", 0));
+            page.catalogEmpty = page.resources.isEmpty() && (hasResource
+                    || (sawListField && declaredQualities.size() == 0 && declaredCount <= 0
+                        && !page.malformedResources));
             JSONObject pager = data.optJSONObject("pager");
             if (pager != null) {
                 page.pagingKnown = pager.opt("hasMore") instanceof Boolean;

@@ -362,6 +362,13 @@ public final class DownloadHistoryPortDialog {
         entrySynLp.rightMargin = dp(dialogCtx, 6);
         statusRow.addView(btnEntrySynopsis, entrySynLp);
 
+        final TextView btnEntryFixMatch = createPillButton(dialogCtx, "Fix Match", "#3A2E16", "#FFD166");
+        btnEntryFixMatch.setVisibility(View.GONE);
+        LinearLayout.LayoutParams fixLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(dialogCtx, 24));
+        fixLp.rightMargin = dp(dialogCtx, 6);
+        statusRow.addView(btnEntryFixMatch, fixLp);
+
         TextView btnMarkRemoved = createPillButton(dialogCtx, "Mark Removed", "#3A2226", "#FF9E9E");
         statusRow.addView(btnMarkRemoved, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, dp(dialogCtx, 24)));
@@ -661,9 +668,19 @@ public final class DownloadHistoryPortDialog {
                 }
                 setTextIfChanged(tvEntryMeta, meta.toString());
 
+                boolean trailerOnly = match != null
+                        && match.catalogCapability == CatalogSubjectCapability.NO_RESOURCES;
+                btnEntryFixMatch.setVisibility(trailerOnly ? View.VISIBLE : View.GONE);
                 if (match != null && match.markedRemoved) {
                     setTextIfChanged(tvEntryMatchStatus, "Status: Marked as Removed from Catalog (Offline History Preserved)");
                     tvEntryMatchStatus.setTextColor(Color.parseColor("#FF9E9E"));
+                } else if (trailerOnly) {
+                    String alt = match.catalogAlternateTitle == null ? "" : match.catalogAlternateTitle.trim();
+                    StringBuilder sb = new StringBuilder("⚠ Catalog entry has a trailer but no files — 0 B is expected");
+                    if (!alt.isEmpty()) sb.append("\n\"").append(alt).append("\" has the same title and the real episodes");
+                    sb.append("\nTap \"Fix Match\" to re-link; nothing on disk is deleted.");
+                    setTextIfChanged(tvEntryMatchStatus, sb.toString());
+                    tvEntryMatchStatus.setTextColor(Color.parseColor("#FFD166"));
                 } else if (match != null && !match.subjectId.isEmpty() && !match.subjectId.startsWith("ported_")) {
                     String prefix = match.userConfirmed
                             ? (match.autoVerified ? "✓ Exact-name verified: " : "✓ User Verified: ") : "Auto-Matched: ";
@@ -1311,6 +1328,37 @@ public final class DownloadHistoryPortDialog {
                     rebuildHistoryDrawerListRef[0].run();
                 }
                 selectRankAction.run();
+            }
+        });
+
+        btnEntryFixMatch.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                final int rank = currentRank[0];
+                btnEntryFixMatch.setEnabled(false);
+                btnEntryFixMatch.setText("Matching…");
+                CATALOG_ACTIONS.execute(new Runnable() {
+                    @Override public void run() {
+                        boolean repaired = false;
+                        try {
+                            repaired = DownloadHistoryManager.repairEmptyCatalogMatch(dialogCtx, rank);
+                        } catch (Throwable ignored) {}
+                        final boolean ok = repaired;
+                        getMainHandler().post(new Runnable() {
+                            @Override public void run() {
+                                if (closed[0]) return;
+                                btnEntryFixMatch.setEnabled(true);
+                                btnEntryFixMatch.setText("Fix Match");
+                                refreshEntryHeaderRef[0].run();
+                                requestDrawerRefresh.run();
+                                Toast.makeText(dialogCtx, ok
+                                        ? "Re-linked to the exact-title entry that has the files. Existing rows were preserved."
+                                        : "No better exact-title entry was found. Use Search Exact below and pick the series/movie that lists qualities.",
+                                        Toast.LENGTH_LONG).show();
+                            }
+                        });
+                    }
+                });
             }
         });
 
@@ -2467,6 +2515,9 @@ public final class DownloadHistoryPortDialog {
         if (entry.resolution > 0) sb.append(" (").append(entry.resolution).append("P)");
         if (!cand.resolutionSummary.isEmpty()) {
             sb.append("  |  Catalog Sizes: ").append(cand.resolutionSummary);
+        }
+        if (cand.catalogCapability == CatalogSubjectCapability.NO_RESOURCES) {
+            sb.append("\n⚠ Trailer-only catalog entry: no episode/movie files (0 B). Pick another match.");
         }
         tvSubMeta.setText(sb.toString());
     }

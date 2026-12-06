@@ -572,6 +572,13 @@ public final class AppPatch {
                 routed += probeMissingResourceListSizes(data, subjectId, quality);
             }
             logI("resource list " + subjectId + ": routed " + routed + " items");
+            if (routed == 0 && !subjectId.isEmpty()) {
+                // Answer the earlier open question in the field log without dumping a body:
+                // a successful response with an empty list means the subject is trailer-only.
+                try {
+                    DownloadHistoryManager.observeCatalogResources(subjectId, body);
+                } catch (Throwable ignored) {}
+            }
             return routed > 0 ? root.toString() : body;
         } catch (Throwable t) {
             logE("rewriteResourceList failed", t);

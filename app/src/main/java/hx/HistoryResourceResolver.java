@@ -23,6 +23,12 @@ public final class HistoryResourceResolver {
                 new LinkedHashMap<String, HistoryResources.Resource>();
         public boolean complete;
         public String message = "Catalog resources unavailable; will retry.";
+        /**
+         * A well-formed, successful response that declared no downloadable files at all
+         * (an empty "list" with no qualities, or an explicit hasResource:false). This is
+         * evidence that the subject is a trailer-only entry, not a network failure.
+         */
+        public boolean catalogEmpty;
     }
 
     private HistoryResourceResolver() {}
@@ -39,6 +45,11 @@ public final class HistoryResourceResolver {
         // can fail even when the card already displayed valid 480p/720p choices.
         HistoryResources.Page first = source.fetch(subjectId, series ? 0 : historicalQuality, "1", 1);
         if (first == null || !first.valid || source.cancelled()) return result;
+        if (first.catalogEmpty) {
+            result.catalogEmpty = true;
+            result.message = "This catalog entry has a trailer but no downloadable files.";
+            return result;
+        }
 
         if (series && !first.qualitiesKnown) {
             result.message = "Quality catalog unavailable; cannot prove the highest quality yet. Retry Sync.";

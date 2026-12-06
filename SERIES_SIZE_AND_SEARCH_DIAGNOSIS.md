@@ -80,3 +80,88 @@ Two contributing defects were repaired here, and one was measured:
 The next upload of `current_moviebox_logs.txt` after this build answers both directly:
 `MovieBoxPatch: search … -> HTTP n code=n items=n` and
 `MovieBoxPatch: resource sizes <sid>: type=… qualities=…`.
+
+---
+
+# Follow-up (2026-12-06): the failing series was linked to a trailer-only subject
+
+The 2026-12-05 upload could only say "resource list ...: routed 0 items". The current data set
+answers *why*, and it is not a size problem at all.
+
+## Proven root cause
+
+Rank 2 of **Big Little Lies** was linked to subjectId `1827142679541564408`. That subject is a
+catalog twin that carries a poster and a trailer and **no episode files**:
+
+```text
+POST /wefeed-h5api-bff/detail?subjectId=1827142679541564408
+  subject.title      = "Big Little Lies"
+  subject.subjectType= 2
+  subject.postTitle  = "Trailer-Big Little Lies"
+  subject.hasResource= false          <-- the discriminator
+  data.resource.seasons = []          <-- no seasons, no episodes, no files
+  data.isForbid      = true
+```
+
+Compare with the subject the user's working downloads actually used:
+
+```text
+subjectId 5209002732488643616
+  subject.title      = "Big Little Lies S1-S2"
+  subject.hasResource= true
+  seasons = 2  (S1: 360p/480p x7, S2: 360-2160p x5-7)
+```
+
+`data/oneroom-db` shows both links side by side. Six episodes of S1/S2 downloaded from
+`5209002732488643616` with real sizes (94,646,355 B ... 687,016,980 B). The three "Resolving…"
+rows are the ones bound to `1827142679541564408`:
+
+```text
+1827142679541564408  Big Little Lies  1 1 res=0 size=0  status=5  sizeFormat="Resolving…"
+1827142679541564408  Big Little Lies  1 2 res=0 size=0  status=5  sizeFormat="Resolving…"
+1827142679541564408  Big Little Lies  1 3 res=0 size=0  status=5  sizeFormat="Resolving…"
+5209002732488643616  Big Little Lies  2 1 res=1080 size=586200567 status=5
+```
+
+So the sequence was: an auto-match scored `1827142679541564408` as an exact title hit (same
+title, same 2017 release date, same poster, same subjectType 2), verified it, wrote per-episode
+rows at size 0 with `status=5` (**completed**), and then every download of those rows failed
+because the subject has nothing to download. `0 B` was the honest value; `status=5` and
+`"Resolving…"` were the dishonest ones.
+
+This is why the anti-mod-notice-hash fix in `9a92de3` did not help: no notice URL is ever
+involved. The catalog returns a **successful, empty** resource list.
+
+## Fix (code)
+
+1. **`CatalogSubjectCapability`** (new) reads `hasResource` from a successful catalog response as
+   a three-valued fact - has files / no files / unknown. A region 403, an HTML notice page, a
+   truncated body or a string `"false"` stays *unknown*; only a real JSON `false` blocks.
+2. **Candidate selection prefers the subject that owns files.**
+   `DownloadHistoryManager.preferResourceBearingExact()` drops a confirmed-empty twin whenever an
+   exact-title, same-type alternative exists; `unknown` alternatives stay eligible.
+   `HistoryMatchPolicy.assess()` no longer verifies a subject it knows is empty.
+3. **The download gates are closed.** `catalogBlocksDownloads(match)` refuses
+   `triggerRedownload`, `prepareBeanForRedownload`, `syncNativeResources` and per-episode row
+   creation (`writeEntryRowsToDb`) for a blocklisted subject. Rows that already exist are left
+   alone - no file, row or watch position is deleted.
+4. **The row explains itself.** `DownloadHistoryPortDialog` shows
+   `⚠ Catalog entry has a trailer but no files - 0 B is expected`, names the exact-title
+   alternative when one was found, and adds a **Fix Match** action that re-searches, prefers the
+   resource-bearing exact twin, preserves the episode selection and re-links the rank.
+5. **Runtime self-healing.** A successful but empty `/subject-api/resource` answer - whether it
+   arrives from the history sync or from browsing the title normally - records
+   `catalogCapability = NO_RESOURCES` on every rank bound to that subject, so the deck stops
+   offering a download that cannot work, without any user action.
+
+## Verification
+
+`hx.TrailerOnlySubjectTest` (11 tests) reproduces the exact phone response shapes:
+trailer-only detail, the failed 403, an HTML notice page, a truncated body, an empty resource
+list, a volume-declaring page that must *not* be treated as empty, the resolver result, and the
+match-record round trip. Full suite after the change: **186 checks** - 50 decompile + 14
+play-info + 102 matcher/resource (including the 11 new) + 18 constrained-heap + 6 SQL + 6
+publish + 4 probe-DEX + 3 matcher-DEX, all green.
+
+Still device-only: the live search 403 for the user's region, and clicking Fix Match on the real
+installation.
