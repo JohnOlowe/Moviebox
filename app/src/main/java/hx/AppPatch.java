@@ -572,6 +572,9 @@ public final class AppPatch {
                 routed += probeMissingResourceListSizes(data, subjectId, quality);
             }
             logI("resource list " + subjectId + ": routed " + routed + " items");
+            try {
+                logI("resource shape " + describeResourceShape(req, body, data, routed));
+            } catch (Throwable ignored) {}
             if (routed == 0 && !subjectId.isEmpty()) {
                 // Answer the earlier open question in the field log without dumping a body:
                 // a successful response with an empty list means the subject is trailer-only.
@@ -923,6 +926,75 @@ public final class AppPatch {
                 Log.e(TAG, msg);
             }
         } catch (Throwable ignored) {}
+    }
+
+    /**
+     * One line that answers "what did the server actually send?" without dumping the body.
+     * Keys and counts only: no titles, no URLs, no identifiers beyond the requested subject.
+     * This is what tells us whether the endpoint renamed a field or now nests the list.
+     */
+    static String describeResourceShape(Request req, String body, JSONObject data, int routed) {
+        StringBuilder sb = new StringBuilder();
+        try {
+            sb.append("query{");
+            if (req != null) {
+                for (String name : req.url().queryParameterNames()) {
+                    String v = req.url().queryParameter(name);
+                    sb.append(name).append('=');
+                    // Coordinates and paging are safe to print; free-text values are not.
+                    if (v != null && (v.length() <= 12 || name.equalsIgnoreCase("subjectId"))) {
+                        sb.append(v);
+                    } else {
+                        sb.append("len").append(v == null ? 0 : v.length());
+                    }
+                    sb.append(',');
+                }
+            }
+            sb.append("} code=").append(req == null ? "?" : "ok");
+            sb.append(" keys{");
+            java.util.Iterator<String> it = data.keys();
+            int n = 0;
+            while (it.hasNext() && n < 18) {
+                String key = it.next();
+                Object v = data.opt(key);
+                sb.append(key).append(':');
+                if (v instanceof JSONArray) {
+                    sb.append("arr").append(((JSONArray) v).length());
+                } else if (v instanceof JSONObject) {
+                    sb.append("obj").append(((JSONObject) v).length());
+                } else if (v == null) {
+                    sb.append("null");
+                } else {
+                    String text = String.valueOf(v);
+                    sb.append(text.length() <= 10 ? text : "s").append(text.length() <= 10 ? "" : text.length());
+                }
+                sb.append(' ');
+                n++;
+            }
+            sb.append("} routed=").append(routed);
+            JSONArray list = data.optJSONArray("list");
+            if (list != null && list.length() > 0) {
+                JSONObject first = list.optJSONObject(0);
+                if (first != null) {
+                    sb.append(" item0{");
+                    java.util.Iterator<String> fi = first.keys();
+                    while (fi.hasNext()) {
+                        String key = fi.next();
+                        Object v = first.opt(key);
+                        sb.append(key).append(':');
+                        if (v instanceof JSONArray) sb.append("arr").append(((JSONArray) v).length());
+                        else if (v instanceof JSONObject) sb.append("obj");
+                        else if (v == null) sb.append("null");
+                        else { String t = String.valueOf(v); sb.append(t.length() <= 8 ? t : "s" + t.length()); }
+                        sb.append(' ');
+                    }
+                    sb.append('}');
+                }
+            }
+        } catch (Throwable t) {
+            sb.append(" shape-error");
+        }
+        return sb.toString();
     }
 
     private static int indexOfIgnoreCase(String str, String target, int fromIndex) {
