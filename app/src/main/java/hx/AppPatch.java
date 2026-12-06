@@ -571,7 +571,8 @@ public final class AppPatch {
                     && !HistoryMatcherRequests.isMetadata(req)) {
                 routed += probeMissingResourceListSizes(data, subjectId, quality);
             }
-            logI("resource list " + subjectId + ": routed " + routed + " items");
+            logI("resource list " + subjectId + ": routed " + routed + " items"
+                    + traceZeroSeriesSizes(req, data, subjectId));
             try {
                 NoticeSignature.Verdict verdict = NoticeSignature.inspect(data);
                 logI("resource shape " + describeResourceShape(req, body, data, routed)
@@ -941,6 +942,58 @@ public final class AppPatch {
      * Keys and counts only: no titles, no URLs, no identifiers beyond the requested subject.
      * This is what tells us whether the endpoint renamed a field or now nests the list.
      */
+    /**
+     * Names, in one line, why every item came back at size 0. A series popup answers with a
+     * placeholder link per episode; the router blanks those sizes rather than certify a
+     * 23-second clip. That is correct, but the field log never said so, which left "0.0 B"
+     * looking like a routing bug. This prints the chain: what size the catalog claimed, what
+     * the link looked like, and what replaced it.
+     */
+    static String traceZeroSeriesSizesForTest(Request req, JSONObject data, String subjectId) {
+        return traceZeroSeriesSizes(req, data, subjectId);
+    }
+
+    private static String traceZeroSeriesSizes(Request req, JSONObject data, String subjectId) {
+        try {
+            JSONArray list = data.optJSONArray("list");
+            if (list == null || list.length() == 0) return "";
+            int zero = 0, blankLink = 0;
+            for (int i = 0; i < list.length(); i++) {
+                JSONObject item = list.optJSONObject(i);
+                if (item == null) continue;
+                if (item.optLong("size", 0) <= 1) zero++;
+                if (item.optString("resourceLink", "").isEmpty()) blankLink++;
+            }
+            if (zero == 0) return "";
+            JSONObject first = list.optJSONObject(0);
+            int type = data.optInt("subjectType", 0);
+            String requestedSe = req != null ? req.url().queryParameter("se") : null;
+            String requestedEp = req != null ? req.url().queryParameter("ep") : null;
+            StringBuilder sb = new StringBuilder();
+            sb.append(" | zeroSizes ").append(zero).append('/').append(list.length())
+              .append(" type=").append(type)
+              .append(" req=").append(requestedSe).append(':').append(requestedEp)
+              .append(" parentSe=").append(data.has("se") ? data.optString("se") : "absent")
+              .append(" parentEp=").append(data.has("ep") ? data.optString("ep") : "absent");
+            if (first != null) {
+                String link = first.optString("resourceLink", "");
+                sb.append(" item0Size=").append(first.optLong("size", -1))
+                  .append(" item0Res=").append(first.optInt("resolution", -1))
+                  .append(" placeholder=").append(DashServer.isPlaceholderUrl(link))
+                  .append(" blanked=").append(blankLink);
+                // Path only: enough to tell "other/" from a CDN path, no token or hash.
+                int slash = link.indexOf('/', link.indexOf("//") + 2);
+                if (slash > 0) {
+                    int end = link.indexOf('/', slash + 1);
+                    sb.append(" linkPath=").append(end > 0 ? link.substring(slash, end) : "/");
+                }
+            }
+            return sb.toString();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
     static String describeResourceShape(Request req, String body, JSONObject data, int routed) {
         StringBuilder sb = new StringBuilder();
         try {
