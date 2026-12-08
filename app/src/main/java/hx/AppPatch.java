@@ -577,6 +577,7 @@ public final class AppPatch {
             }
             logI("resource list " + subjectId + ": routed " + routed + " items"
                     + traceZeroSeriesSizes(req, data, subjectId));
+        logAdvertisedVsServed(subjectId, data);
             try {
                 NoticeSignature.Verdict verdict = NoticeSignature.inspect(data);
                 logI("resource shape " + describeResourceShape(req, body, data, routed)
@@ -773,6 +774,43 @@ public final class AppPatch {
                     + "ms, total=" + totalMs + "ms)"
                     + describeUnsizedCause(path, sized, items));
         } catch (Throwable ignored) {}
+    }
+
+    /**
+     * Report, per quality, what the catalog advertised next to what the source serves.
+     *
+     * The popup has one size slot per quality, so the app cannot show a pair. The log can, and the
+     * two numbers disagreeing by 6x is the single most confusing thing about downloading from this
+     * source: 3.7 GB advertised at 2160p and the same ~660 MB delivered for 2160p, 1080p and 480p
+     * alike. Printed once per response so the mismatch is never a mystery again.
+     */
+    static void logAdvertisedVsServed(String subjectId, JSONObject data) {
+        try {
+            if (data == null) return;
+            JSONArray choices = data.optJSONArray("collectionResolutions");
+            if (choices == null || choices.length() == 0) return;
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < choices.length(); i++) {
+                JSONObject choice = choices.optJSONObject(i);
+                if (choice == null) continue;
+                int q = choice.optInt("resolution", 0);
+                if (q <= 0) continue;
+                long served = choice.optLong("averageSize", 0L);
+                long advertised = choice.optLong(DownloadResourceMetadata.ADVERTISED_SIZE, 0L);
+                if (sb.length() > 0) sb.append(" | ");
+                sb.append(q).append("p served=").append(human(served));
+                if (advertised > 1) sb.append(" advertised=").append(human(advertised));
+            }
+            if (sb.length() > 0) logI("sizes " + subjectId + ": " + sb);
+        } catch (Throwable ignored) {}
+    }
+
+    static String human(long bytes) {
+        if (bytes <= 0) return "unknown";
+        if (bytes >= 1L << 30) return String.format(java.util.Locale.ROOT, "%.1f GB", bytes / (double) (1L << 30));
+        if (bytes >= 1L << 20) return String.format(java.util.Locale.ROOT, "%.1f MB", bytes / (double) (1L << 20));
+        if (bytes >= 1L << 10) return String.format(java.util.Locale.ROOT, "%.1f KB", bytes / (double) (1L << 10));
+        return bytes + " B";
     }
 
     static void logResourceProbeResultForTest(int items, long[] sizes, long[] ms) {

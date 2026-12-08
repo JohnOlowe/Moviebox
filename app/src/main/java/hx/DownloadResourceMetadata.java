@@ -13,6 +13,16 @@ final class DownloadResourceMetadata {
         String url(String subjectId, int se, int ep, int quality, long size, String origin);
     }
 
+    /**
+     * The size the catalog claimed, kept next to the size we actually measured.
+     *
+     * Field observation: a title advertised 3.7 GB at 2160p, 1.4 GB at 1080p and 312.7 MB at 480p,
+     * and all three delivered the same ~660 MB. The source serves one file per episode regardless
+     * of the quality asked for, so the advertised figure is not a promise about the download. These
+     * two numbers are therefore reported together rather than one replacing the other.
+     */
+    static final String ADVERTISED_SIZE = "advertisedSize";
+
     private static final long TTL_MS = 10 * 60 * 1000L;
     private static final Map<String, Entry> FILES = new LinkedHashMap<String, Entry>(128, 0.75f, true) {
         @Override protected boolean removeEldestEntry(Map.Entry<String, DownloadResourceMetadata.Entry> e) { return size() > 2048; }
@@ -241,11 +251,41 @@ final class DownloadResourceMetadata {
                 Entry known = lookup(sid, "", 0, 0, q);
                 long size = routes.knownLength(sid, 0, 0, q);
                 if (size <= 1 && known != null) size = known.size;
-                if (size > 1) { choice.put("averageSize", size); changed++; }
+                // What the source serves wins over what the catalog advertises. On every title
+                // checked, each advertised quality resolved to one and the same file, so the
+                // average the popup shows has to describe that file or it is misleading.
+                long served = size;
+                if (served <= 1) served = servedSizeForQuality(list, q);
+                if (served > 1) {
+                    long advertised = choice.optLong("averageSize", 0L);
+                    if (advertised > 1 && advertised != served) choice.put(ADVERTISED_SIZE, advertised);
+                    choice.put("averageSize", served);
+                    changed++;
+                }
                 else if (hasUnresolvedNotice(list)) { choice.put("averageSize", 0); changed++; }
             }
         }
         return changed;
+    }
+
+    /**
+     * The measured size of the file a given quality would actually download.
+     *
+     * Rows carry the quality the catalog asked for; when no rendition matched, the row's link is
+     * the substituted track and its size is that track's. Taking the row whose size is largest at
+     * this quality keeps the choice stable across the repeated passes the popup makes.
+     */
+    static long servedSizeForQuality(JSONArray list, int quality) {
+        if (list == null) return 0L;
+        long best = 0L;
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject row = list.optJSONObject(i);
+            if (row == null) continue;
+            if (row.optInt("resolution", 0) != quality) continue;
+            long sz = row.optLong("size", 0L);
+            if (sz > best) best = sz;
+        }
+        return best;
     }
 
     static int routeItem(String sid, JSONObject item, int parentQuality, int parentSe,
@@ -287,12 +327,19 @@ final class DownloadResourceMetadata {
             size = known.size;
             if (!known.origin.isEmpty() && !DashServer.isPlaceholderUrl(known.origin)) original = known.origin;
         } else if (placeholder) size = 0; // Unknown is safer than a notice clip's byte count.
+        // The catalog's advertised size for this quality, before anything we measured replaces it.
+        // Kept because the two numbers routinely disagree by a large factor, and the popup can only
+        // show one of them. See recordServedSizes().
+        long advertised = size;
         long exact = routes.knownLength(sid, se, ep, quality);
         if (exact > 1) size = exact;
         if (size <= 1) size = 0;
         item.put("resolution", quality);
         item.put("se", se); item.put("ep", ep);
         item.put("size", size);
+        if (advertised > 1 && size > 1 && advertised != size) {
+            item.put(ADVERTISED_SIZE, advertised);
+        }
         item.put("resourceLink", routes.url(sid, se, ep, quality, size, original));
         return changed + 1;
     }

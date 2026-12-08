@@ -206,7 +206,7 @@ final class DashFile {
         final List<Interval> timeline = new ArrayList<>();
     }
 
-    private static final class Manifest {
+    static final class Manifest {
         final List<Representation> representations = new ArrayList<>();
         double presentationSeconds;
     }
@@ -379,6 +379,33 @@ final class DashFile {
 
     static DashFile open(final String manifestUrl, int height, final CookieProvider cookies) throws IOException {
         return open(manifestUrl, height, cookies, true);
+    }
+
+    /**
+     * Read a manifest's track list without probing a single segment.
+     *
+     * Opening a DASH file costs a play-info round trip, a manifest fetch and then a probe of every
+     * segment in the presentation. Deciding whether the requested raster exists must not cost that,
+     * or the answer arrives after the expensive part has already been paid. The field log showed
+     * 8/10 sized with total=233723ms for one series, with each quality row repeating the work.
+     */
+    static Manifest probeManifest(final String manifestUrl, final CookieProvider cookies) throws IOException {
+        return parse(withRetries(new CdnRequest<byte[]>() {
+            @Override
+            public byte[] send() throws IOException {
+                return fetch(manifestUrl, cookies);
+            }
+        }), manifestUrl);
+    }
+
+    /** True when the manifest carries a video track at the requested raster. No segments probed. */
+    static boolean offersRaster(Manifest manifest, int height) {
+        if (manifest == null) return false;
+        for (Representation candidate : manifest.representations) {
+            if (!"video".equals(candidate.type) || candidate.height <= 0) continue;
+            if (matchesQuality(candidate.width, candidate.height, height)) return true;
+        }
+        return false;
     }
 
     /**
@@ -891,9 +918,14 @@ final class DashFile {
         for (Representation candidate : representations) {
             if (!"video".equals(candidate.type) || candidate.height <= 0) continue;
             double distance = Math.abs(rasterOf(candidate.width, candidate.height) - quality);
-            // Ties go to the higher bitrate, so the better encode of an equal raster wins.
-            if (distance < bestDistance
-                    || (distance == bestDistance && best != null && candidate.bandwidth > best.bandwidth)) {
+            // Ties go to the higher bitrate. The earlier form of this test required best != null,
+            // which made the first track win every tie unconditionally: with best null the whole
+            // tie clause was dead, so a manifest that listed 1080p before 720p kept 1080p even when
+            // 720p was the better encode. Track selection must not depend on manifest order.
+            boolean better = best == null
+                    || distance < bestDistance
+                    || (distance == bestDistance && candidate.bandwidth > best.bandwidth);
+            if (better) {
                 best = candidate;
                 bestDistance = distance;
             }

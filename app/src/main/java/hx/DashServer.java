@@ -640,6 +640,21 @@ public final class DashServer {
                 }
                 final int targetHeight = resolution > 0 ? resolution : info.resolution;
                 logI("DashServer opening " + key + " (height=" + targetHeight + ") -> " + info.mpdUrl);
+                // Settle the "is this raster even offered?" question from the manifest alone,
+                // before probing every segment. When it is not, a substitute is required and
+                // pretending otherwise only pays twice: the strict attempt throws after the
+                // manifest fetch, then the caller retries with substitution and fetches it again.
+                // The field log shows that pair on nearly every series row.
+                if (!allowSubstitute) {
+                    final DashFile.Manifest manifest = DashFile.probeManifest(info.mpdUrl,
+                            new DashFile.CookieProvider() {
+                                @Override public String current() { return info.cookie; }
+                                @Override public String refresh(String rejected) { return info.cookie; }
+                            });
+                    if (!DashFile.offersRaster(manifest, targetHeight)) {
+                        throw new DashFile.NotRequestedRenditionException(targetHeight, 0);
+                    }
+                }
                 DashFile opened = DashFile.open(info.mpdUrl, targetHeight, new DashFile.CookieProvider() {
                     private String currentCookie = info.cookie;
 
