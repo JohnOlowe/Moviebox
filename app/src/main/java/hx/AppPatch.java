@@ -658,17 +658,26 @@ public final class AppPatch {
         if (targets.isEmpty()) return 0;
 
         long[] probedSizes = new long[targets.size()];
+        long[] probedMs = new long[targets.size()];
         if (targets.size() == 1) {
             int[] c = coords.get(0);
+            long t0 = System.nanoTime();
             probedSizes[0] = DashServer.probeExactLength(subjectId, c[0], c[1], c[2], origins.get(0), 0L);
+            probedMs[0] = (System.nanoTime() - t0) / 1_000_000L;
         } else {
             List<Future<Long>> futures = new ArrayList<Future<Long>>(targets.size());
             for (int i = 0; i < targets.size(); i++) {
                 final int[] c = coords.get(i);
                 final String origin = origins.get(i);
+                final int slot = i;
                 futures.add(RESOURCE_PROBE_POOL.submit(new Callable<Long>() {
                     @Override public Long call() {
-                        return Long.valueOf(DashServer.probeExactLength(subjectId, c[0], c[1], c[2], origin, 0L));
+                        long t0 = System.nanoTime();
+                        try {
+                            return Long.valueOf(DashServer.probeExactLength(subjectId, c[0], c[1], c[2], origin, 0L));
+                        } finally {
+                            probedMs[slot] = (System.nanoTime() - t0) / 1_000_000L;
+                        }
                     }
                 }));
             }
@@ -708,7 +717,47 @@ public final class AppPatch {
                 }
             } catch (Throwable ignored) {}
         }
+        logResourceProbeResult(subjectId, targets.size(), probedSizes, probedMs);
         return updated;
+    }
+
+    /**
+     * One line that makes the cause of an unsized episode self-evident: did a size arrive at all,
+     * how long the probe actually took, and whether it landed instantly (placeholder path, where
+     * no manifest is fetched) or after real network work (DASH path). Without this, "0 B" can be
+     * blamed on the deadline or on the notice and nobody can tell which.
+     */
+    /**
+     * Which path a batch took, from its timings alone. A placeholder link resolves without
+     * fetching a manifest, so it returns in milliseconds; a real DASH manifest costs seconds.
+     */
+    static String describeProbePath(long[] ms) {
+        if (ms == null || ms.length == 0) return "placeholder";
+        long slowest = 0L;
+        for (long v : ms) if (v > slowest) slowest = v;
+        return slowest < 250L ? "placeholder" : "dash";
+    }
+
+    static void logResourceProbeResult(String subjectId, int items, long[] sizes, long[] ms) {
+        try {
+            int sized = 0;
+            long totalMs = 0L, slowestMs = 0L;
+            for (int i = 0; i < sizes.length; i++) {
+                totalMs += ms[i];
+                if (ms[i] > slowestMs) slowestMs = ms[i];
+                if (sizes[i] > 1L) sized++;
+            }
+            String shape = sized == 0 ? "none"
+                    : (sized == items ? "all" : "partial");
+            String path = describeProbePath(ms);
+            logI("resource sizes " + subjectId + ": " + sized + "/" + items + " sized"
+                    + " (" + shape + ", path=" + path + ", slowest=" + slowestMs
+                    + "ms, total=" + totalMs + "ms)");
+        } catch (Throwable ignored) {}
+    }
+
+    static void logResourceProbeResultForTest(int items, long[] sizes, long[] ms) {
+        logResourceProbeResult("subject", items, sizes, ms);
     }
 
     public static String rewriteSubjectResponse(String body) {

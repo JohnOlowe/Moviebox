@@ -144,6 +144,29 @@ public class SeriesSizeProbeBudgetTest {
         assertEquals("no-coordinates", AppPatch.zeroSizeCause(noEpisode, noEpisode.getJSONObject(0), false));
     }
 
+    // ---------------------------------------------- which path did this episode actually take?
+
+    @Test public void anInstantZeroIsThePlaceholderPathNotAStarvedDeadline() {
+        // Every probe returned 0 in ~2 ms: no manifest was fetched at all, so the deadline
+        // cannot be the explanation and the log must not imply that it is.
+        assertEquals("placeholder", AppPatch.describeProbePath(new long[]{2, 1, 1, 0}));
+    }
+
+    @Test public void slowWorkIsTheDashPathWhereTheBudgetActuallyMatters() {
+        assertEquals("dash", AppPatch.describeProbePath(new long[]{1800, 2400, 3100}));
+        assertEquals("dash", AppPatch.describeProbePath(new long[]{250}));
+    }
+
+    @Test public void aMixedBatchIsJudgedByItsSlowestProbe() {
+        // One real manifest fetch is enough to prove the DASH path was used for this batch.
+        assertEquals("dash", AppPatch.describeProbePath(new long[]{1, 2, 2600, 1}));
+    }
+
+    @Test public void emptyTimingsAreNotMistakenForSlowWork() {
+        assertEquals("placeholder", AppPatch.describeProbePath(new long[0]));
+        assertEquals("placeholder", AppPatch.describeProbePath(null));
+    }
+
     @Test public void theCauseReachesTheTraceLineWithoutALinkOrToken() throws Exception {
         JSONArray list = episodes(3, 0L);
         JSONObject data = new JSONObject().put("subjectId", "5209002732488643616")
