@@ -738,6 +738,24 @@ public final class AppPatch {
         return slowest < 250L ? "placeholder" : "dash";
     }
 
+    /**
+     * Why a batch of probes returned nothing, when nothing is what came back.
+     *
+     * "path=placeholder" is a lie for a refusal: 1080p and 2160p on 2845168888013275776 reported
+     * "0/4 sized (none, path=placeholder, slowest=67ms)" because no rendition in the manifest
+     * matched and DashFile threw immediately. Fast is not the same as absent-a-manifest, so an
+     * unsized batch that never waited on the network is reported as a refusal, not as a
+     * placeholder. A batch that did wait keeps "dash" and is a deadline or CDN problem instead.
+     */
+    static String describeUnsizedCause(String path, int sized, int items) {
+        if (sized > 0 || items <= 0) return "";
+        if ("placeholder".equals(path)) {
+            return " | cause=quality-not-offered-or-refused"
+                 + " (no rendition matched; refusing to substitute a lower one)";
+        }
+        return " | cause=probe-no-size (manifest fetched, no length returned)";
+    }
+
     static void logResourceProbeResult(String subjectId, int items, long[] sizes, long[] ms) {
         try {
             int sized = 0;
@@ -752,7 +770,8 @@ public final class AppPatch {
             String path = describeProbePath(ms);
             logI("resource sizes " + subjectId + ": " + sized + "/" + items + " sized"
                     + " (" + shape + ", path=" + path + ", slowest=" + slowestMs
-                    + "ms, total=" + totalMs + "ms)");
+                    + "ms, total=" + totalMs + "ms)"
+                    + describeUnsizedCause(path, sized, items));
         } catch (Throwable ignored) {}
     }
 

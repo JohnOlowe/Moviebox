@@ -386,7 +386,19 @@ final class DashFile {
         }), manifestUrl);
         final Representation video = select(manifest.representations, "video", height);
         final Representation audio = select(manifest.representations, "audio", Integer.MAX_VALUE);
-        if (video == null || audio == null) throw new IOException("manifest lacks a video or audio track");
+        if (video == null || audio == null) {
+            // Refusing to substitute a different rendition is deliberate: a 480p track must never
+            // be certified as a 1080p episode. But the refusal used to be anonymous, and that is
+            // what left rows at 0 B with no explanation. On 2845168888013275776 the log showed
+            // "0/4 sized (none, path=placeholder, slowest=67ms)" for 1080p and 2160p: an instant
+            // failure, because no track matched and this line threw before any manifest was read.
+            // Name both numbers so an absent quality is distinguishable from a dead CDN.
+            String available = describeRasters(manifest.representations);
+            logI("DASH quality " + height + "p unavailable: manifest offers " + available
+                    + (video == null ? " (no video track matches, refusing to substitute)"
+                                     : " (no audio track)"));
+            throw new IOException("quality " + height + "p not offered by this source; available: " + available);
+        }
 
         List<Segment> videoSegments = buildSegments(video, manifest.presentationSeconds);
         List<Segment> audioSegments = buildSegments(audio, manifest.presentationSeconds);
@@ -815,6 +827,31 @@ final class DashFile {
         // but never satisfy 1080p with a 480p notice clip just because it is the only track.
         double raster = Math.max(height, width > 0 ? width * 9.0 / 16.0 : height);
         return Math.abs(raster - requested) <= Math.max(8.0, requested * 0.01);
+    }
+
+    /**
+     * The rasters a manifest actually carries, e.g. "480p,720p".
+     *
+     * Used only to explain a refusal, never to choose a track. A request for a quality the CDN
+     * does not serve is declined rather than downgraded, so the one thing the log must make
+     * obvious is which qualities WERE on offer.
+     */
+    static String describeRasters(List<Representation> representations) {
+        StringBuilder sb = new StringBuilder();
+        for (Representation candidate : representations) {
+            if (!"video".equals(candidate.type) || candidate.height <= 0) continue;
+            int raster = (int) Math.max(candidate.height,
+                    candidate.width > 0 ? candidate.width * 9.0 / 16.0 : candidate.height);
+            String tag = raster + "p";
+            if (sb.indexOf(tag) >= 0) continue;
+            if (sb.length() > 0) sb.append(',');
+            sb.append(tag);
+        }
+        return sb.length() == 0 ? "no video tracks" : sb.toString();
+    }
+
+    private static void logI(String msg) {
+        try { Log.i("MovieBoxPatch", msg); } catch (Throwable ignored) {}
     }
 
     private static String initializationUrl(Representation representation) throws IOException {
