@@ -18,3 +18,8 @@ Thumbs.db
 toolchain/vendor/
 toolchain/tmp/
 __pycache__/
+
+# never commit secrets
+.secrets/
+*.pat
+github_token
