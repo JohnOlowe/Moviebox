@@ -35,6 +35,16 @@ built using the toolchain from [`JohnOlowe/GhostHand`](https://github.com/JohnOl
 
 ## Standing Rules
 
+0. **Branch, push and artifact rules (set by the user 2026-12-06):**
+   - Work on **`box`**. Do **not** write to `dev` any more.
+   - **No force-push.** Plain fast-forward pushes only.
+   - **Never push the APK.** Build it to `output/MovieBox-debug.apk` in the workspace
+     (`/home/user/output/`) and stop there. Do not run `publish-apk.sh`, do not create
+     `[apk-publish]` tips, do not commit `*.apk`.
+   - The earlier `publish-apk.sh` workflow described below is **historical**; it applies only to
+     branches already published that way.
+
+
 1. **Keep vendor caches in `/tmp`:** Never vendor the ~120 MB JRE/JAR toolchain inside
    the repository working tree; `build.sh` uses `/tmp/ghosthand-tools/vendor` and
    `/tmp/moviebox-build`.
