@@ -188,6 +188,16 @@ final class DownloadResourceMetadata {
         int ep = data.optInt("ep", type == 1 ? 0 : requestedEp);
         int changed = 0;
         JSONArray list = data.optJSONArray("list");
+        // A series row the catalog served as a /preview/ sample or the /low/480p stream is not
+        // the episode, so routeItem declines to certify it and the popup prints 0 B. Promote the
+        // real episode out of the same payload before routing, not after.
+        if (list != null && list.length() > 0) {
+            try {
+                changed += preferRealEpisodes(data, sid, type);
+            } catch (Throwable t) {
+                android.util.Log.e("MovieBoxPatch", "direct file selection failed: " + sid, t);
+            }
+        }
         // Why did a series popup show 0 B? Distinguish a real zero-byte catalog file from a
         // notice/placeholder link, an unknown quality, or coordinates we never learned.
         int[] reason = new int[1];
@@ -285,6 +295,65 @@ final class DownloadResourceMetadata {
         item.put("size", size);
         item.put("resourceLink", routes.url(sid, se, ep, quality, size, original));
         return changed + 1;
+    }
+
+    /**
+     * Prefer a real episode over a preview sample, and the tallest resolution over the low stream.
+     *
+     * <p>Why a series showed 0 B: the catalog answered with direct-file rows, and every one of them
+     * was either a {@code /preview/} sample or the {@code /low/480p/} stream while a 1080p file
+     * existed. {@link #routeItem} refuses to certify those — correctly, they are not the episode —
+     * so the row stayed unknown. Nothing here invents a size. It promotes the row that <em>is</em>
+     * the episode and leaves the rest untouched.
+     *
+     * @return how many rows changed
+     */
+    static int preferRealEpisodes(JSONObject data, String sid, int subjectType) throws Exception {
+        JSONArray list = data.optJSONArray("list");
+        if (list == null || list.length() == 0) return 0;
+        JSONObject best = DirectFileSelection.bestRow(list, subjectType);
+        int changed = 0;
+        int bestQuality = DirectFileSelection.qualityOf(best);
+        String bestUrl = best == null ? "" : DashServer.unwrapOrigin(link(best));
+        int previews = 0, lows = 0;
+        // Neutralise the samples and the low stream first. This runs whether or not a real
+        // episode was found: a payload where every row is a preview must not keep certifying a
+        // 824,720-byte clip as episode 1. That is precisely the 0 B -> fake-bytes failure.
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject row = list.optJSONObject(i);
+            if (row == null || row == best) continue;
+            String url = link(row);
+            if (DirectFileSelection.isPreview(url)) {
+                // A preview is never the episode. Drop the link so nothing can download it,
+                // and let the size stay unknown.
+                row.put("resourceLink", "");
+                row.put("size", 0);
+                row.put("previewOnly", true);
+                previews++;
+                changed++;
+                continue;
+            }
+            if (DirectFileSelection.isLowStream(url) && bestQuality > 0
+                    && DirectFileSelection.lowStreamHeight(url) < bestQuality) {
+                // Adopt the taller file for this coordinate rather than downloading 480p
+                // while a 1080p copy of the same episode is in the same payload.
+                row.put("resourceLink", bestUrl);
+                row.put("resolution", bestQuality);
+                changed++;
+                continue;
+            }
+            if (DirectFileSelection.isLowStream(url)) lows++;
+        }
+        if (best == null) {
+            // Nothing in this payload is an episode. Name the shape once so a field log explains
+            // the zero instead of leaving it to be re-investigated.
+            try {
+                android.util.Log.i("MovieBoxPatch", "direct files " + sid + ": no episode row"
+                        + " (rows=" + list.length() + " previews=" + previews
+                        + " lowStreamOnly=" + lows + " type=" + subjectType + ")");
+            } catch (Throwable ignored) {}
+        }
+        return changed;
     }
 
     private static String declaredQualities(JSONObject data) {

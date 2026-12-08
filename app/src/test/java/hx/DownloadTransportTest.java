@@ -376,10 +376,14 @@ public class DownloadTransportTest {
         unavailable = true;
         expectedBlockedFallbacks = ((String[]) field(CloudFrontPlayInfoClient.class, "API_HOSTS").get(null)).length;
         assertNull(CloudFrontPlayInfoClient.fetch(SID, 3, 7, 720));
-        assertEquals(2, apiRequests.size()); // V2 and V1, for the same exact episode.
+        // V2, V1, then the TV BFF: three candidate paths, all for the same exact episode.
+        // The count moved when the TV gateway was added; the invariant did not.
+        assertEquals(3, apiRequests.size());
         for (Request request : apiRequests) {
             assertEquals("3", request.url().queryParameter("se")); assertEquals("7", request.url().queryParameter("ep"));
         }
+        assertEquals("/wefeed-tv-bff/subject/play-info/v2",
+                apiRequests.get(2).url().encodedPath());
     }
 
     @Test public void invalidRangesAndMalformedTotalsAreNotGuessed() {

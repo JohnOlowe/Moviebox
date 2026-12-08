@@ -40,6 +40,13 @@ public final class CloudFrontPlayInfoClient {
     private static final String TAG = "MovieBoxPatch";
     private static final String PATH_V2 = "/wefeed-mobile-bff/subject-api/play-info/v2";
     private static final String PATH_V1 = "/wefeed-mobile-bff/subject-api/play-info";
+    /**
+     * The TV BFF answers the same question on a different service, and it is the one surface that
+     * still documents signed DASH for series ("TV playback uses signed DASH streams" in the newer
+     * patch generation). Nothing in this branch ever called it. Tried after the mobile paths and
+     * only kept when it actually carries a signed manifest.
+     */
+    private static final String PATH_TV_V2 = "/wefeed-tv-bff/subject/play-info/v2";
     private static final String PATH_SUBJECT_GET = "/wefeed-mobile-bff/subject-api/get";
     private static final String VISITOR_LOGIN = "/wefeed-mobile-bff/user-api/visitor-login";
     public static final String CLIENT_BUILD = "1790144723381916466.632cf3fe507b339bc757f117f85b4c4a";
@@ -246,7 +253,13 @@ public final class CloudFrontPlayInfoClient {
             putCachedRaw(key, rawV2);
             return v2;
         }
-        return fetchFromPath(PATH_V1, subjectId, se, ep, targetResolution);
+        PlayInfo v1 = fetchFromPath(PATH_V1, subjectId, se, ep, targetResolution);
+        if (v1 != null) return v1;
+        // Both mobile paths are exhausted. The TV BFF is the last surface known to hand out
+        // signed DASH for a series; it is asked only now, so a movie never pays for the extra hop.
+        PlayInfo tv = fetchFromTvGateway(key, subjectId, se, ep, targetResolution);
+        if (tv != null) return tv;
+        return null;
     }
 
     public static String fetchRawV2(String subjectId, int se, int ep) {
@@ -402,6 +415,81 @@ public final class CloudFrontPlayInfoClient {
             return va;
         } catch (Throwable t) {
             return null;
+        }
+    }
+
+    /**
+     * Ask the TV BFF for a signed manifest after the mobile paths came back empty.
+     *
+     * <p>Deliberately strict: the answer is only used when it carries a signed DASH stream. A
+     * structurally valid but empty payload is what made the mobile route look healthy while a
+     * series still showed 0 B, and treating that as an answer would repeat the mistake.
+     */
+    private static PlayInfo fetchFromTvGateway(String cacheKey, String subjectId, int se, int ep,
+                                               int targetResolution) {
+        if (subjectId == null || subjectId.isEmpty()) return null;
+        try {
+            String raw = fetchTvPlayInfo(subjectId, se, ep);
+            if (raw == null || raw.isEmpty()) return null;
+            if (!raw.contains("signCookie") && !raw.contains("/index.mpd")
+                    && !raw.contains("CloudFront-Policy=")) {
+                try {
+                    android.util.Log.i(TAG, "tv play-info " + subjectId + ":" + se + ":" + ep
+                            + " has no signed DASH resource");
+                } catch (Throwable ignored) {}
+                return null;
+            }
+            PlayInfo info = parsePlayInfo(raw, targetResolution);
+            if (info != null && info.mpdUrl != null && !info.mpdUrl.isEmpty()) {
+                try {
+                    putCachedRaw(cacheKey, raw);
+                    android.util.Log.i(TAG, "tv play-info " + subjectId + ":" + se + ":" + ep
+                            + " -> signed DASH");
+                } catch (Throwable ignored) {}
+                return info;
+            }
+        } catch (Throwable t) {
+            logE("tv play-info failed for " + subjectId, t);
+        }
+        return null;
+    }
+
+    /**
+     * The TV BFF is served by the mobile hosts but has no {@code isVip} parameter and a different
+     * path shape, so it cannot reuse {@link #executeGet} unchanged.
+     */
+    private static String fetchTvPlayInfo(String subjectId, int se, int ep) {
+        OkHttpClient client = getOrResolveHttpClient();
+        HttpUrl base = getOrResolveBaseUrl();
+        if (client == null || base == null) return null;
+        PlayInfoRequestGuard.Scope rawRequest = PlayInfoRequestGuard.enter();
+        try {
+            HttpUrl url = base.newBuilder()
+                    .encodedPath(PATH_TV_V2)
+                    .addQueryParameter("subjectId", subjectId)
+                    .addQueryParameter("se", String.valueOf(se))
+                    .addQueryParameter("ep", String.valueOf(ep))
+                    .build();
+            Request req = new Request.Builder()
+                    .url(url)
+                    .header("Accept", "application/json")
+                    .header("X-Client-Build", CLIENT_BUILD)
+                    .get()
+                    .build();
+            req = signIfAvailable(req).newBuilder().tag(PlayInfoRequestGuard.RAW_REQUEST).build();
+            Response resp = client.newCall(req).execute();
+            try {
+                ResponseBody body = resp.body();
+                if (!resp.isSuccessful() || body == null) return null;
+                return body.string();
+            } finally {
+                resp.close();
+            }
+        } catch (Throwable t) {
+            logE("executeGet failed for " + PATH_TV_V2, t);
+            return null;
+        } finally {
+            rawRequest.close();
         }
     }
 
