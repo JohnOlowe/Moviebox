@@ -1,5 +1,8 @@
 # Downloads / local-file out-of-memory repair
 
+> Historical record. Current state: [`FINDINGS.md`](FINDINGS.md). The test counts quoted below
+> (178/179) were true at the time of this change; the suite is larger now.
+
 ## Report
 
 The user reported repeated crashes after the verify-and-continue release and uploaded

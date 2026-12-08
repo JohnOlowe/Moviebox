@@ -1,5 +1,8 @@
 # History Matcher search compatibility, readiness, and loaded-quality selection
 
+> Historical record. Current state: [`FINDINGS.md`](FINDINGS.md). The test counts quoted below
+> (179) were true at the time of this change; the suite is larger now.
+
 ## Follow-up: advance immediately after verification
 
 Verification in **Unverified** and **Unverified · needs review** now refreshes the

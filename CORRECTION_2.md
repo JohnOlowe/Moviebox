@@ -1,110 +1,74 @@
-# CORRECTION 2 — I ran the real code against the real API. My timing fix was irrelevant.
+# CORRECTION 2 — running the real code against the real API
 
-Written after the user pushed back a second time ("why can't you test it yourself"). They were
-right to push. I had never run the actual patch against the actual API. I have now.
+Superseded by [`FINDINGS.md`](FINDINGS.md). This file records what the live run of the `hx`
+classes showed, and the two inferences that were drawn from it — one right, one too wide.
 
-## What I did
+## What was run
 
-Compiled the real `hx` classes with `ecj` and executed them — not mocks, not replays of old
-captures:
+Compiled with `ecj` and executed against the live servers (no mocks, no replays):
 
 - `hx.NoticeSignature.inspect()` on live `/subject-api/resource` bytes
-- `hx.AppPatch.rewriteResourceList()` on those same bytes
-- `hx.DashServer.probeExactLength()` per episode (the function my "deadline" fix was supposed
-  to unblock)
+- `hx.AppPatch.rewriteResourceList()` on the same bytes
+- `hx.DashServer.probeExactLength()` per episode
 - `hx.AppPatch.probeMissingResourceListSizesOnce()` over a full 10-item list
 
-## Result 1: the detector is correct on live data
+## Result 1 — the detector is correct on live data (still true)
 
 ```
 series.json -> notice=true | items=10 links=1 sizes=1 -> NOTICE
 movie.json  -> notice=true | items=4  links=1 sizes=1 -> NOTICE
 ```
 
-`NoticeSignature` fires on both. That is the right answer *for this account* — but note it also
-fires for the **movie**, and the user's movies download fine. So the account this client can
-reach is **not** the account state the user's phone is in.
+`NoticeSignature` fires on both. It also fired for a movie, which was taken at the time as
+evidence that the sandbox account was notice-gated for everything. The later finding
+(`FINDINGS.md` §2.3) is sharper: the empty payload is returned for *any* id, including ids that
+do not exist, so this is a property of the session/route, not of the subject.
 
-## Result 2: the router blanks the size, and that is correct
+## Result 2 — the router blanks the size, correctly (still true)
 
 ```
 series.json  rewritten items=10   item0 size=0 link=…/stream.mp4?…&size=0&origin=
 movie.json   rewritten items=4    item0 size=0 link=…/stream.mp4?…&size=0&origin=
 ```
 
-A 824,720-byte / 23-second file is not an episode and not a movie, so `routeItem` refuses to
-certify it. Good. The rows the user sees as `0.0B` are exactly this decision.
+An 824,720-byte / 23-second file is not an episode, and `routeItem` refuses to certify it.
+That refusal is the `0.0B` row the user sees. The behaviour is right; the input is the problem.
 
-## Result 3 — the one that matters: under a notice there is NO timeout
+## Result 3 — measured, then over-generalised
 
 ```
 ep1 -> length=0  (232 ms)
 ep2 -> length=0  (2 ms)
-ep3 -> length=0  (2 ms)
-... ep8 -> length=0  (1 ms)
-
+...
 probeMissingResourceListSizesOnce on 10 notice items -> updated=0 in 216 ms
 ```
 
-A notice is **one small file**, identical at every coordinate. The play-info call answers
-instantly, the CDN fetch is not even attempted (the URL is a placeholder), `Cache-Control` reuse
-makes every later episode a cache hit. The whole list resolves in **216 ms**.
+**The measurement stands.** Under a placeholder list the whole probe finishes in 216 ms because
+there is one small file, cached after the first hit, and the CDN is never contacted.
 
-**Therefore the 12-second deadline never fires under a notice.** The tail of a list only starves
-when each item costs seconds — which is what *real* episode manifests cost, and what the user's
-device log measures. Under the condition that actually produces `0.0B`, my fix changes nothing.
+**The inference did not stand.** "Therefore the deadline never matters" is true *only on this
+path*. The deadline governs the other path — a real DASH manifest, which the device measures at
+1.3–3.5 s per episode and up to 8 s worst case. That is the correction recorded in
+`CORRECTION_3.md` and folded into `FINDINGS.md` §5.3/§9.
 
-So: `ZERO_BYTE_SERIES_BUDGET_FIX.md` and `FINDINGS.md` §1 are **retracted as a cause**. The
-deadline work is a genuine robustness improvement for slow-but-real catalogs, and it should stay,
-but it is not why the user sees `0.0B` and it cannot fix it.
-
-## Result 4: what actually reproduces the whole symptom
-
-Under a notice, mechanically:
+## Result 4 — the mechanism that reproduces the exact symptom (still true)
 
 | stage | result |
 |---|---|
-| `/subject-api/resource` | 10 items, 1 link, 1 size (824,720 B), all under `/other/` |
-| `rewriteResourceList` | every `size` → 0, every link → loopback `stream.mp4` |
-| `DashServer.probeExactLength` | 0 in ~2 ms |
-| history/native row | `size=0`, `sizeFormat=Resolving…`, `status=5` |
+| `resource` / play response | items with one link, one size, all under `/other/` |
+| `rewriteResourceList` | every `size` → 0, links → loopback `stream.mp4` |
+| `probeExactLength` | 0 in ~2 ms |
+| history / native row | `size=0`, `sizeFormat=Resolving…`, `status=5` |
 
-That is precisely the user's complaint. **The notice is the cause**, and the reason movies
-appear unaffected is the remaining open question (see below).
+That chain is what produces the user's row **when the server returns that payload**. It does not
+say why the server returns it; `FINDINGS.md` §3.1 is where that question currently rests.
 
-## The account question, settled as far as it can be from here
+## Result 5 — what is not reachable from here (still true)
 
-The user notes they never logged in — the app auto-logs them in. That is true for both sides;
-`live_client.py` performs the same anonymous visitor login, including the app's own device-id
-derivation (`md5("hx-mb-clean-dev-v2:" + rawId)`). Identical code, identical signing key.
+- No KVM, no nested virtualisation: a real Android/ARM system image cannot boot, so the app
+  itself cannot run in this workspace.
+- The mobile API is closed to this egress entirely (`FINDINGS.md` §2.4); the web play route
+  answers only with the empty husk (§2.3).
 
-What differs:
-
-1. **The account the token belongs to.** Fresh `visitor-login` accounts from this egress get the
-   notice for *every* title. The user's long-lived account gets the notice for series only. The
-   server gates on account state, not on the code — which is exactly why no client-side change
-   can close the gap.
-2. **The network.** From this sandbox, `x-forwarded-for: 105.112.0.1` (NG) returns 200 with the
-   notice; the real egress returns HTTP 403 "not available in current region". Neither is what a
-   Nigerian phone sees.
-
-## What fixing per-episode titles would tell us (proposed, not yet done)
-
-Movies lose nothing by being served the notice — a movie UI shows one item, and its **title,
-poster and metadata come from `/subject-api/get` (h5-api), which is NOT gated** (verified: 200
-with real seasons and resolutions, no spoofing, no auth). A series is different: its episode
-*sizes and titles* come from the same notice-cursed `list`. So a series whose episode titles
-render as real names ("Somebody's Dead") is being served the **real** list, and one whose
-episodes are blank is being served the **notice**.
-
-If the user's failing series shows blank/unnamed episodes, "the account is notice-gated for
-series" is confirmed from their screenshot alone. If the episode names are real, the notice theory
-is wrong and the list is real-but-unsized. **That one screenshot decides it.**
-
-## Honest limits of "just run it"
-
-- No KVM, no nested virt, 2 GB RAM, ~500 MB free in `/tmp`: a real Android/ARM system image
-  cannot boot here, so the app itself cannot be run.
-- The code is not the unknown. Running more of it reproduces the *same* notice response, because
-  the response is a property of the **account and region**, not of the request shape. I verified
-  that by running it rather than asserting it.
+The code is not the unknown. Everything that can be measured about the client has been measured;
+what remains is a property of the session and the route.

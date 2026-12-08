@@ -1,5 +1,11 @@
 # 0-byte series episodes and empty search (2026-12-05 issue upload)
 
+> **Superseded for current state by [`FINDINGS.md`](FINDINGS.md).** Two claims in this file were
+> later corrected: the search 403 came from *this* host's egress (not evidence about the phone),
+> and "the notice explains movies" was replaced by the sharper finding that the play route returns
+> the same empty payload for ids that do not exist (`FINDINGS.md` §2.3). The trailer-only-twin
+> root cause and the code fixes described below are unchanged and still in the tree.
+
 Provenance: `current_moviebox_logs.txt` (4,561 lines), `data/oneroom-db*`,
 `download_history.json`, uploaded 2026-12-05. The app binary is unchanged since
 2026-11-09 (`f46151894` is a data commit), so nothing in this report is explained by a

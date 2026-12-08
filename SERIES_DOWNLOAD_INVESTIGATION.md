@@ -1,5 +1,10 @@
 # Series downloads: what actually broke, and what I need from your phone
 
+> Historical record (2026-12-05). Current state: [`FINDINGS.md`](FINDINGS.md). The test count
+> quoted below (213) was true then. What this file established still holds: the series subjects
+> declared complete seasons and qualities, so "nothing about the catalog changed" — the failure
+> is in the response the client is *given*, not in the inventory.
+
 ## The important correction
 
 Your logs from **05 Dec 20:20** show series downloads working: `5074096615720375064:1:1`

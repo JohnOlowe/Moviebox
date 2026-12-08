@@ -82,11 +82,13 @@ built using the toolchain from [`JohnOlowe/GhostHand`](https://github.com/JohnOl
 10. **Never leave a zero unexplained:** when a size, duration or count cannot be learned,
     record *why* in one field-log line and keep the identity you do have. A file the catalog
     named with an unknown byte count is not the same as a missing file — see the `size: 0`
-    vs. no-`size`-key rule in `FINDINGS.md` §1. Do not certify an unsized file as complete.
+    vs. no-`size`-key rule in `FINDINGS.md` §5.2. Do not certify an unsized file as complete.
 11. **Budget probes by work, not by a flat ceiling:** remote size probes run through a bounded
-    pool; the deadline must be `ceil(items/pool) × timeout`, retried once. A flat deadline
-    silently starves the tail of a list, and a series list is always the tail. That exact bug
-    produced the "0.0B" episodes.
+    pool; the deadline is `ceil(items/pool) × timeout`, retried once. A flat deadline starves the
+    tail of a long list. This is a robustness rule, **not** a diagnosis: the flat deadline was
+    never proven to be the cause of a given "0.0B" row, and it cannot matter on the
+    `path=placeholder` branch where the whole list resolves in ~200 ms. Log `path=` and `cause=`
+    and let the field log decide.
 
 9. **Bound memory work at the real native entry points:** Do not fan out full Downloads
    reloads through both event buses and repeated reflective fragment/ViewModel calls.

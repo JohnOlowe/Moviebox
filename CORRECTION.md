@@ -1,91 +1,51 @@
-# CORRECTION — what actually changed, and therefore when "0.0B" could have started
+# CORRECTION — two claims in the original diagnosis were wrong
 
-Written after the user challenged the original claim ("series always worked, there was never a
-timing problem"). **The challenge was right about the history, and I was wrong.** This file
-replaces the "cause" section of `FINDINGS.md` §1 until it is re-verified against a new field log.
+Superseded by [`FINDINGS.md`](FINDINGS.md). Kept as a record of what changed and why, so the
+reasoning is not re-litigated. Read that file for current state; this one only says what moved.
 
-## The timeline, from real git history
+## Claim 1 — "The flat 12-second probe deadline is the cause of 0.0B"
 
-`git fetch --deepen` from `dev` gives 49 commits. The relevant ones:
+**Withdrawn as *the* cause.**
 
-| date | commit | what it did |
-|---|---|---|
-| 2026-10-19 | *(installed APK)* | last log (`moviebox_log2.txt`): 38 resource lists routed, a series download ran 8 episodes, no zero sizes |
-| 2026-11-06 | `f990d29` | **added `probeMissingResourceListSizes`** to `AppPatch.rewriteResourceList`, *with* `TimeUnit.SECONDS.toNanos(12)` in its first version |
-| 2026-11-08/09 | *(device)* | last successful series downloads in `download_table` (Love & Death, 344–724 MB) |
-| 2026-11-09 | `05f852a` | last pre-December commit |
-| 2026-12-05 | `9a92de3` | noticed the anti-mod notice hash |
+`f990d29` (2026-11-06) added `probeMissingResourceListSizes` with
+`TimeUnit.SECONDS.toNanos(12)` as one deadline for the whole batch. Three days later, on
+2026-11-09, a full series still downloaded and is in `download_table` with a real size (699 MB).
+A 12 s budget that reliably starved an 8-episode list could not have produced that row.
 
-So the flat-12-second probe is **not** ancient code. It arrived with `f990d29` on 2026-11-06,
-i.e. **72 hours before the last successful series download on 2026-11-09**. That single fact
-kills the simple version of the story: if a 12 s budget over 8 episodes were reliably fatal, the
-2026-11-09 series could not have succeeded.
+The defect is real — `ceil(n/4) × 12 s` per batch is too flat, and the device measures
+1.3–3.5 s per episode — so the arithmetic was fixed in `63b04c9` and stays. It is a
+**contributing** defect, never proven to be the cause of a particular row.
 
-## What that means
+What the evidence does support: a `0` needs both (a) no size from the catalog and (b) nothing
+else filling it in afterwards. Which of those fired is now logged (`cause=`), not guessed.
 
-The deadline is still a real defect — a flat 12 s for a batch costs `ceil(n/4) × 12 s` wall clock,
-and the device measures 1.3–3.5 s per episode, so the tail is always at risk and a slow network
-tips it over. But it is **not sufficient on its own** to explain "all series, every time". Two
-things have to be true for an episode to end at `0`:
+## Claim 2 — "The account is not a variable; the app is just an anonymous visitor"
 
-1. the probe loses the race (deadline), **and**
-2. nothing else fills the size in afterwards.
+**Withdrawn.** The app runs as a signed-in `svip` session — its own log says so
+(`"_membership_status":"svip", "_is_member":true, "_myuserid":"5806919278998214336"`), and in
+that same session `DashServer` opened real `sbcdn7.hakunaymatata.com` DASH manifests.
 
-On 2026-11-09 condition 2 must have been satisfied some other way. So the leading hypothesis is
-now a **since-December server-side change** — most plausibly the catalog returning the anti-mod
-**notice** (824,720 B) for **series only**, while movies are unaffected. That would explain the
-user's report exactly: series episodes blank to 0 through the notice path, movies are untouched,
-and no amount of client-side speed changes it.
+Every API probe in this repository is made as a `userType: 0` anonymous visitor, which the
+`h5-api` edge issues automatically in an `x-user` header. Those are different session classes,
+and the DEX carries `vip/check-access`, `vip/entitlement-consume` and `vip/member/rights-check`
+for the difference. "My account vs yours" is a real difference; what it produces has not been
+measured because no entitled session is available here.
 
-The `NoticeSignature` verdict landed 2026-12-05, i.e. *after* the user's failing logs, which is
-why no captured log contains a notice line. **The next log from the new build is the first one
-that can answer this directly.**
+## Claim 3 — "The region gate reads `X-Forwarded-For`, not the socket peer"
 
-## The test that settles it
+**Was true when `live_client.py` was written; no longer produces a response.** On 2026-12-08
+every `/wefeed-mobile-bff/*` route on every mobile host returns
+`403 FORBIDDEN "Service not available in current region"` with no header change affecting the
+outcome (23 forwarded addresses, 9 candidate headers). The web stack on `h5.aoneroom.com` is
+different: it *does* still gate on `X-Forwarded-For` (`403 "invalid region"` without one,
+200 inside one) — but what it returns in-region is the empty husk described in `FINDINGS.md`
+§2.3.
 
-On a failing series download, look for:
+## What survives from the original analysis, unchanged
 
-```
-catalog is serving one file for every item (notice), subject <sid>
-zeroSizes a/b type=2 ... cause=notice linkPath=/other
-```
-
-- `cause=notice` → server-side policy, as in `LIVE_API_NOTES.md`. No client fix exists; say so.
-- `cause=probe-timeout` / `partial-probe-timeout` → the deadline fix was the right lever.
-- `cause=no-link` / `no-quality` / `no-coordinates` → the response shape changed again.
-
-## Second correction: the account is not a variable
-
-The user is right that they never logged in and the app logs them in automatically — but that is
-the app's **anonymous visitor login**, which is exactly what the workstation client performs. It is
-not a privileged account, so "my account vs yours" is not a difference.
-
-The difference is **where the connection comes from**, and it is a hard gate:
-
-```
-same subject, same visitor-login, same signing key, one header changed
-  X-Forwarded-For: 105.112.0.1   (NG) -> HTTP 200, 10 items
-  real egress 136.86.202.79      (US) -> HTTP 403 "Service not available in current region"
-```
-
-Those 10 items are the **notice**: 1 distinct link, 1 distinct size (824,720 B), under `/other/`.
-So from this sandbox the catalog is unreadable for every title, and no client-side experiment
-here can represent what the app sees from Nigeria. Anyone continuing must either run from a
-Nigerian egress or read the device log.
-
-## What survives from `FINDINGS.md` §1
-
-- The deadline arithmetic and the `ceil(items/pool) × timeout` budget fix (`63b04c9`), and the
-  retry. Still correct, still worth keeping.
-- `isResolvedWithoutSize()` / `allSized()` — the "unknown size is not a missing file" rule. Still
-  correct and independent of the cause.
-- `cause=` in the log line. Now the most valuable part of the change.
-- The six theories in §2 that remain ruled out (router, string sizes, `/other/` over-matching,
-  history strings, stale 2023 rows).
-
-## What does not survive
-
-- "A series popup returns one file per episode whose `size` the catalog withheld" as a *premise* —
-  that is the notice signature, not a normal catalog response.
-- "The flat 12 s deadline is *the* cause" — it is a contributing defect, not sufficient.
-- Any claim that the 0.0B rows predate December. The device shows they do not.
+- The trailer-only-twin defect and its fix (`f92e4db`, `02e8b59`) — `1827142679541564408` is a
+  real catalog twin with `hasResource:false` and no seasons; three rows are bound to it at size 0.
+- `isResolvedWithoutSize()` / `allSized()` — an unknown size is not a missing file.
+- The `cause=` vocabulary and the `path=` classifier; `describeProbePath`.
+- The five earlier theories that remain dead: `/other/` over-matching, string-typed `size`, the
+  router, history size strings, and the stale 2023 rows.

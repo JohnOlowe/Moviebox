@@ -53,6 +53,11 @@ The generated README at the published tip records the exact APK SHA-256 and sour
 
 ## History recovery update
 
+**Current diagnosis lives in [`FINDINGS.md`](FINDINGS.md).** It is the evidence ledger: the
+measured API surface, what the play/resource routes actually return, the device-DB facts, and
+every theory that has been disproved. The per-topic files below are historical records of what
+was done at each stage; where they disagree with `FINDINGS.md`, `FINDINGS.md` wins.
+
 See [`HISTORY_RECOVERY.md`](HISTORY_RECOVERY.md) for the history implementation and
 on-device acceptance checklist. See [`CRASH_FIX.md`](CRASH_FIX.md) for the play-info
 recursion fix from `moviebox_log2.txt`. See [`DOWNLOAD_FIX.md`](DOWNLOAD_FIX.md) for
@@ -62,7 +67,8 @@ and the loaded 480P/720P chooser fix for Measure of Revenge, plus restored nativ
 search, asynchronous local-history readiness, continuous scrolling, and splash timer
 cleanup. Verification in Unverified now immediately refreshes and opens the next
 matching unverified row, including while the browser is collapsed. The suite now runs
-**179 tests**, including constrained-heap reload/transfer stress, the one-quality
+**134 Java checks** (plus the Python SQL/publish/DEX suites), including constrained-heap
+reload/transfer stress, the one-quality
 catalog-size regression, and real native-DEX rewrite checks, plus verification
 navigation, native search/cancellation/cache behavior, readiness, real HTTP/MP4
 transfers, native API/probe bytecode, SQLite, and APK publication. It includes:
