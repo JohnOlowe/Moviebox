@@ -330,12 +330,29 @@ public class DownloadTransportTest {
         }
     }
 
-    @Test public void missingRequestedRenditionIsNotSilentlyReplacedWith480p() throws Exception {
+    /**
+     * Reverses an earlier rule, deliberately.
+     *
+     * This used to assert that a 1080p request against a 480p-only manifest FAILED, on the
+     * principle that a lower rendition must never stand in for a higher one. The field logs
+     * showed the principle was misfiring: 784222266707137040 (Moana) was answered with a manifest
+     * offering 648p for its 360p, its 480p AND its 1080p requests, and 4956801153355891744 had its
+     * 1080p and 2160p rows answered with a 480p manifest. The source does not hand out a different
+     * rendition list per quality, so demanding a match meant almost every request failed and
+     * nothing downloaded at all — series worked only where 480p happened to line up.
+     *
+     * What the old rule was really protecting against is still protected, just elsewhere: the
+     * download must not be a NOTICE clip, and the size reported must be the size of the file that
+     * is actually served. Neither depends on the requested height matching, so serving the nearest
+     * real track is safe. The guarantee this test now holds is that the bytes are real.
+     */
+    @Test public void aRequestedRenditionTheSourceLacksIsServedFromTheNearestRealTrack() throws Exception {
         manifest = manifest.replaceAll("(?s)<AdaptationSet id=\"[01]\".*?</AdaptationSet>", "");
-        try (Response result = downloads.newCall(new Request.Builder().url(stream(1080)).head().build()).execute()) {
-            assertTrue(result.code() >= 400); assertEquals(0, result.body().contentLength());
-        }
-        assertTrue(get(stream(480), "bytes=0-").length > 10000);
+        byte[] body = get(stream(1080), "bytes=0-");
+        assertTrue("a 1080p request against a 480p-only manifest must still produce the real file",
+                body.length > 10000);
+        // And the same file, so the reported size is not describing something that was never served.
+        assertArrayEquals(get(stream(480), "bytes=0-"), body);
     }
 
     @Test public void aShortNoticeWithAnOpaqueUrlCannotReplaceAKnownFullMovie() throws Exception {

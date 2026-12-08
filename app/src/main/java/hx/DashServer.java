@@ -275,6 +275,22 @@ public final class DashServer {
             file = getOrOpen(subjectId, se, ep, res);
         } catch (Throwable dashErr) {
             long probed = probeOriginSizeViaChain(chain, origin, originSize);
+            if (probed <= 1 && dashErr instanceof DashFile.NotRequestedRenditionException) {
+                // The manifest has no rendition at this raster, but the catalog named a direct MP4
+                // and that origin is gone too. Only now is a different rendition the best available
+                // answer: better a real 480p file than a 503. The substitution is logged with both
+                // heights so the file's true quality is never in doubt.
+                DashFile.NotRequestedRenditionException miss = (DashFile.NotRequestedRenditionException) dashErr;
+                logI("no " + miss.requested + "p rendition and no origin; retrying nearest ("
+                        + miss.offered + "p) for " + subjectId);
+                try {
+                    file = getOrOpen(subjectId, se, ep, res, true);
+                } catch (Throwable retryErr) {
+                    logE("DashServer direct open failed for " + subjectId, retryErr);
+                    return createEmptyResponse(req, 503, "Service Unavailable", 0L);
+                }
+                return streamDash(req, file, isHead, rangeHeader);
+            }
             if (probed > 1) {
                 if (isHead) return createEmptyResponse(req, 200, "OK", probed);
                 HttpByteRange wanted = HttpByteRange.parse(rangeHeader, probed, false);
@@ -290,6 +306,11 @@ public final class DashServer {
             return createEmptyResponse(req, 503, "Service Unavailable", 0L);
         }
 
+        return streamDash(req, file, isHead, rangeHeader);
+    }
+
+    /** Serve a range of an opened DASH file. Shared by the direct attempt and the substitution retry. */
+    private static Response streamDash(Request req, DashFile file, boolean isHead, String rangeHeader) {
         long total = file.length;
         if (total <= 1) return createEmptyResponse(req, 502, "Empty DASH stream", 0L);
         HttpByteRange range = HttpByteRange.parse(rangeHeader, total, isHead);
@@ -585,7 +606,21 @@ public final class DashServer {
 
     private static DashFile getOrOpen(final String subjectId, final int se, final int ep, final int resolution)
             throws Exception {
-        String key = subjectId + ":" + se + ":" + ep + ":" + resolution;
+        return getOrOpen(subjectId, se, ep, resolution, false);
+    }
+
+    /**
+     * @param allowSubstitute true to accept a rendition other than the requested raster. Only the
+     *     retry after the catalog's direct MP4 has been ruled out sets this; the first attempt is
+     *     strict so a correct-quality origin is never passed over for a lower DASH rendition.
+     */
+    private static DashFile getOrOpen(final String subjectId, final int se, final int ep, final int resolution,
+                                      final boolean allowSubstitute)
+            throws Exception {
+        // A strict session and a substitution session are different files, so they must not share
+        // a cache slot: otherwise a 720p stand-in for a 1080p request would satisfy later strict
+        // lookups and the direct origin would never be tried again.
+        String key = subjectId + ":" + se + ":" + ep + ":" + resolution + (allowSubstitute ? ":sub" : "");
         DashFile cached = sessions.get(key);
         if (cached != null && matchesExpectedDuration(subjectId, cached)) return cached;
         if (cached != null) sessions.remove(key, cached);
@@ -627,7 +662,7 @@ public final class DashServer {
                         currentCookie = fresh.cookie;
                         return currentCookie;
                     }
-                });
+                }, allowSubstitute);
                 if (!matchesExpectedDuration(subjectId, opened)) {
                     throw new IOException("DASH duration does not match the selected movie");
                 }

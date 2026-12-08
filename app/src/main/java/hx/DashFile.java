@@ -378,27 +378,49 @@ final class DashFile {
     }
 
     static DashFile open(final String manifestUrl, int height, final CookieProvider cookies) throws IOException {
+        return open(manifestUrl, height, cookies, true);
+    }
+
+    /**
+     * @param allowSubstitute false to refuse a rendition other than the one requested, so the
+     *     caller can try a source that does carry it before accepting a downgrade.
+     */
+    static DashFile open(final String manifestUrl, int height, final CookieProvider cookies,
+                         boolean allowSubstitute) throws IOException {
         Manifest manifest = parse(withRetries(new CdnRequest<byte[]>() {
             @Override
             public byte[] send() throws IOException {
                 return fetch(manifestUrl, cookies);
             }
         }), manifestUrl);
-        final Representation video = select(manifest.representations, "video", height);
+        // Nearest real track, not an exact match. The manifest is frequently one file served for
+        // every requested quality, so an exact raster match fails for most requests and nothing
+        // downloads at all. See nearestVideo().
+        // Always resolve the nearest real track, so "no video at all" and "video, but not this
+        // raster" stay distinguishable. The latter is the common case and must not be reported as
+        // a broken manifest.
+        final Representation video = nearestVideo(manifest.representations, height);
         final Representation audio = select(manifest.representations, "audio", Integer.MAX_VALUE);
         if (video == null || audio == null) {
-            // Refusing to substitute a different rendition is deliberate: a 480p track must never
-            // be certified as a 1080p episode. But the refusal used to be anonymous, and that is
-            // what left rows at 0 B with no explanation. On 2845168888013275776 the log showed
-            // "0/4 sized (none, path=placeholder, slowest=67ms)" for 1080p and 2160p: an instant
-            // failure, because no track matched and this line threw before any manifest was read.
-            // Name both numbers so an absent quality is distinguishable from a dead CDN.
+            // Only reachable when the manifest genuinely has no such track at all. A wrong height
+            // is no longer a failure (nearestVideo picks the closest), so this means the file is
+            // audio-only or empty, which is a real error worth naming.
             String available = describeRasters(manifest.representations);
-            logI("DASH quality " + height + "p unavailable: manifest offers " + available
-                    + (video == null ? " (no video track matches, refusing to substitute)"
-                                     : " (no audio track)"));
-            throw new IOException("quality " + height + "p not offered by this source; available: " + available);
+            logI("DASH " + height + "p: manifest has " + (video == null ? "no video track" : "no audio track")
+                    + " (offers " + available + ")");
+            throw new IOException("manifest has " + (video == null ? "no video track" : "no audio track")
+                    + "; offered: " + available);
         }
+        // A rendition substituted from a different raster is a last resort, not a first choice.
+        // The caller still holds the catalog's own direct MP4 for this exact episode, and that
+        // file is at the requested quality. Throwing here makes DashServer try it, and the DASH
+        // path is only re-entered with substitution allowed if that origin is gone. Serving a
+        // 480p rendition when a correct 2160p MP4 was sitting in the link would be a downgrade
+        // the user never asked for.
+        if (!allowSubstitute && !matchesQuality(video.width, video.height, height)) {
+            throw new NotRequestedRenditionException(height, (int) rasterOf(video.width, video.height));
+        }
+
 
         List<Segment> videoSegments = buildSegments(video, manifest.presentationSeconds);
         List<Segment> audioSegments = buildSegments(audio, manifest.presentationSeconds);
@@ -830,24 +852,105 @@ final class DashFile {
     }
 
     /**
+     * The track to use when the exact requested raster is absent.
+     *
+     * Refusing outright was worse than useless. The field log for 784222266707137040 (Moana)
+     * shows every single quality failing against the same manifest:
+     *
+     *   1080p -> manifest offers 648p     360p -> manifest offers 648p
+     *    480p -> manifest offers 648p
+     *
+     * and for 4956801153355891744 the 1080p and 2160p rows were answered with 480p. When a 360p
+     * request and a 1080p request are both answered by a manifest offering 648p, the manifest is
+     * not a per-quality rendition list at all — it is one file served regardless of what was
+     * asked. So "the requested quality is not offered" describes almost every request, and a
+     * strict match means nothing ever downloads. That is the regression: movies stopped working
+     * because no quality matched, and series only worked where a 480p manifest happened to line up.
+     *
+     * Distance is therefore the rule, in both directions: the nearest real track wins, measured on
+     * the honest raster (a 1920x800 crop is 1080p, not 800p). A 360p request may be served a 648p
+     * file, and a 1080p request may be served a 648p file, because those are the same file and
+     * refusing it helps nobody.
+     *
+     * The one thing that is still absolute: a notice clip is never an episode. That is enforced
+     * upstream by {@link DashServer#isPlaceholderUrl} and is not weakened here, because it does
+     * not rest on matching a height — it rests on the file's identity.
+     */
+    static Representation nearestVideo(List<Representation> representations, int quality) {
+        return nearestVideo(representations, quality, true);
+    }
+
+    /**
+     * @param allowSubstitute when false, an absent raster yields null instead of the nearest
+     *     track, so a caller can decide whether a different rendition is acceptable.
+     */
+    static Representation nearestVideo(List<Representation> representations, int quality,
+                                       boolean allowSubstitute) {
+        Representation best = null;
+        double bestDistance = Double.MAX_VALUE;
+        for (Representation candidate : representations) {
+            if (!"video".equals(candidate.type) || candidate.height <= 0) continue;
+            double distance = Math.abs(rasterOf(candidate.width, candidate.height) - quality);
+            // Ties go to the higher bitrate, so the better encode of an equal raster wins.
+            if (distance < bestDistance
+                    || (distance == bestDistance && best != null && candidate.bandwidth > best.bandwidth)) {
+                best = candidate;
+                bestDistance = distance;
+            }
+        }
+        if (best != null && !allowSubstitute && !matchesQuality(best.width, best.height, quality)) {
+            return null;
+        }
+        if (best != null) {
+            int offered = (int) rasterOf(best.width, best.height);
+            if (offered != quality) {
+                logI("DASH asked " + quality + "p, no exact rendition; using nearest real track "
+                        + best.id + " at " + offered + "p");
+            }
+        } else {
+            logI("DASH asked " + quality + "p but the manifest has no video track ("
+                    + describeRasters(representations) + ")");
+        }
+        return best;
+    }
+
+    /**
      * The rasters a manifest actually carries, e.g. "480p,720p".
      *
-     * Used only to explain a refusal, never to choose a track. A request for a quality the CDN
-     * does not serve is declined rather than downgraded, so the one thing the log must make
-     * obvious is which qualities WERE on offer.
+     * Used only to explain a choice, never to make one.
      */
     static String describeRasters(List<Representation> representations) {
         StringBuilder sb = new StringBuilder();
         for (Representation candidate : representations) {
             if (!"video".equals(candidate.type) || candidate.height <= 0) continue;
-            int raster = (int) Math.max(candidate.height,
-                    candidate.width > 0 ? candidate.width * 9.0 / 16.0 : candidate.height);
+            int raster = (int) rasterOf(candidate.width, candidate.height);
             String tag = raster + "p";
             if (sb.indexOf(tag) >= 0) continue;
             if (sb.length() > 0) sb.append(',');
             sb.append(tag);
         }
         return sb.length() == 0 ? "no video tracks" : sb.toString();
+    }
+
+    /**
+     * The manifest holds no rendition at the requested raster, and the caller may still have a
+     * better answer than the nearest one offered here. Distinct from a generic IOException so
+     * {@link DashServer} can prefer the catalog's direct MP4 and only fall back to substitution
+     * when that origin is unavailable.
+     */
+    static final class NotRequestedRenditionException extends IOException {
+        final int requested;
+        final int offered;
+
+        NotRequestedRenditionException(int requested, int offered) {
+            super("asked " + requested + "p, manifest has no such rendition (nearest " + offered + "p)");
+            this.requested = requested;
+            this.offered = offered;
+        }
+    }
+
+    private static double rasterOf(int width, int height) {
+        return Math.max(height, width > 0 ? width * 9.0 / 16.0 : height);
     }
 
     private static void logI(String msg) {
