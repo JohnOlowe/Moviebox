@@ -26,10 +26,13 @@ treat it as unproven.
 
 ## 1. The series "0.0B" bug — the notice, not the deadline
 
-> **Read `CORRECTION.md` and `CORRECTION_2.md` first; they supersede earlier drafts of this
-> section.** The short version: I ran the real `hx` classes against the live API. Under a
-> notice the entire 10-item size probe completes in **216 ms**, so the 12-second deadline never
-> fires and the "starved probe" theory is **retracted as the cause**.
+> **Read `CORRECTION.md`, `CORRECTION_2.md` and `CORRECTION_3.md`.** The story moved twice:
+> the deadline theory was retracted, then the retraction was itself narrowed. The measurement in
+> `CORRECTION_2` (216 ms for a 10-item probe) was taken on the **placeholder** path; it says
+> nothing about the **play-info → DASH** path, which is where a real size comes from and which
+> costs 1.3–8 s per episode. The two candidate causes are **sequential, not competing**:
+> the notice explains a permanently missing size only if `play-info` is also notice-gated;
+> otherwise the size comes from a DASH probe that can still lose the deadline race.
 
 What reproduces the user's symptom exactly, measured with the app's own code:
 
@@ -48,8 +51,9 @@ Keeping the deadline work (`63b04c9`) is still worthwhile for genuinely slow cat
 
 **The one fact that decides everything:** the account reachable from a cloud sandbox is
 notice-gated for **movies too**, while the user's account only fails on **series**. So the
-server is gating on account state. Episode titles settle it — a failing series whose episode
-names render normally is being served the *real* list; blank episode names mean the notice.
+server is gating on account state. `cause=` in the trace line now distinguishes the branches:
+`notice` = both paths gated (no client fix), `probe-timeout` = a real manifest existed and the
+budget starved it (the fix applies), `no-link`/`no-quality`/`no-coordinates` = shape changed.
 
 ## 2. Ruled out — do not spend time here again
 
