@@ -53,7 +53,7 @@ def report(path):
     # repetition says anything about the cipher mode.
     repeated = sum(v - 1 for b, v in blocks.items() if v > 1 and b != b"\x00" * 16)
     print(f"  duplicate non-zero 16-byte blocks: {repeated}"
-          " (0 = no ECB / no plaintext repetition)")
+          " (an encrypted payload has none; a rigid index region repeats by design)")
 
     runs, start = [], None
     for i, byte in enumerate(data):
