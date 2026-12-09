@@ -156,14 +156,44 @@ final class AlternateSubjectLinker {
             JSONObject det = detectors.optJSONObject(i);
             if (det == null || !matches(det, se, ep)) continue;
             String url = firstUsable(det, "downloadUrl", "resourceLink", "url");
-            long size = firstSize(det);
             if (url == null) continue;
-            int res = det.optInt("resolution", resolution);
-            if (res <= 0) res = resolution;
-            Link candidate = new Link(subjectId, url, size, se, ep, res, "detail");
-            if (candidate.usable() && (best == null || candidate.size > best.size)) best = candidate;
+            long size = firstSize(det);
+            int declared = declaredResolution(det, resolution);
+            // A detector that names no resolution cannot size a per-quality row: using it would
+            // stamp one number onto every quality in the sheet, which is exactly the bug where
+            // the first row's size appeared on all the others. Only a per-file detector sizes
+            // a row; anything vaguer is left for the twin probe to answer per resolution.
+            if (resolution > 0 && declared <= 0) continue;
+            if (resolution > 0 && !plausibleResolutionMatch(declared, resolution)) continue;
+            Link candidate = new Link(subjectId, url, size, se, ep, declared > 0 ? declared : resolution, "detail");
+            if (!candidate.usable()) continue;
+            if (best == null || betterFor(candidate, best, resolution)) best = candidate;
         }
         return best;
+    }
+
+    /** The resolution a detector describes: explicit field, else the best of its resolutions list. */
+    static int declaredResolution(JSONObject node, int requested) {
+        int direct = node.optInt("resolution", 0);
+        if (direct > 0) return direct;
+        String list = node.optString("resolutions", "");
+        if (list != null && !list.isEmpty()) {
+            return CloudFrontPlayInfoClient.parseBestResolution(list, requested);
+        }
+        return 0;
+    }
+
+    /** Exact ladder entries only; the sheet shows one row per quality and they must differ. */
+    static boolean plausibleResolutionMatch(int declared, int requested) {
+        if (declared <= 0 || requested <= 0) return false;
+        return Math.abs(declared - requested) <= Math.max(8, requested / 100);
+    }
+
+    private static boolean betterFor(Link candidate, Link incumbent, int requested) {
+        int candidateGap = Math.abs(candidate.resolution - requested);
+        int incumbentGap = Math.abs(incumbent.resolution - requested);
+        if (candidateGap != incumbentGap) return candidateGap < incumbentGap;
+        return candidate.size > incumbent.size;
     }
 
     /**

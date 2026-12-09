@@ -611,8 +611,11 @@ public final class AppPatch {
                 if (found == null || !found.usable()) continue;
                 item.put("size", found.size);
                 item.put("resolution", found.resolution);
+                // A row we had to improvise for carries a quality taken from whichever detector
+                // the catalogue exposed, not one the app's own ladder confirmed, so let DashServer
+                // serve what the manifest actually holds rather than failing the download again.
                 item.put("resourceLink", DashServer.buildUrl(found.subjectId, found.se, found.ep,
-                        found.resolution, found.size, found.origin));
+                        found.resolution, found.size, found.origin, true));
                 updated++;
                 logI("alternate " + found.how + " " + subjectId + " -> " + found);
             } catch (Throwable ignored) {
@@ -674,9 +677,11 @@ public final class AppPatch {
             if (sz <= 1L) continue;
             JSONObject item = targets.get(i);
             int[] c = coords.get(i);
+            boolean inferredQuality = item.optInt("resolution", 0) <= 0;
             try {
                 item.put("size", sz);
-                item.put("resourceLink", DashServer.buildUrl(subjectId, c[0], c[1], c[2], sz, origins.get(i)));
+                item.put("resourceLink", DashServer.buildUrl(subjectId, c[0], c[1], c[2], sz,
+                        origins.get(i), inferredQuality));
                 updated++;
                 if (list.length() == 1 && c[0] == 0 && c[1] == 0) {
                     JSONArray choices = data.optJSONArray("collectionResolutions");

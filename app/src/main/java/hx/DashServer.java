@@ -107,6 +107,17 @@ public final class DashServer {
 
     public static String buildUrl(
             String subjectId, int se, int ep, int resolution, long size, String originUrl) {
+        return buildUrl(subjectId, se, ep, resolution, size, originUrl, false);
+    }
+
+    /**
+     * @param qualityFallback true only when the resolution was inferred by us (the catalogue gave
+     *     no per-file quality), never when the user picked a chip. It lets DashServer serve the
+     *     best rendition the manifest actually carries instead of failing the download outright,
+     *     while a user-chosen quality keeps failing loudly.
+     */
+    public static String buildUrl(String subjectId, int se, int ep, int resolution, long size,
+                                  String originUrl, boolean qualityFallback) {
         ensureStarted();
         ensureDownloadClientInstalled();
         return "http://127.0.0.1:" + activePort + "/stream.mp4"
@@ -115,7 +126,8 @@ public final class DashServer {
                 + "&ep=" + ep
                 + "&res=" + resolution
                 + "&size=" + size
-                + "&origin=" + encode(unwrapOrigin(originUrl));
+                + "&origin=" + encode(unwrapOrigin(originUrl))
+                + (qualityFallback ? "&fallback=1" : "");
     }
 
     public static long knownLength(String subjectId, int se, int ep, int resolution) {
@@ -255,6 +267,7 @@ public final class DashServer {
         int se = parseIntOr(q.get("se"), 0);
         int ep = parseIntOr(q.get("ep"), 0);
         int res = parseIntOr(q.get("res"), 0);
+        boolean qualityFallback = "1".equals(q.get("fallback"));
 
         long originSize = parseLongOr(q.get("size"), 0);
         String origin = unwrapOrigin(q.get("origin"));
@@ -268,7 +281,7 @@ public final class DashServer {
 
         DashFile file;
         try {
-            file = getOrOpen(subjectId, se, ep, res);
+            file = getOrOpen(subjectId, se, ep, res, qualityFallback);
         } catch (Throwable dashErr) {
             long probed = probeOriginSizeViaChain(chain, origin, originSize);
             if (probed > 1) {
@@ -581,6 +594,20 @@ public final class DashServer {
 
     private static DashFile getOrOpen(final String subjectId, final int se, final int ep, final int resolution)
             throws Exception {
+        return getOrOpen(subjectId, se, ep, resolution, false);
+    }
+
+    /**
+     * Opens (or reuses) the virtual MP4 for one coordinate.
+     *
+     * @param qualityFallback when true, a manifest that does not carry the requested height is
+     *     reopened asking for any rendition. That is the case the field log showed: a row asked
+     *     for 1080p while the catalogue only served a lower ladder, so the download died with
+     *     "manifest lacks a video or audio track" and the sheet kept showing 0.0 B. It applies
+     *     only to resolutions we inferred; a quality the user picked still fails honestly.
+     */
+    private static DashFile getOrOpen(final String subjectId, final int se, final int ep, final int resolution,
+                                      final boolean qualityFallback) throws Exception {
         String key = subjectId + ":" + se + ":" + ep + ":" + resolution;
         DashFile cached = sessions.get(key);
         if (cached != null && matchesExpectedDuration(subjectId, cached)) return cached;
@@ -601,29 +628,17 @@ public final class DashServer {
                 }
                 final int targetHeight = resolution > 0 ? resolution : info.resolution;
                 logI("DashServer opening " + key + " (height=" + targetHeight + ") -> " + info.mpdUrl);
-                DashFile opened = DashFile.open(info.mpdUrl, targetHeight, new DashFile.CookieProvider() {
-                    private String currentCookie = info.cookie;
-
-                    @Override
-                    public synchronized String current() {
-                        return currentCookie;
-                    }
-
-                    @Override
-                    public synchronized String refresh(String rejected) throws IOException {
-                        if (currentCookie != null && !currentCookie.equals(rejected)) {
-                            return currentCookie;
-                        }
-                        CloudFrontPlayInfoClient.invalidateCache(subjectId, se, ep);
-                        CloudFrontPlayInfoClient.PlayInfo fresh =
-                                CloudFrontPlayInfoClient.fetch(subjectId, se, ep, resolution);
-                        if (fresh == null || fresh.cookie == null || fresh.cookie.isEmpty()) {
-                            throw new IOException("Failed to refresh DASH cookie for " + subjectId);
-                        }
-                        currentCookie = fresh.cookie;
-                        return currentCookie;
-                    }
-                });
+                int[] servedHeight = new int[]{0};
+                DashFile opened;
+                try {
+                    opened = openDash(info, subjectId, se, ep, resolution, targetHeight, servedHeight);
+                } catch (IOException notInCatalogue) {
+                    if (!qualityFallback) throw notInCatalogue;
+                    logI("DashServer retry " + key + ": " + targetHeight + "p not in this manifest ("
+                            + notInCatalogue.getMessage() + ")");
+                    opened = openDash(info, subjectId, se, ep, resolution, 0, servedHeight);
+                    logI("DashServer " + key + " served " + servedHeight[0] + "p instead of " + targetHeight + "p");
+                }
                 if (!matchesExpectedDuration(subjectId, opened)) {
                     throw new IOException("DASH duration does not match the selected movie");
                 }
@@ -635,6 +650,34 @@ public final class DashServer {
         }
     }
 
+    private static DashFile openDash(final CloudFrontPlayInfoClient.PlayInfo info,
+                                     final String subjectId, final int se, final int ep, final int resolution,
+                                     final int height, final int[] servedHeightOut) throws IOException {
+        return DashFile.open(info.mpdUrl, height, new DashFile.CookieProvider() {
+            private String currentCookie = info.cookie;
+
+            @Override
+            public synchronized String current() {
+                return currentCookie;
+            }
+
+            @Override
+            public synchronized String refresh(String rejected) throws IOException {
+                if (currentCookie != null && !currentCookie.equals(rejected)) {
+                    return currentCookie;
+                }
+                CloudFrontPlayInfoClient.invalidateCache(subjectId, se, ep);
+                CloudFrontPlayInfoClient.PlayInfo fresh =
+                        CloudFrontPlayInfoClient.fetch(subjectId, se, ep, resolution);
+                if (fresh == null || fresh.cookie == null || fresh.cookie.isEmpty()) {
+                    throw new IOException("Failed to refresh DASH cookie for " + subjectId);
+                }
+                currentCookie = fresh.cookie;
+                return currentCookie;
+            }
+        }, servedHeightOut);
+    }
+
     private static boolean matchesExpectedDuration(String subjectId, DashFile file) {
         long expected = DownloadResourceMetadata.expectedDuration(subjectId);
         return expected <= 60 || file.durationSeconds <= 0 || file.durationSeconds >= expected * 0.8;
@@ -643,6 +686,12 @@ public final class DashServer {
     private static void logI(String msg) {
         try {
             Log.i(TAG, msg);
+        } catch (Throwable ignored) {}
+    }
+
+    private static void logW(String msg) {
+        try {
+            Log.w(TAG, msg);
         } catch (Throwable ignored) {}
     }
 

@@ -157,6 +157,40 @@ public class AlternateSubjectLinkerTest {
         assertEquals(java.util.Collections.singletonList("333"), stub.probed);
     }
 
+    @Test public void perQualityDetectorsGiveEachRowItsOwnSize() {
+        Stub stub = new Stub();
+        // One subject, three real per-file detectors. Before this fix every quality row was
+        // stamped with whichever detector was read first - the "same size on every row" bug.
+        stub.details.put("900", "{\"code\":0,\"data\":{\"subjectId\":\"900\",\"title\":\"The Firm\",\"subjectType\":1,"
+                + "\"resourceDetectors\":["
+                + "{\"se\":0,\"ep\":0,\"resolution\":480,\"firstSize\":200000000,\"downloadUrl\":\"" + REAL_MP4 + "\"},"
+                + "{\"se\":0,\"ep\":0,\"resolution\":720,\"firstSize\":300000000,\"downloadUrl\":\"" + REAL_MP4 + "\"},"
+                + "{\"se\":0,\"ep\":0,\"resolution\":1080,\"firstSize\":400000000,\"downloadUrl\":\"" + REAL_MP4 + "\"}"
+                + "]}}");
+        AlternateSubjectLinker.clearCache();
+
+        assertEquals(200_000_000L, AlternateSubjectLinker.resolve(stub, "900", 0, 0, 480).size);
+        AlternateSubjectLinker.clearCache();
+        assertEquals(300_000_000L, AlternateSubjectLinker.resolve(stub, "900", 0, 0, 720).size);
+        AlternateSubjectLinker.clearCache();
+        assertEquals(400_000_000L, AlternateSubjectLinker.resolve(stub, "900", 0, 0, 1080).size);
+    }
+
+    @Test public void aDetectorWithNoResolutionNeverSizesAPerQualityRow() {
+        Stub stub = new Stub();
+        // No per-file quality and no usable twin: the honest answer is "no size", not the first
+        // number we happened to see repeated across every chip.
+        stub.details.put("900", "{\"code\":0,\"data\":{\"subjectId\":\"900\",\"title\":\"Unknown Quality\","
+                + "\"subjectType\":1,\"resourceDetectors\":[{\"se\":0,\"ep\":0,"
+                + "\"totalSize\":254000000,\"downloadUrl\":\"" + REAL_MP4 + "\"}]}}");
+        stub.searchBody = searchTwoTwins("Unknown Quality");
+        stub.resources.put("111", resource("111", 0, 0, 824_720L, NOTICE_MP4));
+        stub.resources.put("222", resource("222", 0, 0, 824_720L, NOTICE_MP4));
+        AlternateSubjectLinker.clearCache();
+
+        assertNull(AlternateSubjectLinker.resolve(stub, "900", 0, 0, 1080));
+    }
+
     @Test public void normalizeTreatsTrailerPrefixAndPunctuationAsTheSameTitle() {
         assertEquals("big little lies", AlternateSubjectLinker.normalize("Trailer - Big Little Lies"));
         assertEquals("big little lies", AlternateSubjectLinker.normalize("Big Little Lies (2017)"));

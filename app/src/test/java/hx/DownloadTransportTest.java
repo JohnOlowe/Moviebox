@@ -343,6 +343,38 @@ public class DownloadTransportTest {
         assertTrue(get(stream(480), "bytes=0-").length > 10000);
     }
 
+    @Test public void inferredQualityFallsBackToWhatTheManifestActuallyCarries() throws Exception {
+        // Drop the 1080p and 720p ladder: only 480p remains, which is the field-log case where a
+        // row asked for 1080p and the download died with "manifest lacks a video or audio track".
+        manifest = manifest.replaceAll("(?s)<AdaptationSet id=\"[01]\".*?</AdaptationSet>", "");
+        // A quality the user picked still fails loudly - it must not be swapped behind their back.
+        try (Response result = downloads.newCall(new Request.Builder().url(stream(1080)).head().build()).execute()) {
+            assertTrue(result.code() >= 400);
+        }
+        // A quality we inferred is allowed to take the best rendition that exists.
+        String inferred = DashServer.buildUrl(SID, 0, 0, 1080, 0, DownloadResourceMetadataTest.NOTICE, true);
+        try (Response result = downloads.newCall(new Request.Builder().url(inferred).head().build()).execute()) {
+            assertEquals(200, result.code());
+            assertTrue(result.body().contentLength() > 10000);
+        }
+    }
+
+    @Test public void applicationMimeNeverCountsAsATrackType() {
+        assertEquals("video", DashFile.normalizeContentType("video"));
+        assertEquals("video", DashFile.normalizeContentType("VIDEO"));
+        assertEquals("audio", DashFile.normalizeContentType("audio"));
+        assertNull(DashFile.normalizeContentType("application"));
+        assertNull(DashFile.normalizeContentType("image"));
+        assertNull(DashFile.normalizeContentType(null));
+    }
+
+    @Test public void chooseHeightTakesTheBestOfferedRenditionWhenNoPreferenceIsGiven() {
+        assertEquals(1080, DashFile.chooseHeight(new int[]{480, 720, 1080}, 0));
+        assertEquals(720, DashFile.chooseHeight(new int[]{480, 720, 1080}, 800));
+        assertEquals(480, DashFile.chooseHeight(new int[]{480}, 1080));
+        assertEquals(-1, DashFile.chooseHeight(new int[]{}, 720));
+    }
+
     @Test public void aShortNoticeWithAnOpaqueUrlCannotReplaceAKnownFullMovie() throws Exception {
         DownloadResourceMetadata.observeSubject(detail(5400), SID);
         try (Response result = downloads.newCall(new Request.Builder().url(stream(1080)).head().build()).execute()) {

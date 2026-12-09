@@ -378,6 +378,11 @@ final class DashFile {
     }
 
     static DashFile open(final String manifestUrl, int height, final CookieProvider cookies) throws IOException {
+        return open(manifestUrl, height, cookies, null);
+    }
+
+    static DashFile open(final String manifestUrl, int height, final CookieProvider cookies,
+                         int[] servedHeightOut) throws IOException {
         Manifest manifest = parse(withRetries(new CdnRequest<byte[]>() {
             @Override
             public byte[] send() throws IOException {
@@ -386,8 +391,13 @@ final class DashFile {
         }), manifestUrl);
         final Representation video = select(manifest.representations, "video", height);
         final Representation audio = select(manifest.representations, "audio", Integer.MAX_VALUE);
-        if (video == null || audio == null) throw new IOException("manifest lacks a video or audio track");
+        if (video == null || audio == null) {
+            throw new IOException("manifest has no usable track (video=" + describe(video)
+                    + ", audio=" + describe(audio) + ", renditions=" + manifest.representations.size()
+                    + ", heights=" + heightsOf(manifest.representations) + ")");
+        }
 
+        if (servedHeightOut != null && servedHeightOut.length > 0) servedHeightOut[0] = video.height;
         List<Segment> videoSegments = buildSegments(video, manifest.presentationSeconds);
         List<Segment> audioSegments = buildSegments(audio, manifest.presentationSeconds);
         Future<byte[]> videoInitFuture = SIZING_POOL.submit(new Callable<byte[]>() {
@@ -794,19 +804,94 @@ final class DashFile {
 
     private static String readContentType(XmlPullParser parser) {
         String type = parser.getAttributeValue(null, "contentType");
-        if (type != null) return type;
+        if (type != null && !type.isEmpty()) return normalizeContentType(type);
         String mime = parser.getAttributeValue(null, "mimeType");
-        return mime == null ? null : mime.substring(0, Math.max(mime.indexOf('/'), 0));
+        if (mime == null) return null;
+        int slash = mime.indexOf('/');
+        return normalizeContentType(slash > 0 ? mime.substring(0, slash) : mime);
     }
 
+    /**
+     * Only video/audio/text name a track. "application/mp4" and "image/*" used to survive as
+     * their own type, which made a perfectly good rendition invisible to select(): the manifest
+     * then looked empty and the download died with "lacks a video or audio track".
+     */
+    static String normalizeContentType(String type) {
+        if (type == null) return null;
+        String t = type.trim().toLowerCase(Locale.ROOT);
+        if (t.startsWith("video")) return "video";
+        if (t.startsWith("audio")) return "audio";
+        if (t.startsWith("text")) return "text";
+        return null;
+    }
+
+    /**
+     * Picks the track to download. An exact ladder match wins; if the catalogue simply does not
+     * carry the requested height (a 1080p row whose manifest only offers 480p/720p), the nearest
+     * available rendition is used rather than failing the whole download. Notice clips are
+     * excluded upstream by DashServer, so falling back here cannot resurrect one.
+     */
     private static Representation select(List<Representation> representations, String type, int quality) {
-        Representation best = null;
+        Representation exact = null;
+        List<Representation> candidates = new ArrayList<>();
         for (Representation candidate : representations) {
             if (!type.equals(candidate.type)) continue;
+            candidates.add(candidate);
             if ("video".equals(type) && !matchesQuality(candidate.width, candidate.height, quality)) continue;
-            if (best == null || candidate.bandwidth > best.bandwidth) best = candidate;
+            if (exact == null || candidate.bandwidth > exact.bandwidth) exact = candidate;
+        }
+        if (exact != null) return exact;
+        if (candidates.isEmpty()) return null;
+        if (!"video".equals(type)) return candidates.get(0);
+        // quality <= 0 means "any rendition is acceptable" - used only when DashServer is told the
+        // row's resolution was inferred rather than chosen by the user (see buildUrl's fallback
+        // flag). A user-picked quality still fails loudly, which is what the sheet must do.
+        if (quality > 0) return null;
+        int[] heights = new int[candidates.size()];
+        for (int i = 0; i < candidates.size(); i++) heights[i] = candidates.get(i).height;
+        int chosen = chooseHeight(heights, 0);
+        for (Representation candidate : candidates) {
+            if (candidate.height == chosen) return candidate;
+        }
+        return candidates.get(0);
+    }
+
+    /**
+     * Nearest rendition to what was asked for, preferring one no larger than the request so a
+     * 480p-only title still plays at 480p instead of refusing. -1 when nothing is usable.
+     */
+    static int chooseHeight(int[] heights, int requested) {
+        if (heights == null || heights.length == 0) return -1;
+        int best = -1;
+        for (int height : heights) {
+            if (height <= 0) continue;
+            if (best < 0) { best = height; continue; }
+            // requested <= 0 means "no preference": take the best rendition on offer.
+            best = requested <= 0 ? Math.max(height, best) : nearer(height, best, requested);
         }
         return best;
+    }
+
+    private static int nearer(int candidate, int incumbent, int requested) {
+        int candidateGap = Math.abs(candidate - requested);
+        int incumbentGap = Math.abs(incumbent - requested);
+        if (candidateGap != incumbentGap) return candidateGap < incumbentGap ? candidate : incumbent;
+        // Equidistant: take the smaller rendition rather than upscaling a phone download.
+        return Math.min(candidate, incumbent);
+    }
+
+    private static String describe(Representation representation) {
+        if (representation == null) return "none";
+        return representation.id + "/" + representation.type + "/" + representation.height + "p";
+    }
+
+    private static String heightsOf(List<Representation> representations) {
+        StringBuilder sb = new StringBuilder();
+        for (Representation representation : representations) {
+            if (sb.length() > 0) sb.append(',');
+            sb.append(representation.type).append(':').append(representation.height);
+        }
+        return sb.length() == 0 ? "-" : sb.toString();
     }
 
     static boolean matchesQuality(int width, int height, int requested) {
