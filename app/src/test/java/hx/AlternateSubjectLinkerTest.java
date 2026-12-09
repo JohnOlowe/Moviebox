@@ -191,6 +191,46 @@ public class AlternateSubjectLinkerTest {
         assertEquals("detail", link.how);
     }
 
+    @Test public void unqualifiedDetectorsDoNotSizeEveryEpisodeAlike() {
+        Stub stub = new Stub();
+        // Three detectors, none of which says which episode it belongs to. Matching them on se/ep
+        // alone made every episode in the sheet report the same 205 MB (field log, 2026-12-09).
+        stub.details.put("900", "{\"code\":0,\"data\":{\"subjectId\":\"900\",\"title\":\"Campus Drivers\","
+                + "\"subjectType\":2,\"resourceDetectors\":["
+                + "{\"firstSize\":205000000,\"downloadUrl\":\"" + REAL_MP4 + "\"},"
+                + "{\"firstSize\":205000000,\"downloadUrl\":\"" + REAL_MP4 + "\"},"
+                + "{\"firstSize\":205000000,\"downloadUrl\":\"" + REAL_MP4 + "\"}]}}");
+        stub.searchBody = searchTwoTwins("Campus Drivers", 2);
+        stub.resources.put("111", resource("111", 1, 2, 824_720L, NOTICE_MP4));
+        stub.resources.put("222", resource("222", 1, 2, 824_720L, NOTICE_MP4));
+        AlternateSubjectLinker.clearCache();
+
+        assertNull(AlternateSubjectLinker.resolve(stub, "900", 1, 2, 720, true));
+    }
+
+    @Test public void detectorsThatNameTheirEpisodeSizeEachEpisodeSeparately() {
+        Stub stub = new Stub();
+        stub.details.put("900", "{\"code\":0,\"data\":{\"subjectId\":\"900\",\"title\":\"Campus Drivers\","
+                + "\"subjectType\":2,\"resourceDetectors\":["
+                + "{\"se\":1,\"ep\":1,\"firstSize\":200000000,\"downloadUrl\":\"" + REAL_MP4 + "\"},"
+                + "{\"se\":1,\"ep\":2,\"firstSize\":310000000,\"downloadUrl\":\"" + REAL_MP4 + "\"}]}}");
+        AlternateSubjectLinker.clearCache();
+
+        assertEquals(310_000_000L, AlternateSubjectLinker.resolve(stub, "900", 1, 2, 720, true).size);
+        AlternateSubjectLinker.clearCache();
+        assertEquals(200_000_000L, AlternateSubjectLinker.resolve(stub, "900", 1, 1, 720, true).size);
+    }
+
+    @Test public void aSingleUnqualifiedDetectorDescribesTheOneFileThereIs() {
+        Stub stub = new Stub();
+        stub.details.put("900", "{\"code\":0,\"data\":{\"subjectId\":\"900\",\"title\":\"Some Movie\","
+                + "\"subjectType\":1,\"resourceDetectors\":[{\"firstSize\":1580000000,"
+                + "\"downloadUrl\":\"" + REAL_MP4 + "\"}]}}");
+        AlternateSubjectLinker.clearCache();
+
+        assertEquals(1_580_000_000L, AlternateSubjectLinker.resolve(stub, "900", 0, 0, 1080, true).size);
+    }
+
     @Test public void aDetectorWithNoResolutionNeverSizesAPerQualityRow() {
         Stub stub = new Stub();
         // No per-file quality and no usable twin: the honest answer is "no size", not the first

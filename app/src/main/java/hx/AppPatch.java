@@ -827,7 +827,7 @@ public final class AppPatch {
                 }
                 String link = det.optString("resourceLink", "");
                 if (!link.isEmpty() && defaultRes > 0 && se >= 0 && ep >= 0) {
-                    det.put("resourceLink", DashServer.buildUrl(subjectId, se, ep, defaultRes, defaultSize, link));
+                    det.put("resourceLink", DashServer.buildUrl(subjectId, se, ep, defaultRes, defaultSize, link, true));
                     total++;
                 }
             }

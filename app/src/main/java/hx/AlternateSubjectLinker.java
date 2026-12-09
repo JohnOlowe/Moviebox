@@ -172,10 +172,13 @@ final class AlternateSubjectLinker {
         if (data == null) return null;
         JSONArray detectors = data.optJSONArray("resourceDetectors");
         if (detectors == null) return null;
+        // One detector describes the only file there is; several detectors must say which episode
+        // each one belongs to, otherwise every episode would borrow the first one's size.
+        boolean strictEpisode = detectors.length() > 1;
         Link best = null;
         for (int i = 0; i < detectors.length(); i++) {
             JSONObject det = detectors.optJSONObject(i);
-            if (det == null || !matches(det, se, ep)) continue;
+            if (det == null || !matches(det, se, ep, strictEpisode)) continue;
             String url = firstUsable(det, "downloadUrl", "resourceLink", "url");
             if (url == null) continue;
             long size = firstSize(det);
@@ -245,9 +248,10 @@ final class AlternateSubjectLinker {
         if (list == null) list = data.optJSONArray("resourceList");
         if (list == null) return null;
         Link best = null;
+        boolean strictEpisode = list.length() > 1;
         for (int i = 0; i < list.length(); i++) {
             JSONObject item = list.optJSONObject(i);
-            if (item == null || !matches(item, se, ep)) continue;
+            if (item == null || !matches(item, se, ep, strictEpisode)) continue;
             String url = firstUsable(item, "downloadUrl", "resourceLink");
             long size = firstSize(item);
             int res = item.optInt("resolution", resolution);
@@ -299,10 +303,19 @@ final class AlternateSubjectLinker {
     }
 
     /** se/ep are optional in most bodies: a missing pair means "the only file here". */
-    private static boolean matches(JSONObject node, int se, int ep) {
-        if (se >= 0 && node.has("resolveSe") && node.optInt("resolveSe", se) != se) return false;
-        if (se >= 0 && node.has("se") && node.optInt("se", se) != se) return false;
-        if (ep >= 0 && node.has("ep") && node.optInt("ep", ep) != ep) return false;
+    /**
+     * @param strictEpisode when true (a subject whose detail lists several detectors), a row for
+     *     a specific episode may only be matched by a detector that names that episode. Without
+     *     this, a single unqualified detector matched every episode in the sheet and the field log
+     *     showed all of them at 205 MB - the same broadcast bug as before, one level up.
+     */
+    private static boolean matches(JSONObject node, int se, int ep, boolean strictEpisode) {
+        boolean declaresSeason = node.has("se") || node.has("resolveSe");
+        boolean declaresEpisode = node.has("ep");
+        if (se >= 0 && declaresSeason && node.optInt(node.has("se") ? "se" : "resolveSe", se) != se) return false;
+        if (ep >= 0 && declaresEpisode && node.optInt("ep", ep) != ep) return false;
+        if (strictEpisode && ep > 0 && !declaresEpisode) return false;
+        if (strictEpisode && se > 0 && !declaresSeason) return false;
         return true;
     }
 

@@ -643,6 +643,10 @@ public final class DashServer {
                     logI("DashServer manifest missing for " + key + " (" + failure.getMessage() + "), re-asking");
                     CloudFrontPlayInfoClient.invalidateCache(subjectId, se, ep);
                     CloudFrontPlayInfoClient.PlayInfo second = CloudFrontPlayInfoClient.fetch(subjectId, se, ep, 0);
+                    if (second == null || second.mpdUrl == null || second.mpdUrl.equals(info.mpdUrl)) {
+                        // The two play-info backends do not always agree; ask v1 before giving up.
+                        second = CloudFrontPlayInfoClient.fetchV1(subjectId, se, ep, 0);
+                    }
                     if (second != null && second.mpdUrl != null && !second.mpdUrl.equals(info.mpdUrl)) {
                         logI("DashServer re-ask for " + key + " -> " + second.mpdUrl);
                         try {

@@ -249,6 +249,14 @@ public final class CloudFrontPlayInfoClient {
         return fetchFromPath(PATH_V1, subjectId, se, ep, targetResolution);
     }
 
+    /**
+     * The v1 play-info endpoint, forced. Used when v2 advertises a manifest that answers 404:
+     * the two endpoints are served by different backends and do not always agree.
+     */
+    public static PlayInfo fetchV1(String subjectId, int se, int ep, int targetResolution) {
+        return fetchFromPath(PATH_V1, stripRankSuffix(subjectId), se, ep, targetResolution);
+    }
+
     public static String fetchRawV2(String subjectId, int se, int ep) {
         return fetchRawV2Once(stripRankSuffix(subjectId), se, ep);
     }
