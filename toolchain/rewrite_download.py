@@ -166,7 +166,7 @@ def save_journal(path, j):
     os.replace(tmp, path)
 
 
-def runs_within(mine, theirs, base, limit=40):
+def runs_within(mine, theirs, base, limit=5000):
     """Exact differing byte runs inside one block."""
     out, cur = [], None
     for i in range(len(mine)):
