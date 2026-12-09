@@ -80,6 +80,7 @@ public class DownloadTransportTest {
         // resource paths. The alternate-route lookup is an additional, deliberately opt-in round
         // trip, so it is off here and covered by AlternateSubjectLinkerTest instead.
         AlternateSubjectLinker.setNetworkEnabled(false);
+        DashServer.setExtraProbesEnabled(false);
         ((Map<?, ?>) field(DashServer.class, "sessions").get(null)).clear();
         for (String name : new String[]{"rawPlayInfoCache", "rawPlayInfoTime"}) ((Map<?, ?>) field(CloudFrontPlayInfoClient.class, name).get(null)).clear();
         field(CloudFrontPlayInfoClient.class, "signerProbed").setBoolean(null, true);
@@ -174,6 +175,7 @@ public class DownloadTransportTest {
 
     @After public void cleanup() throws Exception {
         AlternateSubjectLinker.setNetworkEnabled(true);
+        DashServer.setExtraProbesEnabled(true);
         for (OkHttpClient client : clients) { client.connectionPool().evictAll(); client.dispatcher().executorService().shutdownNow(); }
         assertEquals("Every fallback URL attempt must be blocked by the test transport", expectedBlockedFallbacks, forbidden.get());
         assertFalse(PlayInfoRequestGuard.shouldBypass(null));

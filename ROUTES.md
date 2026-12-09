@@ -44,64 +44,52 @@ to `visitor-login` for every Nigerian `X-Forwarded-For` tried (105.112/197.210/4
 197.211/154.113/102.89/41.203). The gate no longer trusts that header alone. Any route I
 pick has to be confirmed on your phone, not here.
 
-## 4. Candidate routes, in the order I would try them
+## 4. What the logs have ruled out so far
 
-**A. Use a real account session instead of the fake one.**
-`toolchain/patch_dex.py` forces `ILoginApi.a()` (isLogin) to `true`, rewrites
-`getNickname()`/`getUsername()` to `"Beloved"`, and `return-void`s the logout/login
-prompts. Every request therefore travels as an anonymous visitor with a spoofed
-`X-Client-Build`. Anti-mod enforcement is usually *account + device*, so this is the most
-likely reason the official app on the same phone still gets files while we get notices.
-Route: stop faking login, let the app log in for real (phone/email), keep only the
-premium-entitlement patches. Cost: you must log in once. This is the only route that
-changes *who is asking* rather than *how we ask*.
+| Route | Status |
+| --- | --- |
+| Alternate host for the same manifest path | **Ruled out.** `current_build_logs-5.txt`: "gave up on 8897005422016611368:0:0: sbcdn7 and sacdn,bcdn,sbcdn6,sbcdn5,sbcdn8 all failed". sbcdn7 answers 404, every sibling 403. The `/hls/<sid>-<se>-<ep>-<res>-<n>/` family is dead everywhere we can name. |
+| Twin subject | **Ruled out for this title.** No exact-title resource-bearing twin was found; the catalogue exposes only the poisoned one. |
+| Own-detail `downloadUrl` | **Works where it exists**, and is what sizes episodes now. For San Andreas the detail carries no per-file `downloadUrl`. |
+| Ladder fallback | **Works.** "served 480p instead of 1080p" appears whenever the manifest carries a lower rung. |
+| `/low/<res>p/<id>/v1/<id>/index.mpd` | **Works.** Series 2036860087691609120 and 4956801153355891744 download through it at 4-6 MB/s. The breakage is specific to the `/hls/` family, not to DASH. |
 
-**B. Link to a resource-bearing twin subject.**
-The catalogue often holds the same title twice: one subject owns files, a
-"Trailer-..." twin owns only a trailer. Whatever we fetch for the twin can never work,
-no matter the transport. Route: for the tapped subject, `search/v2` on the exact title,
-keep candidates whose `/resource` returns a non-notice link, and re-key the download to
-that subjectId. Cheap, testable offline, and it fixes the row rather than the pipe.
+## 5. Routes still open, cheapest first
 
-**C. H5/web BFF as a separate door.**
-`/wefeed-h5api-bff/detail` returns full subject JSON on three hosts; `/wefeed-h5-bff/web/
-subject/play` and `/download` answered 403/404 *unauthenticated*, which means they are
-gated, not absent. The web player must obtain its own token. Route: find the H5 login/
-token call, then pull the play/download URL from the web BFF and hand it to DashServer
-like any other origin.
+**A. The HLS playlist behind the dead manifest path.**
+The failing URL is `/hls/<sid>-<se>-<ep>-<res>-<n>/index.mpd` - an `.mpd` name under an `/hls/`
+directory. That smells like an extension bug rather than a missing file. The app now probes
+`index.m3u8` at the same path and logs the status. If it answers 200, the bytes are reachable
+and the work is a playlist reader: fMP4 HLS (EXT-X-MAP + byte-range segments) can reuse the
+piece model DashFile already builds for DASH; TS segments would need repackaging.
+*Decided by:* one log line, `DashServer hls-playlist <url> -> HTTP <code> <type>`.
 
-**D. Alternate mobile hosts and the `downloadUrl` field.**
-`play-info/v2` is not the only source of a URL: `/subject-api/get` carries
-`resourceDetectors[].downloadUrl` (a signed MP4, seen on `bcdn.hakunaymatata.com` - the
-host the official app actually used), and the mobile BFF is mirrored on
-`api4sg/api5/api4/api3`. Poisoning is per-endpoint and per-device; the same subject may
-hand over a usable signed MP4 from a sibling host or from the detail field.
+**B. The H5 web door.**
+`/wefeed-h5api-bff/detail` answers 200 on three hosts with full subject JSON, while
+`/wefeed-h5-bff/web/subject/play` and `/download` answer 403 *unauthenticated* - gated, not
+missing. The web player must obtain its own token. Work: find the H5 token call, then read the
+play/download URL out of the web BFF and hand it to DashServer like any other origin.
+*Decided by:* the same detail response for 8897005422016611368, plus one authenticated play call.
+
+**C. `resourceLink` as an info page.**
+For some titles the resource row's `resourceLink` is an `extto.com` page rather than media (seen
+on Purple Hearts in the earlier sessions). Those pages resolve to a signed MP4. Work: follow the
+page, extract the media URL, route it as a direct origin.
+
+**D. Other coordinates for a movie.**
+A movie is addressed `se=0&ep=0`. The app now asks the catalogue about `se=1&ep=1`, `0&1` and
+`1&0` for the same subject when the primary coordinate is dead, and logs whatever URL each one
+returns. If any of them lands in a live family, the fix is to adopt that coordinate.
 
 **E. Per-install identity rotation.**
-Today `AppPatch` derives one deterministic `device_id`/`gaid` from the install. Once the
-backend taints that pair, every request is poisoned forever. Rotation per install (or per
-subject on retry) turns a permanent block into a recoverable one - but it is evasion, not
-a fix, so it belongs last.
+Last, and evasion rather than repair: the same title works for other identities, so a tainted
+`device_id`/`gaid` pair may be the cause. Do not lead with this.
 
-## 5. What the app must record before any of this is more than a guess
+## 6. The sizing question
 
-One diagnostic pass, written by the app itself to a file you can send back
-(`/sdcard/Android/data/com.community.oneroon/files/route-probe.txt`), for one movie and
-one episode:
-
-1. the resource request the native code actually issued (path + query, no tokens);
-2. the raw body shape: `list[].size`, `resourceLink`, `downloadUrl`, `resolution`,
-   `se`, `ep`, `totalSize`, and whether the link is a notice (`/other/`, 824 K);
-3. what each route answers for that same subject: `play-info/v2` per host, `/subject-api/
-   get` `downloadUrl`, H5 detail + play/download, and the twin-subject search result;
-4. for each answer: HTTP status, first 200 bytes, byte length if a range probe succeeds.
-
-That single file separates "the catalogue refuses this subject" (route B) from "the gate
-refuses this identity" (routes A/E) from "another door still works" (C/D).
-
-## 6. Decision
-
-Routes A and B are implementable and testable offline today; C and D need the probe file
-above to avoid another fix that merely relabels the failure. Recommended order:
-B first (no account needed, fixes the row), A next (fixes the pipe), then C/D with the
-evidence in hand.
+`4956801153355891744` reported `215MB` for episodes 1-8 at both 480p and 1080p. That is either
+eight genuinely similar episode sizes (rounding to whole MB hid the difference) or one size
+broadcast again. The log line now prints exact bytes - `215000000B(205.0MB)` - so the next log
+settles it without another round of guessing. If the bytes are identical too, the catalogue is
+handing the same `firstSize` to every detector and the row must be left unsized rather than
+mis-sized; if they differ, the earlier fix is working and only the rounding was misleading.

@@ -68,8 +68,10 @@ final class AlternateSubjectLinker {
         }
 
         @Override public String toString() {
+            // Exact bytes, not rounded MB: eight episodes that all read "215MB" may be eight
+            // different sizes, or one size repeated. Rounded output cannot tell them apart.
             return how + ":" + subjectId + ":" + se + ":" + ep + ":" + resolution
-                    + ":" + Math.round(size / 1048576.0d) + "MB";
+                    + ":" + size + "B(" + String.format(java.util.Locale.ROOT, "%.1f", size / 1048576.0d) + "MB)";
         }
     }
 

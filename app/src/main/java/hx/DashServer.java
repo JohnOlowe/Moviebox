@@ -708,7 +708,72 @@ public final class DashServer {
         }
         logI("DashServer gave up on " + subjectId + ":" + se + ":" + ep + ": " + host
                 + " and " + tried + " all failed (" + previous.getMessage() + ")");
+        exploreOtherDoors(info, subjectId, se, ep);
         return null;
+    }
+
+    /**
+     * Nothing in the advertised family answered. Two cheap questions are worth answering out loud
+     * before the title is declared unfetchable, because each one changes what we build next:
+     *
+     *   1. The dead path ends in index.mpd but lives under /hls/. Does the HLS playlist exist?
+     *      If it does, the catalogue is emitting the wrong extension and the bytes are reachable.
+     *   2. A movie is always addressed as se=0&amp;ep=0. Do the catalogue's own players ever use
+     *      se=1&amp;ep=1 for it? If that coordinate answers with a live family, the door is open.
+     */
+    /**
+     * Off in fixtures that count transport attempts (DownloadTransportTest): these probes are
+     * extra requests by design. Production never turns them off.
+     */
+    private static volatile boolean EXTRA_PROBES_ENABLED = true;
+
+    static void setExtraProbesEnabled(boolean enabled) { EXTRA_PROBES_ENABLED = enabled; }
+
+    private static void exploreOtherDoors(CloudFrontPlayInfoClient.PlayInfo info, String subjectId,
+                                          int se, int ep) {
+        if (!EXTRA_PROBES_ENABLED) return;
+        String url = info.mpdUrl;
+        if (url != null && url.endsWith("index.mpd")) {
+            String playlist = url.substring(0, url.length() - "index.mpd".length()) + "index.m3u8";
+            logVariant("hls-playlist", playlist);
+        }
+        if (se == 0 && ep == 0) {
+            int[][] variants = new int[][]{{1, 1}, {0, 1}, {1, 0}};
+            for (int[] variant : variants) {
+                try {
+                    CloudFrontPlayInfoClient.PlayInfo alt =
+                            CloudFrontPlayInfoClient.fetch(subjectId, variant[0], variant[1], 0);
+                    if (alt != null && alt.mpdUrl != null) {
+                        logI("DashServer other door " + subjectId + " se=" + variant[0] + " ep=" + variant[1]
+                                + " -> " + alt.mpdUrl + " " + statusOf(alt.mpdUrl));
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private static void logVariant(String label, String url) {
+        logI("DashServer " + label + " " + url + " " + statusOf(url));
+    }
+
+    /** One request, no retries: enough to tell 200 from 403/404 without a stack trace. */
+    private static String statusOf(String url) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(PROBE_TIMEOUT_MS);
+            conn.setReadTimeout(PROBE_TIMEOUT_MS);
+            conn.setRequestMethod("GET");
+            conn.setRequestProperty("Range", "bytes=0-63");
+            int code = conn.getResponseCode();
+            String type = conn.getContentType();
+            return "-> HTTP " + code + (type != null ? " " + type : "");
+        } catch (Throwable t) {
+            return "-> " + t.getClass().getSimpleName() + " " + t.getMessage();
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
     }
 
     private static String hostOf(String url) {
