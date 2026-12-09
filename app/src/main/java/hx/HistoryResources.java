@@ -41,19 +41,6 @@ public final class HistoryResources {
                     && se >= 0 && ep >= 0;
         }
 
-        /**
-         * The catalog named a real, downloadable file for this exact episode and quality, but
-         * the byte count is not known yet. That is a different thing from "no file", and it is
-         * the state a size probe leaves behind when it runs out of time. Callers must not treat
-         * it as zero bytes.
-         */
-        public boolean isResolvedWithoutSize() {
-            return size <= 0 && !subjectId.isEmpty() && !resourceId.isEmpty()
-                    && !resourceId.startsWith("ported_") && !postId.isEmpty()
-                    && !postId.startsWith("ported_") && resolution > 0
-                    && se >= 0 && ep >= 0;
-        }
-
         public String episodeKey() { return key(se, ep); }
 
         public JSONObject toJson() {
@@ -87,8 +74,6 @@ public final class HistoryResources {
         public final Set<Integer> qualities = new TreeSet<Integer>(Collections.reverseOrder());
         public boolean valid;
         public boolean qualitiesKnown;
-        /** Successful response that positively declares no files (hasResource:false or empty list). */
-        public boolean catalogEmpty;
         public boolean malformedResources;
         public boolean hasMore;
         public boolean pagingKnown;
@@ -217,18 +202,6 @@ public final class HistoryResources {
                 if ((quality == null ? declared.optInt(i, 0) : quality.optInt("resolution", 0)) <= 0) page.qualitiesKnown = false;
             }
             page.qualities.addAll(collectionQualities);
-            // Only a successful, subject-scoped response can testify that a title owns no files.
-            // A resource list that exists but is empty, or an explicit hasResource:false, is a
-            // trailer-only catalog entry: no episode can ever have a real size.
-            boolean hasResource = CatalogSubjectCapability.parseHasResource(raw) == CatalogSubjectCapability.NO_RESOURCES;
-            boolean sawListField = data.has("list") || data.has("items") || data.has("downloads")
-                    || data.has("resourceDetectors");
-            // An empty list with no declared qualities is only proof when the response also
-            // carries no total/paging volume; an empty first page of a real catalog is not.
-            int declaredCount = data.optInt("totalEpisode", data.optInt("totalCount", 0));
-            page.catalogEmpty = page.resources.isEmpty() && (hasResource
-                    || (sawListField && declaredQualities.size() == 0 && declaredCount <= 0
-                        && !page.malformedResources));
             JSONObject pager = data.optJSONObject("pager");
             if (pager != null) {
                 page.pagingKnown = pager.opt("hasMore") instanceof Boolean;
@@ -246,8 +219,7 @@ public final class HistoryResources {
     public static Resource fromJson(JSONObject o) {
         if (o == null) return null;
         Resource r = readResource(o, new Resource());
-        if (r.isUsable()) return r;
-        return o.has("size") && r.isResolvedWithoutSize() ? r : null;
+        return r.isUsable() ? r : null;
     }
 
     private static void readArray(JSONArray arr, Resource parent, Map<String, Resource> out, int depth, Page page) {
@@ -269,12 +241,6 @@ public final class HistoryResources {
             if (!nested) {
                 if (r.resolution > 0) page.qualities.add(Integer.valueOf(r.resolution));
                 if (r.isUsable()) out.put(r.resourceId + ":" + r.resolution + ":" + r.episodeKey(), r);
-                else if (o.has("size") && r.isResolvedWithoutSize()) {
-                    // The router stamped size=0 on a file the catalog named: the byte count is
-                    // unknown, not absent. Keep the identity a retry needs.
-                    // (An item that omits "size" entirely is malformed and still dropped.)
-                    out.put(r.resourceId + ":" + r.resolution + ":" + r.episodeKey(), r);
-                }
                 else if (o.has("resourceId") || o.has("size")) page.malformedResources = true;
             }
         }

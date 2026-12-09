@@ -247,9 +247,7 @@ public class HistoryMatcherTest {
     }
 
     @Test public void measureOfRevengeRecordHasTwoFilesButNoPerFileQuality() throws Exception {
-        // Read the shipped asset, not the repo-root copy that used to sit beside it: the two
-        // blobs were byte-identical, and the redundant root copy was dropped from this branch.
-        JSONArray records = new JSONArray(new String(Files.readAllBytes(Paths.get("app/src/main/assets/download_history.json")), StandardCharsets.UTF_8));
+        JSONArray records = new JSONArray(new String(Files.readAllBytes(Paths.get("download_history.json")), StandardCharsets.UTF_8));
         JSONObject record = null;
         for (int i = 0; i < records.length(); i++) if (records.getJSONObject(i).getInt("rank") == 70) record = records.getJSONObject(i);
         assertNotNull(record); assertEquals(TITLE, record.getString("title")); assertTrue(record.isNull("resolution"));

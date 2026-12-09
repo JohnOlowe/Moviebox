@@ -109,27 +109,6 @@ public class HistoryRecoveryTest {
         assertEquals("hi", r.resourceId); assertEquals("p", r.postId);
         assertEquals("2:3", r.episodeKey()); assertEquals("Episode title", r.title);
     }
-    @Test public void anExplicitZeroSizeKeepsTheNamedFileButAMissingSizeIsStillMalformed() {
-        // The router stamps size=0 on a file whose byte count is not known yet (a size probe
-        // that ran out of time). That is not the same as an item that omits "size" entirely.
-        String stamped = "{\"data\":{\"list\":[{\"resourceId\":\"r\",\"postId\":\"p\",\"se\":1,\"ep\":2,"
-                + "\"resolution\":1080,\"size\":0}],\"pager\":{\"hasMore\":false}}}";
-        HistoryResources.Page p = HistoryResources.parse(stamped, "subject");
-        assertTrue("a named file with an unknown size survives parsing", p.resources.size() == 1);
-        HistoryResources.Resource r = p.resources.get(0);
-        assertEquals("r", r.resourceId);
-        assertEquals(0L, r.size);
-        assertFalse("it still must not be certified as usable", r.isUsable());
-        assertFalse("and it is not a complete size", HistoryResourceResolver.allSized(
-                java.util.Collections.singletonMap("1:2", r), 1));
-
-        String omitted = "{\"data\":{\"list\":[{\"resourceId\":\"r\",\"postId\":\"p\",\"se\":1,\"ep\":2,"
-                + "\"resolution\":1080}],\"pager\":{\"hasMore\":false}}}";
-        HistoryResources.Page malformed = HistoryResources.parse(omitted, "subject");
-        assertTrue("an item with no size field at all stays malformed",
-                malformed.resources.isEmpty());
-        assertTrue(malformed.malformedResources);
-    }
     @Test public void seriesChoosesHighestForEachEpisodeAndMovieKeepsExactQuality() {
         List<HistoryResources.Resource> list = Arrays.asList(resource("low",1,1,360,90),
                 resource("hi",1,1,1080,700), resource("other",1,2,2160,900));
@@ -303,14 +282,10 @@ public class HistoryRecoveryTest {
                     public HistoryResources.Page fetch(String s,int q,String p,int start){
                         calls.add(q);
                         if(q==0){HistoryResources.Page first=page(resource("low",1,1,720,400));first.qualities.add(1080);return first;}
-                        return HistoryResources.parse("{\"data\":{\"list\":[{\"resourceId\":\"higher\",\"postId\":\"post\",\"se\":1,\"ep\":1,\"resolution\":1080,\"size\":0}],\"pager\":{\"hasMore\":false}}}",s);
+                        return HistoryResources.parse("{\"data\":{\"list\":[{\"resourceId\":\"higher\",\"postId\":\"post\",\"se\":1,\"ep\":1,\"resolution\":1080}],\"pager\":{\"hasMore\":false}}}",s);
                     }
                 });
-        // The 1080 item names a real file but withholds its bytes: keep the file, never call it done.
-        assertFalse(r.complete);
-        assertEquals(1, r.resources.size());
-        assertEquals(0L, r.resources.get("1:1").size);
-        assertEquals(Arrays.asList(0,1080),calls);
+        assertFalse(r.complete);assertTrue(r.resources.isEmpty());assertEquals(Arrays.asList(0,1080),calls);
     }
     @Test public void nativeResourceRootQualityCanBeInheritedButAveragesAreNotEpisodeSizes() {
         HistoryResources.Page p=HistoryResources.parse("{\"data\":{\"resolution\":1080,\"list\":[{\"resourceId\":\"r\",\"postId\":\"p\",\"se\":2,\"ep\":4,\"size\":662829740}],\"collectionResolutions\":[{\"resolution\":1080,\"averageSize\":200}],\"pager\":{\"hasMore\":null}}}","subject");

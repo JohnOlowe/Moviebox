@@ -27,7 +27,6 @@ final class HistoryMatcherCatalog {
         DownloadHistoryManager.CandidateSubject subject;
         HistoryCatalogQualities qualities = HistoryCatalogQualities.EMPTY;
         String detailRaw, resourceRaw;
-        boolean catalogEmpty;
     }
     private static final HistoryMatcherCache<SearchResult> SEARCH = new HistoryMatcherCache<SearchResult>(64, 180000L);
     private static final HistoryMatcherCache<Details> DETAILS = new HistoryMatcherCache<Details>(128, 300000L);
@@ -278,8 +277,6 @@ final class HistoryMatcherCatalog {
                         String sid = subject.optString("subjectId", data.optString("subjectId", candidate.subjectId));
                         if (candidate.subjectId.equals(sid)) {
                             details.detailRaw = raw;
-                            int declared = CatalogSubjectCapability.parseHasResource(raw);
-                            if (declared == CatalogSubjectCapability.NO_RESOURCES) details.catalogEmpty = true;
                             if (!subject.has("subjectId")) subject.put("subjectId", sid);
                             details.subject = DownloadHistoryManager.parseCandidateFromSubjectJson(subject);
                             details.qualities = HistoryCatalogQualities.parse(raw, sid);
@@ -298,21 +295,7 @@ final class HistoryMatcherCatalog {
                     if (validResponse(raw)) {
                         details.resourceRaw = sanitizeResources(raw, candidate.subjectId, type);
                         details.qualities = details.qualities.merge(HistoryCatalogQualities.parse(details.resourceRaw, candidate.subjectId));
-                        // A successful resource response that lists nothing is proof that this
-                        // subject owns only a trailer; surface it before the user picks it.
-                        HistoryResources.Page page = HistoryResources.parse(details.resourceRaw, candidate.subjectId);
-                        if (page.valid && page.catalogEmpty) {
-                            details.catalogEmpty = true;
-                        }
                     }
-                }
-                // The detail response's own hasResource flag is checked first: the resource query
-                // below is only issued when qualities are missing, so a series would otherwise
-                // never be measured.
-                if (details.catalogEmpty) candidate.catalogCapability = CatalogSubjectCapability.NO_RESOURCES;
-                else if (candidate.catalogCapability == CatalogSubjectCapability.UNKNOWN) {
-                    int declared = CatalogSubjectCapability.parseHasResource(raw);
-                    if (declared != CatalogSubjectCapability.UNKNOWN) candidate.catalogCapability = declared;
                 }
                 return details.subject != null || !details.qualities.isEmpty() ? details : null;
             }

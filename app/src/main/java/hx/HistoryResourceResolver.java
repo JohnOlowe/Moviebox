@@ -23,12 +23,6 @@ public final class HistoryResourceResolver {
                 new LinkedHashMap<String, HistoryResources.Resource>();
         public boolean complete;
         public String message = "Catalog resources unavailable; will retry.";
-        /**
-         * A well-formed, successful response that declared no downloadable files at all
-         * (an empty "list" with no qualities, or an explicit hasResource:false). This is
-         * evidence that the subject is a trailer-only entry, not a network failure.
-         */
-        public boolean catalogEmpty;
     }
 
     private HistoryResourceResolver() {}
@@ -45,11 +39,6 @@ public final class HistoryResourceResolver {
         // can fail even when the card already displayed valid 480p/720p choices.
         HistoryResources.Page first = source.fetch(subjectId, series ? 0 : historicalQuality, "1", 1);
         if (first == null || !first.valid || source.cancelled()) return result;
-        if (first.catalogEmpty) {
-            result.catalogEmpty = true;
-            result.message = "This catalog entry has a trailer but no downloadable files.";
-            return result;
-        }
 
         if (series && !first.qualitiesKnown) {
             result.message = "Quality catalog unavailable; cannot prove the highest quality yet. Retry Sync.";
@@ -68,7 +57,6 @@ public final class HistoryResourceResolver {
             if (source.cancelled()) return result;
             // The first response often already contains every movie quality or all selected episodes.
             collect(result, first.resources, subjectId, episodes, quality.intValue());
-            if (HistoryResourceResolver.allSized(result.resources, episodes.size())) break;
             if (result.resources.size() == episodes.size()) break;
 
             String pageToken = "1";
@@ -82,7 +70,7 @@ public final class HistoryResourceResolver {
                     break;
                 }
                 collect(result, page.resources, subjectId, episodes, quality.intValue());
-                if (HistoryResourceResolver.allSized(result.resources, episodes.size())) {
+                if (result.resources.size() == episodes.size()) {
                     exhausted = true;
                     break;
                 }
@@ -108,19 +96,14 @@ public final class HistoryResourceResolver {
                 pageToken = next;
             }
             if (!exhausted) { allResponsesComplete = false; break; }
-            if (HistoryResourceResolver.allSized(result.resources, episodes.size())) break;
-            // Every episode already has the exact file the catalog named, only a size is open.
-            // Asking the next quality down cannot help: it is by definition a different file.
             if (result.resources.size() == episodes.size()) break;
         }
-        result.complete = HistoryResourceResolver.allSized(result.resources, episodes.size())
-                && allResponsesComplete && !source.cancelled();
-        int sized = 0;
-        for (HistoryResources.Resource r : result.resources.values()) if (r.size > 0) sized++;
+        result.complete = result.resources.size() == episodes.size() && allResponsesComplete
+                && !source.cancelled();
         result.message = result.complete
                 ? "Native download identities and sizes synced."
-                : "Synced " + sized + "/" + episodes.size() + " sizes (" + result.resources.size()
-                    + " files); retry Sync to finish the rest.";
+                : "Synced " + result.resources.size() + "/" + episodes.size()
+                    + " resources; highest-quality check incomplete. Retry Sync.";
         return result;
     }
 
@@ -132,44 +115,10 @@ public final class HistoryResourceResolver {
         }
         for (int[] pair : episodes) {
             String key = HistoryResources.key(pair[0], pair[1]);
-            HistoryResources.Resource existing = out.resources.get(key);
-            // Higher qualities were visited first, but a sized file always beats an unsized one:
-            // the row can only show a size it actually has.
-            if (existing != null && existing.size > 0) continue;
+            if (out.resources.containsKey(key)) continue; // Higher qualities were visited first.
             HistoryResources.Resource r = HistoryResources.choose(exactQuality, subjectId,
                     pair[0], pair[1], quality, false);
-            if (r == null) r = chooseUnsized(exactQuality, subjectId, pair[0], pair[1]);
             if (r != null) out.resources.put(key, r);
         }
-    }
-
-    /**
-     * The catalog named this exact episode's file but not its byte count. Keeping the identity
-     * means the next Sync only has to finish the size, and the row can say "syncing" instead of
-     * showing a bare 0 B forever.
-     */
-    private static HistoryResources.Resource chooseUnsized(List<HistoryResources.Resource> candidates,
-                                                           String subjectId, int se, int ep) {
-        HistoryResources.Resource best = null;
-        if (candidates == null) return null;
-        for (HistoryResources.Resource r : candidates) {
-            if (r == null || !r.isResolvedWithoutSize() || !subjectId.equals(r.subjectId)) continue;
-            if (r.se != se || r.ep != ep) continue;
-            if (best == null || r.resolution > best.resolution) best = r;
-        }
-        return best;
-    }
-
-    /**
-     * A selection is only complete when every episode has a file <em>and</em> a byte count.
-     * A file whose size probe timed out is still worth keeping (it names the right file and the
-     * next Sync can finish it), but it must not be counted as resolved.
-     */
-    public static boolean allSized(Map<String, HistoryResources.Resource> resources, int expected) {
-        if (resources == null || resources.size() < expected) return false;
-        for (HistoryResources.Resource r : resources.values()) {
-            if (r == null || r.size <= 0) return false;
-        }
-        return true;
     }
 }
