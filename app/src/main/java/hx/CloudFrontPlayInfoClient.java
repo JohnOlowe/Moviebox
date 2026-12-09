@@ -461,6 +461,41 @@ public final class CloudFrontPlayInfoClient {
         }
     }
 
+    /**
+     * Signed GET on any subject-api path, host-rotated.
+     *
+     * The visitor token is per host, so a host that rejects one is retried with its own
+     * token, exactly like the play-info path. Used by AlternateSubjectLinker to read
+     * /subject-api/get and /subject-api/resource for a subject other than the active one.
+     */
+    public static String fetchSignedPath(String pathAndQuery) {
+        if (pathAndQuery == null || pathAndQuery.isEmpty()) return null;
+        String activeHost = getActiveHost();
+        if (activeHost != null && !activeHost.isEmpty()) {
+            String body = signedGetOn(activeHost, pathAndQuery);
+            if (body != null) return body;
+        }
+        for (int i = 0; i < API_HOSTS.length; i++) {
+            String body = signedGetOn(API_HOSTS[i], pathAndQuery);
+            if (body != null) return body;
+        }
+        return null;
+    }
+
+    private static String signedGetOn(String host, String pathAndQuery) {
+        if (host == null || host.isEmpty()) return null;
+        String token = null;
+        try {
+            token = getVisitorToken(host);
+            String body = sendSignedRequest("GET", host, pathAndQuery, null, token);
+            if (body != null && body.contains("\"data\"")) return body;
+            return null;
+        } catch (Throwable t) {
+            if (token != null) hostTokens.remove(host);
+            return null;
+        }
+    }
+
     private static String fetchFromFallbackHosts(String subjectId, int se, int ep) {
         if (subjectId == null || subjectId.isEmpty()) return null;
         String pathAndQuery = PATH_V2 + "?subjectId=" + subjectId + "&se=" + se + "&ep=" + ep + "&isVip=true";

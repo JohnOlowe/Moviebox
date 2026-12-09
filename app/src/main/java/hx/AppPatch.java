@@ -567,6 +567,9 @@ public final class AppPatch {
                     && req.tag() != CloudFrontPlayInfoClient.HISTORY_RESOURCE_REQUEST
                     && !HistoryMatcherRequests.isMetadata(req)) {
                 routed += probeMissingResourceListSizes(data, subjectId, quality);
+                if (AlternateSubjectLinker.networkEnabled()) {
+                    routed += routeThroughAlternateSubject(data, subjectId, season, episode, quality);
+                }
             }
             logI("resource list " + subjectId + ": routed " + routed + " items");
             return routed > 0 ? root.toString() : body;
@@ -574,6 +577,49 @@ public final class AppPatch {
             logE("rewriteResourceList failed", t);
             return body;
         }
+    }
+
+    /**
+     * Last resort before a row is shown as unsized: ask another door for the same file.
+     *
+     * A row that still has no usable link after routing and probing is exactly the row the
+     * user sees as "0.0 B" / "0.0 B" and which never starts downloading. AlternateSubjectLinker
+     * either reads a signed progressive MP4 off the subject's own detail, or re-keys to the
+     * same-title subject that actually owns files.
+     *
+     * Runs on the interceptor thread, so it is bounded: only rows that are still unresolved are
+     * probed, and the linker caches both hits and misses for six minutes.
+     */
+    private static int routeThroughAlternateSubject(JSONObject data, String subjectId,
+                                                    int season, int episode, int fallbackQuality) {
+        if (subjectId == null || subjectId.isEmpty()) return 0;
+        JSONArray list = data.optJSONArray("list");
+        if (list == null || list.length() == 0 || list.length() > 16) return 0;
+        int updated = 0;
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject item = list.optJSONObject(i);
+            if (item == null) continue;
+            long size = item.optLong("size", 0L);
+            String link = item.optString("resourceLink", "");
+            if (size > 1L && !DashServer.isPlaceholderUrl(link)) continue;
+            int se = item.optInt("se", season);
+            int ep = item.optInt("ep", episode);
+            int res = item.optInt("resolution", fallbackQuality);
+            if (res <= 0) res = fallbackQuality;
+            try {
+                AlternateSubjectLinker.Link found = AlternateSubjectLinker.resolve(subjectId, se, ep, res);
+                if (found == null || !found.usable()) continue;
+                item.put("size", found.size);
+                item.put("resolution", found.resolution);
+                item.put("resourceLink", DashServer.buildUrl(found.subjectId, found.se, found.ep,
+                        found.resolution, found.size, found.origin));
+                updated++;
+                logI("alternate " + found.how + " " + subjectId + " -> " + found);
+            } catch (Throwable ignored) {
+                // A door that does not open must not take the response down with it.
+            }
+        }
+        return updated;
     }
 
     private static int probeMissingResourceListSizes(JSONObject data, final String subjectId, int fallbackQuality) {
