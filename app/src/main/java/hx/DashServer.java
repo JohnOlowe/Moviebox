@@ -657,6 +657,10 @@ public final class DashServer {
                         }
                     }
                 }
+                if (opened == null && qualityFallback) {
+                    opened = openOnSiblingCdns(info, subjectId, se, ep, resolution, targetHeight,
+                            servedHeight, failure);
+                }
                 if (opened == null) {
                     if (!qualityFallback) throw failure;
                     logI("DashServer retry " + key + ": " + targetHeight + "p not in this manifest ("
@@ -672,6 +676,47 @@ public final class DashServer {
             }
         } finally {
             locks.remove(key, lock);
+        }
+    }
+
+    /**
+     * The catalogue named a path the CDN does not serve. Field log 2026-12-09: every resolution of
+     * subject 8897005422016611368 came back as
+     * "https://sbcdn7.hakunaymatata.com/hls/8897005422016611368-0-0-<res>-<n>/index.mpd" -> HTTP 404,
+     * while the same session pulled other titles happily from "/low/480p/..." on the very same host.
+     * The size the sheet advertises is catalogue metadata and survives; only the CDN mapping is
+     * broken. So ask the same path of the sibling CDN hosts before declaring the title unfetchable.
+     */
+    private static DashFile openOnSiblingCdns(CloudFrontPlayInfoClient.PlayInfo info, String subjectId,
+                                              int se, int ep, int resolution, int targetHeight,
+                                              int[] servedHeight, IOException previous) {
+        String host = hostOf(info.mpdUrl);
+        if (host == null || host.isEmpty()) return null;
+        StringBuilder tried = new StringBuilder();
+        for (String candidate : SIBLING_CDN_HOSTS) {
+            if (candidate.equalsIgnoreCase(host)) continue;
+            try {
+                DashFile opened = openDash(info.onHost(candidate), subjectId, se, ep, resolution,
+                        targetHeight, servedHeight);
+                logI("DashServer served " + subjectId + ":" + se + ":" + ep
+                        + " from " + candidate + " after " + host + " 404ed (tried " + tried + ")");
+                return opened;
+            } catch (Throwable ignored) {
+                if (tried.length() > 0) tried.append(',');
+                tried.append(candidate);
+            }
+        }
+        logI("DashServer gave up on " + subjectId + ":" + se + ":" + ep + ": " + host
+                + " and " + tried + " all failed (" + previous.getMessage() + ")");
+        return null;
+    }
+
+    private static String hostOf(String url) {
+        if (url == null) return null;
+        try {
+            return new java.net.URL(url).getHost();
+        } catch (Throwable t) {
+            return null;
         }
     }
 
@@ -714,6 +759,12 @@ public final class DashServer {
         long expected = DownloadResourceMetadata.expectedDuration(subjectId);
         return expected <= 60 || file.durationSeconds <= 0 || file.durationSeconds >= expected * 0.8;
     }
+
+    /** CDN hosts the catalogue has been seen to hand out for the same content. */
+    static final String[] SIBLING_CDN_HOSTS = new String[]{
+            "sbcdn7.hakunaymatata.com", "sacdn.hakunaymatata.com", "bcdn.hakunaymatata.com",
+            "sbcdn6.hakunaymatata.com", "sbcdn8.hakunaymatata.com", "sbcdn5.hakunaymatata.com"
+    };
 
     private static void logI(String msg) {
         try {

@@ -359,6 +359,18 @@ public class DownloadTransportTest {
         }
     }
 
+    @Test public void aManifestPathCanBeAskedOfASiblingCdn() {
+        CloudFrontPlayInfoClient.PlayInfo original = new CloudFrontPlayInfoClient.PlayInfo(
+                "https://sbcdn7.hakunaymatata.com/hls/8897005422016611368-0-0-1080-947/index.mpd",
+                "cookie", 1080, 1800);
+        CloudFrontPlayInfoClient.PlayInfo moved = original.onHost("sacdn.hakunaymatata.com");
+        assertEquals("https://sacdn.hakunaymatata.com/hls/8897005422016611368-0-0-1080-947/index.mpd",
+                moved.mpdUrl);
+        assertEquals("the cookie must travel with the path", "cookie", moved.cookie);
+        assertEquals(1800, moved.durationSeconds);
+        assertTrue(DashServer.SIBLING_CDN_HOSTS.length > 1);
+    }
+
     @Test public void applicationMimeNeverCountsAsATrackType() {
         assertEquals("video", DashFile.normalizeContentType("video"));
         assertEquals("video", DashFile.normalizeContentType("VIDEO"));

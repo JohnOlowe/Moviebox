@@ -77,6 +77,18 @@ public final class CloudFrontPlayInfoClient {
             this.resolution = resolution;
             this.durationSeconds = durationSeconds;
         }
+
+        /** The same manifest path, asked of a different CDN host. */
+        PlayInfo onHost(String newHost) {
+            if (mpdUrl == null || newHost == null || newHost.isEmpty()) return this;
+            try {
+                java.net.URL url = new java.net.URL(mpdUrl);
+                String rebuilt = "https://" + newHost + url.getFile();
+                return new PlayInfo(rebuilt, cookie, resolution, durationSeconds);
+            } catch (Throwable t) {
+                return this;
+            }
+        }
     }
 
     private CloudFrontPlayInfoClient() {}
