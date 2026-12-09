@@ -81,6 +81,62 @@ def local_md5(path):
     return h.hexdigest()
 
 
+def auto_repair(rw, path, url, size, md5, extend, log=print, start=EDGES):
+    """Repair the ends, check the server's md5, and widen the window until it matches.
+
+    Costs 2x the current window per widening, and stops as soon as the md5 says the file is
+    the object - so a file whose damage is all in the first few MiB is provably fixed for a
+    few MiB of traffic, while a file damaged further in costs more, automatically.
+    """
+    edges = start
+    spent = 0
+    while True:
+        if edges * 2 >= size:
+            log("  widening to the whole file (nothing smaller has worked)")
+            edges = size
+        windows = rw.edge_windows(os.path.getsize(path), size, edges)
+        traffic = sum(b - a + 1 for a, b in windows)
+        log(f"  window: first+last {edges / 2**20:.0f} MiB ({traffic / 2**20:.0f} MiB to fetch)")
+        blocks, nbytes, runs, secs = rw.compare_windows(
+            path, url, windows, write=True, journal_path=path + ".journal", quiet=True)
+        spent += traffic
+        log(f"  {nbytes:,} B corrected in {len(runs)} spans ({secs:.1f}s)")
+        try:
+            os.remove(path + ".journal")
+        except FileNotFoundError:
+            pass
+        if not md5:
+            return "fixed", f"ends repaired, {spent / 2**20:.0f} MiB fetched; no md5 to confirm with"
+        got = local_md5(path)
+        if got == md5:
+            return "fixed", (f"md5 == server after {spent / 2**20:.0f} MiB fetched -> "
+                             f"byte-identical, play it")
+        log(f"  md5 still differs ({got[:12]}... vs {md5[:12]}...) - damage reaches further in")
+        if edges >= size:
+            return "mismatch", f"whole file compared and md5 still differs ({got} vs {md5})"
+        edges *= 2
+
+
+def sample_outside(rw, path, url, size, edges, windows_n):
+    """Compare `windows_n` 1 MiB windows spread between the two repaired ends."""
+    win = 1 << 20
+    lo, hi = min(edges, size // 2), max(size - edges, size // 2)
+    offs = sorted({lo + (hi - lo - win) * i // max(windows_n - 1, 1) for i in range(windows_n)})
+    bad = total = 0
+    for off in offs:
+        end = min(off + win, size) - 1
+        with open(path, "rb") as fh:
+            fh.seek(off)
+            mine = fh.read(end - off + 1)
+        theirs = rw.http_range(url, off, end)
+        diff = sum(1 for a, b in zip(mine, theirs) if a != b)
+        total += 1
+        if diff:
+            bad += 1
+            print(f"    @{off:>14,}  {diff:,} B differ")
+    return bad, total
+
+
 def repair_one(rw, path, url, size, md5, write, extend, quiet=True):
     real = os.path.getsize(path)
     if real < size:
@@ -118,10 +174,17 @@ def repair_one(rw, path, url, size, md5, write, extend, quiet=True):
 
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[1])
-    ap.add_argument("directory", nargs="?", default=".")
+    ap.add_argument("directory", nargs="+", default=["."])
     ap.add_argument("--verify", action="store_true", help="report only, write nothing")
     ap.add_argument("--extend", action="store_true", help="grow short files to full length")
     ap.add_argument("--series", action="store_true", help="also do Normal People S01E12")
+    ap.add_argument("--auto", action="store_true",
+                    help="widen the repair window until the server's md5 matches (md5 films)")
+    ap.add_argument("--check", action="store_true",
+                    help="no repair at all: hash the local file and compare with the server's "
+                         "md5 (costs zero bytes when the server publishes one)")
+    ap.add_argument("--sample", type=int, default=0, metavar="N",
+                    help="after repair, check N 1 MiB windows between the repaired ends")
     ap.add_argument("--entry", action="append", default=[],
                     metavar="FILE|SIZE|MD5|URL", help="test one file instead of the table")
     args = ap.parse_args(argv)
@@ -136,18 +199,53 @@ def main(argv):
         size = int(size)
         md5 = (md5 or "").lower()
         md5 = md5 if md5 and md5 != "-" else None
-        path = find_file(args.directory, name)
+        path = None
+        for d in args.directory:
+            path = find_file(d, name)
+            if path:
+                break
         print(f"\n=== {name} ===")
         if not path:
-            print(f"  not found in {os.path.abspath(args.directory)} - skipping")
+            print(f"  not found in {', '.join(os.path.abspath(d) for d in args.directory)} - skipping")
             missing.append(name)
             continue
         print(f"  {path}  ({os.path.getsize(path):,} bytes, server says {size:,}"
               + (f", md5 {md5}" if md5 else ", no md5 offered") + ")")
-        print(f"  fetching {2 * EDGES / 2**20:.0f} MiB (the first and last 3 MiB)")
+        if args.check:
+            import urllib.request
+            req = urllib.request.Request(url, headers={"Range": "bytes=0-0",
+                                                       "User-Agent": "okhttp/4.9.3"})
+            with urllib.request.urlopen(req, timeout=60) as r:
+                h = {k.lower(): v for k, v in r.headers.items()}
+            server_size = int(h.get("content-range", "0/0").rsplit("/", 1)[-1])
+            etag = h.get("etag", "").strip('"')
+            real = os.path.getsize(path)
+            print(f"  size {real:,} vs server {server_size:,}"
+                  + ("  ok" if real == server_size else "  SHORT/ODD"))
+            if len(etag) == 32 and "-" not in etag:
+                got = local_md5(path)
+                print(f"  md5  {got}")
+                print(f"  server {etag.lower()}")
+                verdict = "clean" if got == etag.lower() else "needs repair"
+                detail = "byte-identical to the object" if got == etag.lower() else \
+                    "differs from the object (repair with --auto)"
+            else:
+                verdict, detail = ("clean" if real == server_size else "needs repair"), \
+                    "server publishes no whole-file md5 - size only"
+            print(f"  {verdict.upper()}: {detail}")
+            results.append((name, verdict, detail))
+            continue
         try:
-            verdict, detail = repair_one(rw, path, url, size, md5,
-                                         write=not args.verify, extend=args.extend)
+            if args.auto and not args.verify:
+                verdict, detail = auto_repair(rw, path, url, size, md5, args.extend)
+                if args.sample and verdict == "fixed":
+                    print(f"  sampling {args.sample} windows between the repaired ends")
+                    bad, tot = sample_outside(rw, path, url, size, max(EDGES, 0), args.sample)
+                    print(f"  {bad} of {tot} sampled windows outside the ends differ")
+            else:
+                print(f"  fetching {2 * EDGES / 2**20:.0f} MiB (the first and last 3 MiB)")
+                verdict, detail = repair_one(rw, path, url, size, md5,
+                                             write=not args.verify, extend=args.extend)
         except SystemExit as exc:
             verdict, detail = "error", str(exc)
         except Exception as exc:
