@@ -100,6 +100,7 @@ final class DownloadResourceMetadata {
                         && detectors.length() == 1 && (variants == null || variants.length() == 0)) {
                     direct.put("resolution", singleMovieQuality);
                 }
+
                 remember(sid, kind, direct, detectorSe, detectorEp);
                 if (variants != null) for (int j = 0; j < variants.length(); j++) {
                     remember(sid, kind, variants.optJSONObject(j), detectorSe, detectorEp);
@@ -187,9 +188,24 @@ final class DownloadResourceMetadata {
         int ep = data.optInt("ep", type == 1 ? 0 : requestedEp);
         int changed = 0;
         JSONArray list = data.optJSONArray("list");
+        // Why did a series popup show 0 B? Distinguish a real zero-byte catalog file from a
+        // notice/placeholder link, an unknown quality, or coordinates we never learned.
+        int[] reason = new int[1];
         if (list != null) for (int i = 0; i < list.length(); i++) {
             JSONObject row = list.optJSONObject(i);
-            if (row != null) changed += routeItem(sid, row, quality, se, ep, routes);
+            if (row != null) {
+                int rowChanged = routeItem(sid, row, quality, se, ep, routes);
+                if (rowChanged == 0 && row.optLong("size", 0) <= 1) reason[0]++;
+                changed += rowChanged;
+            }
+        }
+        if (list != null && changed == 0) {
+            int rows = list.length();
+            try {
+                android.util.Log.i("MovieBoxPatch", "resource sizes " + sid + ": type=" + type
+                        + " res=" + quality + " " + se + "x" + ep + " rows=" + rows
+                        + " unplaced=" + reason[0] + " qualities=" + declaredQualities(data));
+            } catch (Throwable ignored) {}
         }
         if (type == 1 && list != null && list.length() == 1 && data.optInt("totalEpisode", 1) <= 1) {
             JSONObject single = list.optJSONObject(0);
@@ -269,6 +285,19 @@ final class DownloadResourceMetadata {
         item.put("size", size);
         item.put("resourceLink", routes.url(sid, se, ep, quality, size, original));
         return changed + 1;
+    }
+
+    private static String declaredQualities(JSONObject data) {
+        JSONArray choices = data.optJSONArray("collectionResolutions");
+        if (choices == null || choices.length() == 0) return "none";
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < choices.length(); i++) {
+            JSONObject choice = choices.optJSONObject(i);
+            if (choice == null) continue;
+            if (out.length() > 0) out.append(',');
+            out.append(choice.optInt("resolution", 0));
+        }
+        return out.length() == 0 ? "none" : out.toString();
     }
 
     private static boolean hasUnresolvedNotice(JSONArray list) {

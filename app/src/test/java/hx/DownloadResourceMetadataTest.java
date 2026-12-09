@@ -249,4 +249,29 @@ public class DownloadResourceMetadataTest {
         assertEquals(1580496280L, item.getLong("size"));
         assertEquals(realMp4, DashServer.unwrapOrigin(item.getString("resourceLink")));
     }
+
+    @Test public void antiModSeriesPlaceholderIsNotReportedAsARealEpisodeFile() throws Exception {
+        // Field regression: every episode of a series showed "0 B" after the catalog started
+        // serving the anti-mod notice clip. A placeholder is unknown, never a real size, and it
+        // must never be certified as a downloadable episode.
+        String seriesSid = "1827142679541564408";
+        String antiModNotice = "https://cdn.example.test/80da52722ee7de7a4303290af6783424.mp4";
+        JSONArray rows = new JSONArray();
+        for (int ep = 1; ep <= 3; ep++) {
+            rows.put(new JSONObject().put("resourceId", "ported_res_2_" + ep).put("postId", "p" + ep)
+                    .put("se", 1).put("ep", ep).put("resolution", 0).put("size", 824_720L)
+                    .put("resourceLink", antiModNotice));
+        }
+        JSONObject data = new JSONObject().put("subjectId", seriesSid).put("subjectType", 2)
+                .put("se", 1).put("list", rows);
+        int changed = DownloadResourceMetadata.rewriteResources(data, seriesSid, 0, 1, 1, routes);
+        assertTrue("the notice link must be rewritten out", changed > 0);
+        JSONObject first = data.getJSONArray("list").getJSONObject(0);
+        assertEquals(0L, first.getLong("size"));
+        assertEquals("", first.getString("resourceLink"));
+        for (int i = 0; i < 3; i++) {
+            assertEquals("episode " + (i + 1) + " stays unknown, not 0-byte certified",
+                    0L, data.getJSONArray("list").getJSONObject(i).getLong("size"));
+        }
+    }
 }

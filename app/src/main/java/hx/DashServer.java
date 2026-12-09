@@ -171,10 +171,14 @@ public final class DashServer {
     public static boolean isPlaceholderUrl(String url) {
         url = unwrapOrigin(url).toLowerCase(Locale.ROOT);
         if (url.isEmpty()) return true;
+        // The hashes are notice clips. 80da5272... is the MovieBox anti-mod notice (824,720 B)
+        // documented in f990d29ed; it used to be caught only by its "/other/" path segment, so a
+        // CDN path change would have certified 824,720 B as a real episode size.
         return url.contains("b164fbfb4347792950bdfbfb563d39d9")
                 || url.contains("1c7de0bd3393702d9191801f15f88f8d")
                 || url.contains("9a0461bc39da389663bf3dbb17091d3f")
                 || url.contains("212233d712018a07a031e19e25fb51ef")
+                || url.contains("80da52722ee7de7a4303290af6783424")
                 || url.contains("notice.mp4")
                 || url.contains("/other/");
     }

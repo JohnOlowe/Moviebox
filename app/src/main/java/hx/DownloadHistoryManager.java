@@ -72,6 +72,13 @@ public final class DownloadHistoryManager {
                     Thread t = new Thread(r, "mb-history-local"); t.setDaemon(true); return t;
                 }
             });
+    /** Optional catalog lookups (naming the exact-title alternative); never on UI/interceptor threads. */
+    private static final java.util.concurrent.ExecutorService HISTORY_IO =
+            java.util.concurrent.Executors.newSingleThreadExecutor(new java.util.concurrent.ThreadFactory() {
+                @Override public Thread newThread(Runnable r) {
+                    Thread t = new Thread(r, "mb-history-io"); t.setDaemon(true); return t;
+                }
+            });
     private static final AtomicBoolean SEEDED_MEM = new AtomicBoolean(false);
     private static final AtomicBoolean BG_SYNC_RUNNING = new AtomicBoolean(false);
     private static volatile HistoryMatcherRequests.Operation backgroundSearch;
@@ -84,6 +91,8 @@ public final class DownloadHistoryManager {
     private static final Object DB_LOCK = new Object();
     private static final Object MATCH_LOCK = new Object();
     private static final Set<Integer> NATIVE_SYNC_QUEUED = Collections.newSetFromMap(
+            new ConcurrentHashMap<Integer, Boolean>());
+    private static final Set<Integer> ALTERNATE_LOOKUP_QUEUED = Collections.newSetFromMap(
             new ConcurrentHashMap<Integer, Boolean>());
     private static final java.util.concurrent.ExecutorService NATIVE_SYNC =
             java.util.concurrent.Executors.newSingleThreadExecutor(new java.util.concurrent.ThreadFactory() {
@@ -253,6 +262,15 @@ public final class DownloadHistoryManager {
         public int resourceVersion;
         public boolean nativeSyncComplete;
         public String nativeSyncMessage = "Waiting to sync native download resources.";
+        /**
+         * CatalogSubjectCapability of this subjectId: 1 has files, -1 is a trailer-only/empty
+         * subject, 0 not measured. A confirmed -1 must never be presented as a download.
+         */
+        public int catalogCapability = CatalogSubjectCapability.UNKNOWN;
+        /** True when another exact-title subject owns files and this one does not. */
+        public boolean catalogAlternateAvailable;
+        /** Catalog title of the resource-bearing subject, for a one-tap repair. */
+        public String catalogAlternateTitle = "";
         public final Map<String, HistoryResources.Resource> nativeResources =
                 new LinkedHashMap<String, HistoryResources.Resource>();
 
@@ -289,6 +307,9 @@ public final class DownloadHistoryManager {
                 o.put("resourceVersion", resourceVersion);
                 o.put("nativeSyncComplete", nativeSyncComplete);
                 o.put("nativeSyncMessage", nativeSyncMessage);
+                o.put("catalogCapability", catalogCapability);
+                o.put("catalogAlternateAvailable", catalogAlternateAvailable);
+                o.put("catalogAlternateTitle", catalogAlternateTitle != null ? catalogAlternateTitle : "");
                 JSONArray resources = new JSONArray();
                 for (HistoryResources.Resource r : nativeResources.values()) resources.put(r.toJson());
                 o.put("nativeResources", resources);
@@ -327,6 +348,9 @@ public final class DownloadHistoryManager {
                 r.resourceVersion = o.optInt("resourceVersion", 0);
                 r.nativeSyncComplete = o.optBoolean("nativeSyncComplete", false);
                 r.nativeSyncMessage = o.optString("nativeSyncMessage", "Waiting to sync native download resources.");
+                r.catalogCapability = o.optInt("catalogCapability", CatalogSubjectCapability.UNKNOWN);
+                r.catalogAlternateAvailable = o.optBoolean("catalogAlternateAvailable", false);
+                r.catalogAlternateTitle = o.optString("catalogAlternateTitle", "");
                 JSONArray resources = o.optJSONArray("nativeResources");
                 if (resources != null) for (int i = 0; i < resources.length(); i++) {
                     HistoryResources.Resource res = HistoryResources.fromJson(resources.optJSONObject(i));
@@ -373,6 +397,8 @@ public final class DownloadHistoryManager {
         public volatile String resolutionSummary = "";
         volatile HistoryCatalogQualities catalogQualities = HistoryCatalogQualities.EMPTY;
         volatile boolean detailsLoaded;
+        /** CatalogSubjectCapability from the search/detail response, when the field is present. */
+        public volatile int catalogCapability = CatalogSubjectCapability.UNKNOWN;
 
         synchronized void setQualities(HistoryCatalogQualities qualities) {
             catalogQualities = catalogQualities.merge(qualities);
@@ -386,7 +412,7 @@ public final class DownloadHistoryManager {
             c.description = description; c.durationSeconds = durationSeconds; c.totalEpisodes = totalEpisodes;
             c.coverUrl = coverUrl; c.thumbnailUrl = thumbnailUrl; c.pictureUrls.addAll(pictureUrls);
             c.trailerUrl = trailerUrl; c.catalogQualities = catalogQualities; c.resolutionSummary = resolutionSummary;
-            c.detailsLoaded = detailsLoaded;
+            c.detailsLoaded = detailsLoaded; c.catalogCapability = catalogCapability;
             return c;
         }
 
@@ -1163,6 +1189,13 @@ public final class DownloadHistoryManager {
     private static void writeEntryRowsToDb(a4.d db, CacheChanges changes, String rootDir,
             HistoryEntry entry, MatchRecord match, long baseTimestampMs) {
         if (entry == null) return;
+        if (catalogBlocksDownloads(match)) {
+            // The catalog says this subject owns only a trailer. Writing per-episode rows here
+            // would recreate the "0 B / completed" shells that made the series look downloaded.
+            // Existing rows (including the ones the user already had) are left untouched so the
+            // Fix Match repair can re-key them in place once the right subject is linked.
+            return;
+        }
         // Exact rank ownership includes taskId after the resource ID has been made canonical.
         List<ContentValues> oldRows = readRows(db, HistoryResources.rankPredicate(entry.rank));
         List<ContentValues> protectedRows = new ArrayList<ContentValues>();
@@ -1703,6 +1736,11 @@ public final class DownloadHistoryManager {
             int rank = extractRankFromBean(bean);
             HistoryEntry entry = rank > 0 ? getEntryByRank(rank) : null;
             MatchRecord match = rank > 0 ? getMatchRecord(rank) : null;
+            if (rank > 0 && catalogBlocksDownloads(match)) {
+                // Re-downloading a row that points at a trailer-only subject can only produce
+                // another 0-byte failure. The ring shows the reason; the Fix Match action re-links.
+                return;
+            }
 
             String rawSid = bean.getSubjectId();
             if ((rawSid == null || rawSid.isEmpty() || rawSid.startsWith("ported_")) && match != null && !match.subjectId.isEmpty()) {
@@ -2773,6 +2811,7 @@ public final class DownloadHistoryManager {
             }
         }
         c.setQualities(HistoryCatalogQualities.parse(subj.toString(), c.subjectId));
+        c.catalogCapability = CatalogSubjectCapability.parseHasResource(subj.toString());
         return c;
     }
 
@@ -2962,6 +3001,61 @@ public final class DownloadHistoryManager {
         return best;
     }
 
+    /**
+     * Among the exact-title, same-type candidates for an entry, prefer one whose catalog
+     * response says it owns files. A trailer-only twin ("Trailer-Big Little Lies") has the same
+     * title, year and poster, so title scoring alone links history to a subject that can never
+     * be downloaded. Order is preserved and nothing is returned when no exact match exists.
+     */
+    public static List<CandidateSubject> preferResourceBearingExact(
+            HistoryEntry entry, List<CandidateSubject> candidates) {
+        List<CandidateSubject> out = new ArrayList<CandidateSubject>();
+        if (entry == null || candidates == null || candidates.isEmpty()) return out;
+        String target = normalizeTitleForCompare(entry.cleanTitle);
+        String alt = normalizeTitleForCompare(entry.altSearchTitle);
+        int expectedType = entry.getSubjectType();
+        boolean anyUsable = false;
+        for (CandidateSubject c : candidates) {
+            if (c == null || c.subjectId.isEmpty() || c.subjectId.startsWith("ported_")) continue;
+            String title = normalizeTitleForCompare(c.title);
+            boolean exact = (!target.isEmpty() && target.equals(title))
+                    || (!alt.isEmpty() && alt.equals(title));
+            if (!exact || c.subjectType != expectedType) continue;
+            out.add(c);
+            if (c.catalogCapability != CatalogSubjectCapability.NO_RESOURCES) anyUsable = true;
+        }
+        if (!anyUsable) return out;
+        List<CandidateSubject> preferred = new ArrayList<CandidateSubject>();
+        for (CandidateSubject c : out) {
+            if (c.catalogCapability != CatalogSubjectCapability.NO_RESOURCES) preferred.add(c);
+        }
+        // Unknown-capability exact matches stay in play; only confirmed-empty twins are dropped,
+        // and only when something else with the same exact title exists.
+        return preferred.isEmpty() ? out : preferred;
+    }
+
+    /**
+     * True when every exact-title, same-type match is positively empty (a trailer-only subject)
+     * and at least one exists. Used to explain the failure instead of silently showing 0 B.
+     */
+    public static boolean exactMatchesAreAllEmpty(HistoryEntry entry, List<CandidateSubject> candidates) {
+        if (entry == null || candidates == null || candidates.isEmpty()) return false;
+        String target = normalizeTitleForCompare(entry.cleanTitle);
+        String alt = normalizeTitleForCompare(entry.altSearchTitle);
+        int expectedType = entry.getSubjectType();
+        boolean sawEmpty = false;
+        for (CandidateSubject c : candidates) {
+            if (c == null || c.subjectId.isEmpty() || c.subjectId.startsWith("ported_")) continue;
+            String title = normalizeTitleForCompare(c.title);
+            boolean exact = (!target.isEmpty() && target.equals(title))
+                    || (!alt.isEmpty() && alt.equals(title));
+            if (!exact || c.subjectType != expectedType) continue;
+            if (c.catalogCapability != CatalogSubjectCapability.NO_RESOURCES) return false;
+            sawEmpty = true;
+        }
+        return sawEmpty;
+    }
+
     private static String normalizeTitleForCompare(String s) {
         if (s == null) return "";
         return s.toLowerCase(Locale.US).replaceAll("[^a-z0-9]+", "");
@@ -3009,6 +3103,15 @@ public final class DownloadHistoryManager {
             }
             if (selectedQuality > 0 && candidate.subjectType == 1 && entry.resolution <= 0) {
                 rec.selectedMovieResolution = selectedQuality;
+            }
+            if (!sid.equals(rec.subjectId)) {
+                // A different subject was chosen: stale capability/alternate evidence does not apply.
+                rec.catalogCapability = CatalogSubjectCapability.UNKNOWN;
+                rec.catalogAlternateAvailable = false;
+                rec.catalogAlternateTitle = "";
+            }
+            if (candidate.catalogCapability != CatalogSubjectCapability.UNKNOWN) {
+                rec.catalogCapability = candidate.catalogCapability;
             }
             rec.subjectId = sid;
             rec.matchedTitle = candidate.title;
@@ -3137,6 +3240,15 @@ public final class DownloadHistoryManager {
                 try {
                     MatchRecord match = getMatchRecord(rank);
                     if (!verifiedCatalogMatch(match) || needsEpisodeSelection(entry, match)) return;
+                    final String blockedReason = catalogBlocksDownloads(match) ? downloadBlockReason(rank) : "";
+                    if (!blockedReason.isEmpty()) {
+                        postMain(new Runnable() {
+                            @Override public void run() {
+                                android.widget.Toast.makeText(ctx, blockedReason, android.widget.Toast.LENGTH_LONG).show();
+                            }
+                        });
+                        return;
+                    }
                     String selection = selectionIdentity(match);
                     if (!match.nativeSyncComplete && !syncNativeResources(rank, false)) {
                         postMain(new Runnable() {
@@ -3202,6 +3314,84 @@ public final class DownloadHistoryManager {
                 && !match.subjectId.isEmpty() && !match.subjectId.startsWith("ported_");
     }
 
+    /**
+     * A verified link to a subject the catalog says owns no files must not reach the native
+     * downloader: every episode would stay "0 B" and fail. Rows created before the emptiness was
+     * known are left exactly as they are; this only refuses new work until the link is repaired.
+     */
+    static boolean catalogBlocksDownloads(MatchRecord match) {
+        return verifiedCatalogMatch(match)
+                && CatalogSubjectCapability.blocksDownloads(match.catalogCapability);
+    }
+
+    /** User-facing reason for a blocked rank, or "" when downloads are allowed. */
+    public static String downloadBlockReason(int rank) {
+        MatchRecord match = getMatchRecord(rank);
+        if (!catalogBlocksDownloads(match)) return "";
+        String title = match.matchedTitle == null || match.matchedTitle.isEmpty()
+                ? "This title" : match.matchedTitle;
+        String alt = match.catalogAlternateTitle == null ? "" : match.catalogAlternateTitle.trim();
+        if (alt.isEmpty()) {
+            return title + " is linked to a catalog entry that has a trailer but no downloadable "
+                    + "files. Pick another exact title match below; nothing on disk was changed.";
+        }
+        return title + " is linked to a trailer-only catalog entry. \"" + alt
+                + "\" is the exact-title entry that actually has the files. Use \"Fix Match\" "
+                + "to switch; existing rows and files are preserved.";
+    }
+
+    /**
+     * One-tap repair for a rank linked to a trailer-only twin: re-search the catalog, keep only
+     * exact-title, same-type candidates that are not positively empty, and re-link to the best
+     * one. The episode selection is preserved; resolved per-file resources are re-synced.
+     * Returns true when the rank was re-linked to a different subject.
+     */
+    public static boolean repairEmptyCatalogMatch(final Context context, final int rank) {
+        final Context ctx = context != null ? context : getAppContext();
+        final HistoryEntry entry = getEntryByRank(rank);
+        if (ctx == null || entry == null) return false;
+        List<CandidateSubject> candidates = searchCatalog(entry.cleanTitle, 0, entry.altSearchTitle);
+        List<CandidateSubject> usable = preferResourceBearingExact(entry, candidates);
+        CandidateSubject best = pickBestCandidate(entry, usable);
+        MatchRecord current = getMatchRecord(rank);
+        if (best == null || best.subjectId.startsWith("ported_")) return false;
+        String bestSid = CloudFrontPlayInfoClient.stripRankSuffix(best.subjectId);
+        if (current != null && bestSid.equals(current.subjectId)
+                && best.catalogCapability != CatalogSubjectCapability.NO_RESOURCES) return false;
+        // Enriching fills per-quality sizes; it never invents them.
+        try { enrichCandidateDetails(best, true); } catch (Throwable ignored) {}
+        String spec = current != null && current.selectedEpisodesSpec != null ? current.selectedEpisodesSpec : "";
+        applyMatchToEntry(ctx, rank, best, Math.max(1, candidates.size()), true, spec);
+        return true;
+    }
+
+    /**
+     * Finds another exact-title, same-type catalog subject that explicitly owns files. Returns
+     * null rather than guessing when the search fails or every candidate is equally empty.
+     * Bounded: one search, no retries, no downloads.
+     */
+    static CandidateSubject findResourceBearingExact(HistoryEntry entry, MatchRecord match) {
+        if (entry == null) return null;
+        try {
+            List<CandidateSubject> candidates = searchCatalog(entry.cleanTitle, 0, entry.altSearchTitle);
+            String currentSid = match == null ? "" : CloudFrontPlayInfoClient.stripRankSuffix(match.subjectId);
+            for (CandidateSubject c : candidates) {
+                if (c == null || c.subjectId.isEmpty() || c.subjectId.startsWith("ported_")) continue;
+                if (c.catalogCapability != CatalogSubjectCapability.HAS_RESOURCES) continue;
+                if (c.subjectType != entry.getSubjectType()) continue;
+                String title = normalizeTitleForCompare(c.title);
+                String target = normalizeTitleForCompare(entry.cleanTitle);
+                String alt = normalizeTitleForCompare(entry.altSearchTitle);
+                if (title.isEmpty() || (!title.equals(target) && (alt.isEmpty() || !title.equals(alt)))) continue;
+                if (c.subjectId.equals(currentSid)) continue;
+                return c;
+            }
+        } catch (Throwable ignored) {
+            // A repair hint is optional; never let it break the sync result it annotates.
+        }
+        return null;
+    }
+
     private static String selectionIdentity(MatchRecord match) {
         return match == null ? "" : match.subjectId + "|" + match.matchedSubjectType + "|"
                 + match.selectedEpisodesSpec + "|" + match.selectedMovieResolution
@@ -3240,6 +3430,21 @@ public final class DownloadHistoryManager {
         final HistoryEntry entry = ENTRY_BY_RANK.get(Integer.valueOf(rank));
         final MatchRecord original = MATCH_BY_RANK.get(Integer.valueOf(rank));
         if (entry == null || !verifiedCatalogMatch(original)) return false;
+        if (catalogBlocksDownloads(original)) {
+            // The catalog already said this subject owns no files. Do not re-query it and do not
+            // publish a sync message that implies a download is being prepared.
+            synchronized (MATCH_LOCK) {
+                MatchRecord current = MATCH_BY_RANK.get(Integer.valueOf(rank));
+                if (current != null && selectionIdentity(original).equals(selectionIdentity(current))) {
+                    MatchRecord blocked = current.copy();
+                    blocked.nativeSyncComplete = false;
+                    blocked.nativeSyncMessage = downloadBlockReason(rank);
+                    saveMatchRecord(getAppContext(), rank, blocked);
+                    notifyHistoryChanged();
+                }
+            }
+            return false;
+        }
         if (!force && original.nativeSyncComplete && original.resourceVersion == HistoryResources.SCHEMA_VERSION) return true;
         if (needsEpisodeSelection(entry, original) || (original.matchedSubjectType == 1 && movieQuality(entry, original) <= 0)) {
             synchronized (MATCH_LOCK) {
@@ -3290,6 +3495,18 @@ public final class DownloadHistoryManager {
             next.nativeSyncComplete = result.complete || current.nativeSyncComplete;
             next.nativeSyncMessage = result.complete ? "Native download identities and sizes synced."
                     : (current.nativeSyncComplete ? "Using previously synced files. " : "") + result.message;
+            if (result.catalogEmpty && result.resources.isEmpty()) {
+                // The catalog answered successfully with no files: record the capability so the
+                // row stops presenting itself as a pending download, and offer the exact-title
+                // alternative when one exists. Nothing on disk is removed and no row is rewritten
+                // to a fake size.
+                next.catalogCapability = CatalogSubjectCapability.NO_RESOURCES;
+                next.nativeSyncComplete = false;
+                next.nativeSyncMessage = "This catalog entry has a trailer but no downloadable files.";
+                // Naming the alternative requires a catalog search. Queue it after this transaction
+                // so a slow catalog can never stall or fail the capability write.
+                queueAlternateLookup(rank);
+            }
             Context context = getAppContext();
             boolean writeRows = !next.nativeResources.isEmpty() && (resourcesChanged
                     || "Could not save native download rows. Retry Sync.".equals(current.nativeSyncMessage));
@@ -3305,11 +3522,80 @@ public final class DownloadHistoryManager {
         }
     }
 
+    /**
+     * A normal browse of a series/movie page produced a successful, subject-scoped answer with no
+     * files. Record it on every rank linked to that subject so the row explains itself instead of
+     * silently showing 0 B, and offer the exact-title alternative when one exists. No file, row or
+     * selection is modified here.
+     */
+    static void noteEmptyCatalogSubject(String subjectId) {
+        if (subjectId == null || subjectId.isEmpty()) return;
+        String cleanSid = CloudFrontPlayInfoClient.stripRankSuffix(subjectId);
+        for (HistoryEntry entry : new ArrayList<HistoryEntry>(ENTRIES)) {
+            MatchRecord snapshot = MATCH_BY_RANK.get(Integer.valueOf(entry.rank));
+            if (!verifiedCatalogMatch(snapshot) || !cleanSid.equals(snapshot.subjectId)) continue;
+            if (snapshot.catalogCapability == CatalogSubjectCapability.NO_RESOURCES) continue;
+            synchronized (MATCH_LOCK) {
+                MatchRecord current = MATCH_BY_RANK.get(Integer.valueOf(entry.rank));
+                if (current == null || !cleanSid.equals(current.subjectId)
+                        || current.catalogCapability == CatalogSubjectCapability.NO_RESOURCES) continue;
+                MatchRecord next = current.copy();
+                next.catalogCapability = CatalogSubjectCapability.NO_RESOURCES;
+                next.nativeSyncComplete = false;
+                next.nativeSyncMessage = "This catalog entry has a trailer but no downloadable files.";
+                saveMatchRecord(getAppContext(), entry.rank, next);
+                refreshVisibleAdapterRowOnMainThread(entry.rank, entry, next);
+            }
+            // Naming the alternative needs one bounded catalog search. That search must never run
+            // on the OkHttp interceptor thread or the UI thread that reported the empty answer.
+            queueAlternateLookup(entry.rank);
+        }
+    }
+
+    /** One bounded, deduplicated catalog search that names the resource-bearing exact twin. */
+    private static void queueAlternateLookup(final int rank) {
+        if (!ALTERNATE_LOOKUP_QUEUED.add(Integer.valueOf(rank))) return;
+        HISTORY_IO.execute(new Runnable() {
+            @Override public void run() {
+                try {
+                    final MatchRecord cur = MATCH_BY_RANK.get(Integer.valueOf(rank));
+                    final HistoryEntry row = ENTRY_BY_RANK.get(Integer.valueOf(rank));
+                    if (cur == null || row == null || !verifiedCatalogMatch(cur)
+                            || cur.catalogCapability != CatalogSubjectCapability.NO_RESOURCES) return;
+                    if (cur.catalogAlternateAvailable) return;
+                    final String sid = cur.subjectId;
+                    CandidateSubject alternate = findResourceBearingExact(row, cur);
+                    if (alternate == null) return;
+                    synchronized (MATCH_LOCK) {
+                        MatchRecord now = MATCH_BY_RANK.get(Integer.valueOf(rank));
+                        if (now == null || !sid.equals(now.subjectId)
+                                || now.catalogCapability != CatalogSubjectCapability.NO_RESOURCES) return;
+                        MatchRecord withAlt = now.copy();
+                        withAlt.catalogAlternateAvailable = true;
+                        withAlt.catalogAlternateTitle = alternate.title;
+                        withAlt.nativeSyncMessage = "This catalog entry has a trailer but no downloadable files. \""
+                                + alternate.title + "\" has the files; use Fix Match.";
+                        saveMatchRecord(getAppContext(), rank, withAlt);
+                    }
+                    notifyHistoryChanged();
+                } catch (Throwable ignored) {
+                    // A repair hint is optional; the Fix Match button still re-searches on demand.
+                } finally {
+                    ALTERNATE_LOOKUP_QUEUED.remove(Integer.valueOf(rank));
+                }
+            }
+        });
+    }
+
     /** Refresh canonical identities from ordinary search/detail resource responses BEFORE their UI binds. */
     public static void observeCatalogResources(String subjectId, String body) {
         if (subjectId == null || subjectId.isEmpty()) return;
         ensureLoaded(getAppContext());
         HistoryResources.Page page = HistoryResources.parse(body, subjectId);
+        if (page.valid && page.catalogEmpty) {
+            noteEmptyCatalogSubject(subjectId);
+            return;
+        }
         if (!page.valid || page.resources.isEmpty()) return;
         for (HistoryEntry entry : new ArrayList<HistoryEntry>(ENTRIES)) {
             MatchRecord snapshot = MATCH_BY_RANK.get(Integer.valueOf(entry.rank));
@@ -3398,9 +3684,21 @@ public final class DownloadHistoryManager {
                             if (sameNameCount > 1) {
                                 entry.isDuplicateName = true;
                             }
-                            CandidateSubject best = pickBestCandidate(entry, candidates);
+                            CandidateSubject best = pickBestCandidate(entry,
+                                    preferResourceBearingExact(entry, candidates));
                             if (best != null) {
                                 applyMatchToEntry(context, entry.rank, best, Math.max(sameNameCount, candidates.size()), false);
+                                if (CatalogSubjectCapability.blocksDownloads(best.catalogCapability)) {
+                                    // Title/year/type matched, but the catalog says this subject has
+                                    // only a trailer. Look once for the exact-title twin that owns
+                                    // the files instead of silently leaving every episode at 0 B.
+                                    CandidateSubject usable = findResourceBearingExact(entry,
+                                            MATCH_BY_RANK.get(Integer.valueOf(entry.rank)));
+                                    if (usable != null) {
+                                        applyMatchToEntry(context, entry.rank, usable,
+                                                Math.max(sameNameCount, candidates.size()), false);
+                                    }
+                                }
                             }
                         }
                     }

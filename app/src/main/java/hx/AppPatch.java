@@ -45,7 +45,15 @@ public final class AppPatch {
     private static final Set<String> CLEAN_DEVICE_IDS = Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
     private static volatile String activeCleanDeviceId;
     private static volatile String fallbackRawDeviceSeed;
-    private static final ExecutorService RESOURCE_PROBE_POOL = Executors.newFixedThreadPool(4, new ThreadFactory() {
+    static final int RESOURCE_PROBE_POOL_SIZE = 4;
+    /** Hard ceiling on how long a size probe may block the thread that asked for the list. */
+    static final long PROBE_WALL_CEILING_MS = 6_000L;
+    /** Shown per episode when the catalog withholds the file. Never a fabricated byte count. */
+    static final String NOTICE_SIZE_LABEL = "Unavailable";
+    /** One retry for a file that lost the previous size race; two is enough and stays bounded. */
+    static final int RESOURCE_PROBE_RETRY_ATTEMPTS = 2;
+    private static final ExecutorService RESOURCE_PROBE_POOL =
+            Executors.newFixedThreadPool(RESOURCE_PROBE_POOL_SIZE, new ThreadFactory() {
         @Override public Thread newThread(Runnable r) {
             Thread t = new Thread(r, "mb-res-probe");
             t.setDaemon(true);
@@ -404,6 +412,9 @@ public final class AppPatch {
             if (isSearch) {
                 String out = rewriteSubjectResponse(req, raw, false);
                 try {
+                    logI("search " + req.url().encodedPath() + " -> " + searchOutcome(resp.code(), raw));
+                } catch (Throwable ignored) {}
+                try {
                     DownloadHistoryManager.recordLiveSearchResponse(raw);
                 } catch (Throwable ignored) {}
                 return resp.newBuilder()
@@ -568,7 +579,29 @@ public final class AppPatch {
                     && !HistoryMatcherRequests.isMetadata(req)) {
                 routed += probeMissingResourceListSizes(data, subjectId, quality);
             }
-            logI("resource list " + subjectId + ": routed " + routed + " items");
+            logI("resource list " + subjectId + ": routed " + routed + " items"
+                    + traceZeroSeriesSizes(req, data, subjectId));
+            try {
+                NoticeSignature.Verdict verdict = NoticeSignature.inspect(data);
+                logI("resource shape " + describeResourceShape(req, body, data, routed)
+                        + " " + verdict.describe());
+                if (verdict.notice) {
+                    // Every coordinate resolves to one file: the catalog is serving the
+                    // notice, not the title. Say so once, plainly, instead of letting a
+                    // 23-second clip become a "completed" episode at 824 KB.
+                    logE("catalog is serving one file for every item (notice), subject " + subjectId, null);
+                    // A bare "0 B" reads like a bug in the app. State the real reason on the
+                    // rows themselves, and keep hasSize=true so the step buttons still work.
+                    if (labelNoticeRows(data, subjectId) > 0) return root.toString();
+                }
+            } catch (Throwable ignored) {}
+            if (routed == 0 && !subjectId.isEmpty()) {
+                // Answer the earlier open question in the field log without dumping a body:
+                // a successful response with an empty list means the subject is trailer-only.
+                try {
+                    DownloadHistoryManager.observeCatalogResources(subjectId, body);
+                } catch (Throwable ignored) {}
+            }
             return routed > 0 ? root.toString() : body;
         } catch (Throwable t) {
             logE("rewriteResourceList failed", t);
@@ -576,7 +609,84 @@ public final class AppPatch {
         }
     }
 
+    /**
+     * Opening one episode's DASH manifest costs a play-info round trip plus a manifest fetch.
+     * The device log measures 1.3–3.5 s per episode when the network is healthy. A flat deadline
+     * for the whole batch therefore resolved only the first few probes, and every episode that
+     * lost that race was stored as an unknown size — the "0.0B" rows. Size the deadline from the
+     * work: full waves through {@link #RESOURCE_PROBE_POOL}, plus slack.
+     */
+    static long resourceProbeDeadlineMs(int targets, int poolSize) {
+        // This runs INSIDE rewriteResourceList, i.e. on the OkHttp interceptor thread, so every
+        // millisecond here freezes the sheet that triggered the request. The 12 s flat deadline
+        // was replaced by `waves x 20 s + 5 s` (45-85 s, 135-255 s with retries), which would
+        // have turned the user's 10-second wait into minutes. A healthy episode resolves in
+        // 1.3-3.5 s (measured 2026-12-05), so a short ceiling resolves every episode that is
+        // going to resolve at all, and bounds the UI cost when the catalog withholds the file.
+        long perItem = 4_000L;
+        long waves = (Math.max(1, targets) + Math.max(1, poolSize) - 1L) / Math.max(1, poolSize);
+        return Math.min(waves * perItem, PROBE_WALL_CEILING_MS);
+    }
+
+    /**
+     * The catalog is serving one preview clip for every coordinate, so no episode has a real
+     * file. A bare "0 B" looks like an app bug; this states the actual cause on each row.
+     * hasSize stays true so the sheet keeps treating the row as a downloadable card rather
+     * than collapsing the episode list.
+     */
+    static int labelNoticeRows(JSONObject data, String subjectId) {
+        JSONArray list = data == null ? null : data.optJSONArray("list");
+        if (list == null) return 0;
+        int labelled = 0;
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject item = list.optJSONObject(i);
+            if (item == null) continue;
+            if (item.optLong("size", 0L) > 1L) continue;
+            try {
+                item.put("size", 0);
+                item.put("hasSize", true);
+                item.put("sizeFormat", NOTICE_SIZE_LABEL);
+                labelled++;
+            } catch (Throwable ignored) {}
+        }
+        // The quality chips read averageSize; zero them too so the sheet stops promising a size.
+        JSONArray choices = data.optJSONArray("collectionResolutions");
+        if (choices != null) for (int i = 0; i < choices.length(); i++) {
+            JSONObject choice = choices.optJSONObject(i);
+            if (choice != null) {
+                try { choice.put("averageSize", 0); } catch (Throwable ignored) {}
+            }
+        }
+        if (labelled > 0) {
+            logI("labelled " + labelled + " notice rows for " + subjectId);
+        }
+        return labelled;
+    }
+
     private static int probeMissingResourceListSizes(JSONObject data, final String subjectId, int fallbackQuality) {
+        int updated = probeMissingResourceListSizesOnce(data, subjectId, fallbackQuality);
+        // A file the catalog named but could not be sized yet is retried once, in a fresh batch.
+        // Losing one race must not leave the row showing 0 B until the user Syncs by hand.
+        for (int attempt = 0; attempt < RESOURCE_PROBE_RETRY_ATTEMPTS; attempt++) {
+            if (countUnsizedResourceRows(data) == 0) break;
+            updated += probeMissingResourceListSizesOnce(data, subjectId, fallbackQuality);
+        }
+        return updated;
+    }
+
+    private static int countUnsizedResourceRows(JSONObject data) {
+        JSONArray list = data == null ? null : data.optJSONArray("list");
+        if (list == null) return 0;
+        int n = 0;
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject item = list.optJSONObject(i);
+            if (item != null && item.optLong("size", 0L) <= 1L
+                    && !item.optString("resourceLink", "").isEmpty()) n++;
+        }
+        return n;
+    }
+
+    private static int probeMissingResourceListSizesOnce(JSONObject data, final String subjectId, int fallbackQuality) {
         JSONArray list = data.optJSONArray("list");
         if (list == null || list.length() == 0 || list.length() > 16) return 0;
         final List<JSONObject> targets = new ArrayList<JSONObject>();
@@ -610,7 +720,8 @@ public final class AppPatch {
                     }
                 }));
             }
-            long deadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(12);
+            long deadlineNs = System.nanoTime()
+                    + TimeUnit.MILLISECONDS.toNanos(resourceProbeDeadlineMs(targets.size(), RESOURCE_PROBE_POOL_SIZE));
             for (int i = 0; i < futures.size(); i++) {
                 long remMs = Math.max(50L, TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime()));
                 try {
@@ -848,6 +959,57 @@ public final class AppPatch {
         }
     }
 
+    /**
+     * A failed search was indistinguishable from an empty one in the field logs. Report only the
+     * HTTP status, the API code, and the number of result items actually returned - never request
+     * text, keywords, titles, hosts or the response body itself.
+     */
+    static String searchOutcome(int httpCode, String body) {
+        int code = 0;
+        int items = 0;
+        boolean codeKnown = false;
+        try {
+            if (body != null && !body.isEmpty()) {
+                JSONObject root = new JSONObject(body);
+                String rawCode = root.optString("code", "");
+                if (!rawCode.isEmpty()) {
+                    codeKnown = true;
+                    try { code = Integer.parseInt(rawCode.trim()); } catch (NumberFormatException ignored) {}
+                }
+                items = countSubjects(root.opt("data")) + countSubjects(root.opt("items"));
+                if (items == 0) items = countSubjects(root.opt("result"));
+            }
+        } catch (Throwable ignored) {}
+        return "HTTP " + httpCode + " code=" + (codeKnown ? String.valueOf(code) : "none")
+                + " items=" + items;
+    }
+
+    private static int countSubjects(Object node) {
+        if (node instanceof JSONArray) {
+            JSONArray array = (JSONArray) node;
+            int n = 0;
+            for (int i = 0; i < array.length(); i++) {
+                JSONObject item = array.optJSONObject(i);
+                if (item != null && !item.optString("subjectId", "").isEmpty()) n++;
+            }
+            return n;
+        }
+        if (!(node instanceof JSONObject)) return 0;
+        JSONObject object = (JSONObject) node;
+        int n = 0;
+        for (String name : new String[]{"list", "items", "subjects", "subjectList", "result"}) {
+            JSONArray array = object.optJSONArray(name);
+            if (array == null) continue;
+            for (int i = 0; i < array.length(); i++) {
+                JSONObject item = array.optJSONObject(i);
+                if (item != null && (!item.optString("subjectId", "").isEmpty()
+                        || !item.optString("subjectName", "").isEmpty())) n++;
+            }
+        }
+        if (n == 0 && !object.optString("subjectId", "").isEmpty()) n = 1;
+        return n;
+    }
+
     private static void logI(String msg) {
         try {
             Log.i(TAG, msg);
@@ -862,6 +1024,148 @@ public final class AppPatch {
                 Log.e(TAG, msg);
             }
         } catch (Throwable ignored) {}
+    }
+
+    /**
+     * One line that answers "what did the server actually send?" without dumping the body.
+     * Keys and counts only: no titles, no URLs, no identifiers beyond the requested subject.
+     * This is what tells us whether the endpoint renamed a field or now nests the list.
+     */
+    /**
+     * Names, in one line, why every item came back at size 0. A series popup answers with a
+     * placeholder link per episode; the router blanks those sizes rather than certify a
+     * 23-second clip. That is correct, but the field log never said so, which left "0.0 B"
+     * looking like a routing bug. This prints the chain: what size the catalog claimed, what
+     * the link looked like, and what replaced it.
+     */
+    static String traceZeroSeriesSizesForTest(Request req, JSONObject data, String subjectId) {
+        return traceZeroSeriesSizes(req, data, subjectId);
+    }
+
+    /**
+     * The single reason {@link #probeMissingResourceListSizes} could have left these rows at 0.
+     * Ordered from "the catalog sent nothing usable" to "we ran out of time".
+     */
+    static String zeroSizeCause(JSONArray list, JSONObject first, boolean placeholder) {
+        if (list == null || first == null) return "no-rows";
+        if (placeholder) return "notice";
+        String link = first.optString("resourceLink", "");
+        if (link.isEmpty()) return "no-link";
+        if (first.optInt("resolution", 0) <= 0) return "no-quality";
+        if (first.optInt("se", -1) < 0 || first.optInt("ep", -1) < 0) return "no-coordinates";
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject item = list.optJSONObject(i);
+            if (item != null && item.optLong("size", 0L) > 1L) return "partial-probe-timeout";
+        }
+        return "probe-timeout";
+    }
+
+    private static String traceZeroSeriesSizes(Request req, JSONObject data, String subjectId) {
+        try {
+            JSONArray list = data.optJSONArray("list");
+            if (list == null || list.length() == 0) return "";
+            int zero = 0, blankLink = 0;
+            for (int i = 0; i < list.length(); i++) {
+                JSONObject item = list.optJSONObject(i);
+                if (item == null) continue;
+                if (item.optLong("size", 0) <= 1) zero++;
+                if (item.optString("resourceLink", "").isEmpty()) blankLink++;
+            }
+            if (zero == 0) return "";
+            JSONObject first = list.optJSONObject(0);
+            int type = data.optInt("subjectType", 0);
+            String requestedSe = req != null ? req.url().queryParameter("se") : null;
+            String requestedEp = req != null ? req.url().queryParameter("ep") : null;
+            StringBuilder sb = new StringBuilder();
+            sb.append(" | zeroSizes ").append(zero).append('/').append(list.length())
+              .append(" type=").append(type)
+              .append(" req=").append(requestedSe).append(':').append(requestedEp)
+              .append(" parentSe=").append(data.has("se") ? data.optString("se") : "absent")
+              .append(" parentEp=").append(data.has("ep") ? data.optString("ep") : "absent");
+            if (first != null) {
+                String link = first.optString("resourceLink", "");
+                boolean placeholder = DashServer.isPlaceholderUrl(link);
+                sb.append(" item0Size=").append(first.optLong("size", -1))
+                  .append(" item0Res=").append(first.optInt("resolution", -1))
+                  .append(" placeholder=").append(placeholder)
+                  .append(" blanked=").append(blankLink);
+                // One word for the cause, so "0.0 B" is never left unexplained.
+                sb.append(" cause=").append(zeroSizeCause(list, first, placeholder));
+                // Path only: enough to tell "other/" from a CDN path, no token or hash.
+                int slash = link.indexOf('/', link.indexOf("//") + 2);
+                if (slash > 0) {
+                    int end = link.indexOf('/', slash + 1);
+                    sb.append(" linkPath=").append(end > 0 ? link.substring(slash, end) : "/");
+                }
+            }
+            return sb.toString();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    static String describeResourceShape(Request req, String body, JSONObject data, int routed) {
+        StringBuilder sb = new StringBuilder();
+        try {
+            sb.append("query{");
+            if (req != null) {
+                for (String name : req.url().queryParameterNames()) {
+                    String v = req.url().queryParameter(name);
+                    sb.append(name).append('=');
+                    // Coordinates and paging are safe to print; free-text values are not.
+                    if (v != null && (v.length() <= 12 || name.equalsIgnoreCase("subjectId"))) {
+                        sb.append(v);
+                    } else {
+                        sb.append("len").append(v == null ? 0 : v.length());
+                    }
+                    sb.append(',');
+                }
+            }
+            sb.append("} code=").append(req == null ? "?" : "ok");
+            sb.append(" keys{");
+            java.util.Iterator<String> it = data.keys();
+            int n = 0;
+            while (it.hasNext() && n < 18) {
+                String key = it.next();
+                Object v = data.opt(key);
+                sb.append(key).append(':');
+                if (v instanceof JSONArray) {
+                    sb.append("arr").append(((JSONArray) v).length());
+                } else if (v instanceof JSONObject) {
+                    sb.append("obj").append(((JSONObject) v).length());
+                } else if (v == null) {
+                    sb.append("null");
+                } else {
+                    String text = String.valueOf(v);
+                    sb.append(text.length() <= 10 ? text : "s").append(text.length() <= 10 ? "" : text.length());
+                }
+                sb.append(' ');
+                n++;
+            }
+            sb.append("} routed=").append(routed);
+            JSONArray list = data.optJSONArray("list");
+            if (list != null && list.length() > 0) {
+                JSONObject first = list.optJSONObject(0);
+                if (first != null) {
+                    sb.append(" item0{");
+                    java.util.Iterator<String> fi = first.keys();
+                    while (fi.hasNext()) {
+                        String key = fi.next();
+                        Object v = first.opt(key);
+                        sb.append(key).append(':');
+                        if (v instanceof JSONArray) sb.append("arr").append(((JSONArray) v).length());
+                        else if (v instanceof JSONObject) sb.append("obj");
+                        else if (v == null) sb.append("null");
+                        else { String t = String.valueOf(v); sb.append(t.length() <= 8 ? t : "s" + t.length()); }
+                        sb.append(' ');
+                    }
+                    sb.append('}');
+                }
+            }
+        } catch (Throwable t) {
+            sb.append(" shape-error");
+        }
+        return sb.toString();
     }
 
     private static int indexOfIgnoreCase(String str, String target, int fromIndex) {
