@@ -93,3 +93,45 @@ broadcast again. The log line now prints exact bytes - `215000000B(205.0MB)` - s
 settles it without another round of guessing. If the bytes are identical too, the catalogue is
 handing the same `firstSize` to every detector and the row must be left unsized rather than
 mis-sized; if they differ, the earlier fix is working and only the rounding was misleading.
+
+## 7. F. The route the official app actually takes (found in its own log, 2026-12-09)
+
+The app's download log (`2026-12-09.log`, 18,856 lines) shows every download it makes,
+and it makes them as **plain HTTP range reads of an MP4 on Aliyun OSS behind a CDN**:
+
+```
+I/MB_download: OkHttp executeDownload----name = 1080P San Andreas ，resourceId = 3343204751356970288，
+  url = https://bcdn.hakunaymatata.com/resource/h265/5f786035128b8d99dd81fd616e649013.mp4?sign=…&t=…
+  range.start = 721420288, range.progress = 1610522, range.end = 726663167, buffer_size = 8192
+path = /storage/emulated/0/Android/data/com.community.oneroom/files/Download/d/San_Andreas_1080P.mp4
+```
+
+5 threads, ~200 ranges per file. No HLS, no DASH, no notice clip, no `.mpd`.
+
+**The URLs still work.** They are Aliyun CDN type-B signatures (`sign` + `t`), and `t` is
+not an expiry: a link issued at 10:13 UTC answered `206 video/mp4` at 20:26 UTC from this
+sandbox, on a different continent. `toolchain/probe_cdn_url.py` confirms each one:
+
+| Resource | Exact bytes | Container |
+| --- | --- | --- |
+| San Andreas 1080P | **1,000,156,881** | ftyp + moov 5,972,335 + free + mdat, `hev1` (HEVC) |
+| One Night Only 1080P | **1,056,082,745** | ftyp + moov 4,391,682 + mdat 1,051,691,027 |
+| How to Rob a Bank 1080P | **1,161,797,655** | ftyp + moov 6,557,738 |
+| Guarding Stars 1080P | **1,270,296,656** | ftyp + moov 4,220,972 |
+| Normal People S1E12 2160P | **921,789,015** | ftyp + moov 1,028,446 |
+| Fast & Furious 1080P | **812,575,885** | ftyp + moov |
+
+Note San Andreas: **954 MiB, not 215 MB.** The `215MB` every detector reported for it was
+never its size, and the sizes are all distinct - so the series-broadcast suspicion in §6 was
+right about the symptom and wrong about the cause.
+
+**Which call hands out these URLs:** `POST /wefeed-mobile-bff/subject-api/start-download-resource`
+answers 200 immediately before each download task is created (six times, 13:02-16:45, each
+followed within 30 ms by `DownloadTaskImpl 新任务, set download path`). Our client only calls
+`GET /subject-api/play-info/v2` and `/play-info`, which is the path that hands us the notice
+clip. So the work is: call `start-download-resource` with the same subject/resource
+coordinates, read `url` out of the response, and hand that straight to DashServer.
+
+*Decided by:* one captured response body, or one log line if the body is not logged. Until
+then the captured URLs above are already enough to fetch every one of those five titles by
+hand, which is the acceptance test for this route.

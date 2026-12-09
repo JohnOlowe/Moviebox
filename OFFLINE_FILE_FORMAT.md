@@ -45,7 +45,10 @@ Entropy 7.99 bits/byte with no repeated 16-byte blocks, interleaved with:
   bytes apart. Eight hits of a specific 3-byte string is ~100× more than chance allows
   in a megabyte, so these are record markers.
 
-Index + padded high-entropy records = a private container, not a media file.
+Index + padded high-entropy records looked like a private container. It is not: the *served*
+object is 59.6 % zeros in its first megabyte too, because that megabyte is the `moov` atom, and
+the rigid `10 10 18` triples are sample-table entries (`stss`/`stco` runs of ascending indices).
+The structure is the asset's own; only its headers were rewritten by the app.
 
 ## How the app writes a download — straight out of the shipped libraries
 
@@ -104,9 +107,34 @@ and this one. If the on-disk format looks different from what you remember, it i
 new format — it is the same SaaS container, and the "update changed the saving" theory
 does not hold on this evidence.
 
+## Correction (same day, after the app's own download log arrived)
+
+The log shows the app downloading this exact title as **plain HTTP ranges of an MP4** from
+`https://bcdn.hakunaymatata.com/resource/h265/5522655757a105ff61e5c630a9e46c92.mp4`, and that
+URL still answers `206 video/mp4` with an exact size of **1,056,082,745 bytes**. Fetching its
+first and last megabyte and comparing them with the two slices that started this investigation:
+
+* the served object is a textbook faststart MP4 - `ftyp` (28 B) + `moov` (4,391,682 B) +
+  `mdat` (1,051,691,027 B), `hev1`/HEVC, `stts`/`stss`/`stsz`/`stco` all present;
+* the two slices are **98.44 % byte-identical to it** - only 16,309 bytes of the first
+  megabyte differ, in 77 runs, and each run is separated from the next by exactly 2 unchanged
+  bytes;
+* what differs is the metadata: `ftyp` and every box header at the front are gone, and the
+  sample tables underneath carry different values with their high bytes intact.
+
+So the local file is *not* an encrypted blob and *not* a foreign container: it is the same
+media with its header region rewritten and its tables re-based, which is why the box chain
+cannot be parsed from byte 0 and why only the app's player, which rebuilds that header, will
+open it. The `0x5A` filler and the `5E 21 19` markers at the tail are in the *served* file as
+well - they are the muxer's padding, not evidence of encryption.
+
+Conclusion: **stop reverse-engineering the wrapper.** The plain bytes are on a CDN, reachable
+with forgiving signatures, and the call that hands out those URLs is
+`POST /wefeed-mobile-bff/subject-api/start-download-resource` (see ROUTES.md §7).
+
 ## Is it encrypted?
 
-**Yes, by construction** — the only writers of that file are `AESEncryptFileRemuxer`
+**The library would, if the flag is on** — the only writers of that file are `AESEncryptFileRemuxer`
 (AES-128, "key size is %d not 16", block-size checks) and its `TbDrm` sibling, and the
 only readers are the `*Decrypter` classes in the same library. The remaining question is
 only *which variant* this particular 900 MB file is, and the sampled windows answer it.
