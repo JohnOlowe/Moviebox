@@ -29,10 +29,12 @@ Nothing is deleted and nothing is written until a block is known to differ. The 
 Stdlib only.
 """
 import argparse
+import concurrent.futures
 import hashlib
 import json
 import os
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -330,6 +332,10 @@ def sample_check(local, url, total, n, quiet=False):
     return bad, len(offs)
 
 
+def span_done(done, total):
+    return sum(min(BLOCK, total - b) for b in done if 0 <= b < total)
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description="verify, repair or fetch one signed resource")
     ap.add_argument("mode", choices=["verify", "repair", "fetch"])
@@ -342,6 +348,8 @@ def main(argv):
                          "damages 3 MiB at each end; 3145728 is a good default)")
     ap.add_argument("--extend", action="store_true",
                     help="grow a short local file to the object's length and fetch the missing tail")
+    ap.add_argument("-c", "--connections", type=int, default=4,
+                    help="parallel range connections for fetch (default 4; the app uses 5)")
     ap.add_argument("-q", "--quiet", action="store_true")
     ap.add_argument("--sample", type=int, default=0, metavar="N",
                     help="triage only: compare N evenly spaced 1 MiB windows, write nothing")
@@ -363,29 +371,40 @@ def main(argv):
             print(f"created {part} ({total:,} bytes, sparse)")
         j = load_journal(part + ".journal")
         done = j["checked"]
-        h5, pos = hashlib.md5(), 0
-        t0 = time.time()
-        while pos < total:
-            end = min(pos + BLOCK, total) - 1
-            if pos not in done:
-                data = http_range(args.url, pos, end)
-                with open(part, "r+b") as fh:
-                    fh.seek(pos)
-                    fh.write(data)
-                done.add(pos)
+        todo = [b for b in range(0, total, BLOCK) if b not in done]
+        lock = threading.Lock()
+        progress = {"bytes": span_done(done, total), "t0": time.time()}
+
+        def grab(start):
+            end = min(start + BLOCK, total) - 1
+            data = http_range(args.url, start, end)
+            with open(part, "r+b") as fh:
+                fh.seek(start)
+                fh.write(data)
+            with lock:
+                done.add(start)
                 j["checked"] = done
                 save_journal(part + ".journal", j)
-            if not args.quiet:
-                sys.stderr.write(f"\r  {(end + 1) * 100 // total:3d}%  "
-                                 f"{(end + 1) >> 20}/{total >> 20} MiB  "
-                                 f"{((end + 1) / 2**20) / max(time.time() - t0, 1e-9):.1f} MiB/s")
-                sys.stderr.flush()
-            pos = end + 1
+                progress["bytes"] += len(data)
+                if not args.quiet:
+                    rate = progress["bytes"] / max(time.time() - progress["t0"], 1e-9)
+                    sys.stderr.write(f"\r  {progress['bytes'] * 100 // total:3d}%  "
+                                     f"{progress['bytes'] >> 20}/{total >> 20} MiB  "
+                                     f"{rate / 2**20:.1f} MiB/s")
+                    sys.stderr.flush()
+
+        print(f"fetching {len(todo)} blocks of {BLOCK >> 20} MiB over "
+              f"{min(args.connections, max(len(todo), 1))} connections")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.connections)) as pool:
+            futures = [pool.submit(grab, b) for b in todo]
+            for f in concurrent.futures.as_completed(futures):
+                f.result()                     # surface the first real failure
         if not args.quiet:
             sys.stderr.write("\r" + " " * 78 + "\r")
         if md5_known:
             if not args.quiet:
                 sys.stderr.write("  hashing ...\r")
+            h5 = hashlib.md5()
             with open(part, "rb") as fh:
                 for chunk in iter(lambda: fh.read(8 << 20), b""):
                     h5.update(chunk)
