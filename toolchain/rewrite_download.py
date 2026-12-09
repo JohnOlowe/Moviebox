@@ -85,6 +85,49 @@ def walk_top(data, limit=8):
     return out
 
 
+def table_sanity(path, size):
+    """Read moov and check its sample tables can describe the mdat that follows.
+
+    A file whose moov survived is a file that will demux; this catches the case where the
+    header was patched but a table entry is still wrong, without downloading anything.
+    """
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(8 << 20)
+    except OSError as exc:
+        return f"cannot read: {exc}"
+    if head[4:8] != b"ftyp":
+        return "no ftyp - header still damaged"
+    boxes = {t: (o, sz) for o, sz, t in walk_top(head)}
+    if b"moov" not in boxes:
+        return "no moov in the first 8 MiB"
+    mo, msz = boxes[b"moov"]
+    moov = head[mo:mo + msz]
+    def find_atom(name, buf=moov):
+        i = buf.find(name)
+        if i < 4:
+            return None
+        start = i - 4
+        length = int.from_bytes(buf[start:i], "big")
+        return buf[start + 8:start + length] if 0 < length <= len(buf) - start else None
+    stsz, stco = find_atom(b"stsz"), find_atom(b"stco")
+    if not stsz or not stco:
+        return "moov present but stsz/stco not found"
+    try:
+        sample_size = int.from_bytes(stsz[4:8], "big")
+        count = int.from_bytes(stsz[8:12], "big")
+        entries = int.from_bytes(stco[4:8], "big")
+        if entries == 0:
+            return "stco has no entries - moov damaged"
+        last = int.from_bytes(stco[8 + 4 * (entries - 1):12 + 4 * entries], "big")
+    except Exception:
+        return "moov tables unreadable - still damaged"
+    fits = last < size
+    return (f"{count:,} samples ({sample_size} B each), {entries:,} chunk offsets, "
+            f"highest offset {last:,} -> {'inside' if fits else 'OUTSIDE'} the file "
+            f"({size:,} B)")
+
+
 def describe(path, size):
     """Structure check: is the repaired file a box chain that adds up to its own length?"""
     if not os.path.exists(path):
@@ -137,6 +180,67 @@ def runs_within(mine, theirs, base, limit=40):
     if cur:
         out.append(tuple(cur))
     return out
+
+
+def edge_windows(size, total, edges):
+    """The windows the app's writer actually damages: the first and last `edges` bytes."""
+    size = min(size, total)
+    head_end = min(edges, size)
+    tail_start = max(head_end, size - edges)
+    win = []
+    if head_end > 0:
+        win.append((0, head_end - 1))
+    if tail_start < size:
+        win.append((tail_start, size - 1))
+    return win
+
+
+def compare_windows(local, url, windows, write, journal_path, quiet=False):
+    """Compare only the given byte windows; fetch only those ranges."""
+    j = load_journal(journal_path)
+    damaged_blocks = damaged_bytes = 0
+    runs, t0 = [], time.time()
+    span_total = sum(b - a + 1 for a, b in windows)
+    done_bytes = 0
+    for wstart, wend in windows:
+        pos = wstart
+        while pos <= wend:
+            end = min(pos + BLOCK - 1, wend)
+            if write and pos in j["checked"] and pos not in j["damaged"]:
+                done_bytes += end - pos + 1
+                pos = end + 1
+                continue
+            with open(local, "rb") as fh:
+                fh.seek(pos)
+                mine = fh.read(end - pos + 1)
+            theirs = http_range(url, pos, end)
+            if len(theirs) != len(mine):
+                theirs = theirs[:len(mine)]
+            if mine != theirs:
+                damaged_blocks += 1
+                damaged_bytes += sum(1 for a, b in zip(mine, theirs) if a != b)
+                runs.extend(runs_within(mine, theirs, pos))
+                j["damaged"].add(pos)
+                if write:
+                    with open(local, "r+b") as fh:
+                        fh.seek(pos)
+                        fh.write(theirs)
+                    j["fixed"].add(pos)
+            else:
+                j["damaged"].discard(pos)
+            if not write:
+                j["checked"].add(pos)
+            save_journal(journal_path, j)
+            done_bytes += end - pos + 1
+            pos = end + 1
+            if not quiet:
+                pct = done_bytes * 100 // max(span_total, 1)
+                sys.stderr.write(f"\r  {pct:3d}%  {done_bytes >> 20}/{span_total >> 20} MiB  "
+                                 f"damaged {damaged_bytes:,} B")
+                sys.stderr.flush()
+    if not quiet:
+        sys.stderr.write("\r" + " " * 78 + "\r")
+    return damaged_blocks, damaged_bytes, runs, time.time() - t0
 
 
 def compare_local(local, url, total, limit, write, journal_path, quiet=False):
@@ -233,6 +337,9 @@ def main(argv):
     ap.add_argument("url")
     ap.add_argument("--header-only", type=int, default=0, metavar="BYTES",
                     help="stop after this many bytes (the header/moov experiment)")
+    ap.add_argument("--edges", type=int, default=0, metavar="BYTES",
+                    help="compare only the first and last BYTES of the file (the app's writer "
+                         "damages 3 MiB at each end; 3145728 is a good default)")
     ap.add_argument("--extend", action="store_true",
                     help="grow a short local file to the object's length and fetch the missing tail")
     ap.add_argument("-q", "--quiet", action="store_true")
@@ -315,11 +422,22 @@ def main(argv):
         with open(args.path, "ab") as fh:
             fh.truncate(total)
         size = total
-    span = min(total, args.header_only or total, size)
-    print(f"checking the first {span:,} bytes" + (" (header only)" if args.header_only else ""))
-    blocks, nbytes, ranges, secs = compare_local(
-        args.path, args.url, total, span, write=(args.mode == "repair"),
-        journal_path=args.path + ".journal", quiet=args.quiet)
+    if args.edges:
+        windows = edge_windows(size, total, args.edges)
+        span = sum(b - a + 1 for a, b in windows)
+        print(f"checking {len(windows)} windows totalling {span:,} bytes "
+              f"({span / 2**20:.1f} MiB of traffic, not {total / 2**20:.0f} MiB)")
+        for a, b in windows:
+            print(f"    {a:,}-{b:,}")
+        blocks, nbytes, ranges, secs = compare_windows(
+            args.path, args.url, windows, write=(args.mode == "repair"),
+            journal_path=args.path + ".journal", quiet=args.quiet)
+    else:
+        span = min(total, args.header_only or total, size)
+        print(f"checking the first {span:,} bytes" + (" (header only)" if args.header_only else ""))
+        blocks, nbytes, ranges, secs = compare_local(
+            args.path, args.url, total, span, write=(args.mode == "repair"),
+            journal_path=args.path + ".journal", quiet=args.quiet)
     share = nbytes / span * 100 if span else 0
     print(f"  {nbytes:,} bytes differ ({share:.2f}% of the span) in {blocks} blocks, {secs:.1f}s")
     if ranges:
@@ -342,6 +460,7 @@ def main(argv):
             print(f"  md5 {h5.hexdigest()}  {'== the server copy' if ok else '!= ' + etag}"
                   + ("" if ok else "  (rerun to catch any block that failed)"))
         print(f"  structure: {describe(args.path, total)}")
+        print(f"  tables:    {table_sanity(args.path, total)}")
     elif nbytes == 0:
         print("  file is byte-identical to the server's copy over this span - nothing to fix here")
     else:

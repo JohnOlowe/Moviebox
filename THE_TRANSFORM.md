@@ -33,6 +33,35 @@ app's writer, not of one broken file. (That copy was still downloading when it w
 its 1.56 % is this transform *plus* unfinished ranges — which is why the rate is higher than
 the 0.098 % measured on a completed file.)
 
+## Where the damage sits: the first and last 3 MiB, exactly
+
+Grouping the 247 spans by proximity gives **two clusters, and nothing else**:
+
+| cluster | bytes | damaged inside |
+| --- | --- | --- |
+| `0 – 3,145,727` | exactly 3 MiB | 32,629 B |
+| `63,201,659 – 66,347,386` | exactly 3 MiB (the file ends at 66,347,387) | 32,666 B |
+
+Both windows are 3,145,728 bytes — 3 MiB to the byte — and the middle 63 MB of the file is
+**completely untouched**. That is the closest thing to a formula the writer has: it damages a
+3 MiB buffer at each end and leaves everything between alone.
+
+Which changes the economics completely. You do not need the other copy of the file; you need
+**6 MiB of it**:
+
+```bash
+python3 toolchain/rewrite_download.py repair <file> '<url>' --edges 3145728
+```
+
+Measured on this title: 1.9 s, 6 MiB of traffic, and the result is byte-identical to the
+object we downloaded in full (`cmp` clean). The same command on a 1 GB title costs 6 MiB, not
+1 GB.
+
+And you can tell it worked without downloading the rest: `table_sanity()` in
+`rewrite_download.py` reads the repaired moov and checks that its sample tables can describe
+the file. Broken: `no ftyp - header still damaged`. Repaired: `31,870 samples, 31,869 chunk
+offsets, highest offset 66,347,129 -> inside the file (66,347,387 B)`.
+
 ## What that means in practice
 
 There is no formula to reverse, but there is a **shape to exploit**: the damage is 0.098 % of
@@ -52,6 +81,9 @@ no network at all, given a patch that was built once.
 
 ## The honest limits
 
+* The 3 MiB rule is measured, not guaranteed. If a file's damage sits somewhere else, the
+  middle can be checked for 16 MiB with `verify --sample 16`, which samples windows evenly
+  across the whole file.
 * A patch is specific to one file, byte for byte. Change one byte and the length check or the
   sha256 will tell you, and the patch must be rebuilt against the CDN.
 * The 65 KB of "correct" bytes can only come from the CDN. They are not derivable from the
