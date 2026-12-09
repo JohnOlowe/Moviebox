@@ -629,13 +629,34 @@ public final class DashServer {
                 final int targetHeight = resolution > 0 ? resolution : info.resolution;
                 logI("DashServer opening " + key + " (height=" + targetHeight + ") -> " + info.mpdUrl);
                 int[] servedHeight = new int[]{0};
-                DashFile opened;
+                DashFile opened = null;
+                IOException failure = null;
                 try {
                     opened = openDash(info, subjectId, se, ep, resolution, targetHeight, servedHeight);
-                } catch (IOException notInCatalogue) {
-                    if (!qualityFallback) throw notInCatalogue;
+                } catch (IOException first) {
+                    failure = first;
+                }
+                if (opened == null && isManifestMissing(failure)) {
+                    // The manifest URL play-info advertised does not exist. Seen as
+                    // ".../hls/<sid>-<se>-<ep>-<res>-<n>/index.mpd" -> HTTP 404, eighteen times in
+                    // one session. Ask the catalogue again, uncached, for the coordinate it picks.
+                    logI("DashServer manifest missing for " + key + " (" + failure.getMessage() + "), re-asking");
+                    CloudFrontPlayInfoClient.invalidateCache(subjectId, se, ep);
+                    CloudFrontPlayInfoClient.PlayInfo second = CloudFrontPlayInfoClient.fetch(subjectId, se, ep, 0);
+                    if (second != null && second.mpdUrl != null && !second.mpdUrl.equals(info.mpdUrl)) {
+                        logI("DashServer re-ask for " + key + " -> " + second.mpdUrl);
+                        try {
+                            opened = openDash(second, subjectId, se, ep, 0,
+                                    second.resolution > 0 ? second.resolution : 0, servedHeight);
+                        } catch (IOException stillMissing) {
+                            failure = stillMissing;
+                        }
+                    }
+                }
+                if (opened == null) {
+                    if (!qualityFallback) throw failure;
                     logI("DashServer retry " + key + ": " + targetHeight + "p not in this manifest ("
-                            + notInCatalogue.getMessage() + ")");
+                            + failure.getMessage() + ")");
                     opened = openDash(info, subjectId, se, ep, resolution, 0, servedHeight);
                     logI("DashServer " + key + " served " + servedHeight[0] + "p instead of " + targetHeight + "p");
                 }
@@ -648,6 +669,13 @@ public final class DashServer {
         } finally {
             locks.remove(key, lock);
         }
+    }
+
+    /** A manifest the catalogue named but does not serve: the whole coordinate is unusable as-is. */
+    private static boolean isManifestMissing(Throwable t) {
+        if (t == null || t.getMessage() == null) return false;
+        String message = t.getMessage();
+        return message.contains("HTTP 404") || message.contains("HTTP 403");
     }
 
     private static DashFile openDash(final CloudFrontPlayInfoClient.PlayInfo info,

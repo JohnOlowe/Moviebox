@@ -58,7 +58,11 @@ public final class AppPatch {
             return DashServer.knownLength(sid, se, ep, quality);
         }
         @Override public String url(String sid, int se, int ep, int quality, long size, String origin) {
-            return DashServer.buildUrl(sid, se, ep, quality, size, origin);
+            // Rows built here are ones we synthesised, so the quality is the catalogue's claim,
+            // not a ladder the app verified. Let DashServer serve what the manifest holds rather
+            // than failing the download: "manifest has no usable track (video=none ...
+            // heights=video:480,audio:0)" was a 1080p row meeting a 480p-only manifest.
+            return DashServer.buildUrl(sid, se, ep, quality, size, origin, true);
         }
     };
 
@@ -590,6 +594,16 @@ public final class AppPatch {
      * Runs on the interceptor thread, so it is bounded: only rows that are still unresolved are
      * probed, and the linker caches both hits and misses for six minutes.
      */
+    private static int countRowsAt(JSONArray list, int se, int ep) {
+        int count = 0;
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject row = list.optJSONObject(i);
+            if (row == null) continue;
+            if (row.optInt("se", se) == se && row.optInt("ep", ep) == ep) count++;
+        }
+        return count;
+    }
+
     private static int routeThroughAlternateSubject(JSONObject data, String subjectId,
                                                     int season, int episode, int fallbackQuality) {
         if (subjectId == null || subjectId.isEmpty()) return 0;
@@ -607,7 +621,9 @@ public final class AppPatch {
             int res = item.optInt("resolution", fallbackQuality);
             if (res <= 0) res = fallbackQuality;
             try {
-                AlternateSubjectLinker.Link found = AlternateSubjectLinker.resolve(subjectId, se, ep, res);
+                boolean aloneAtItsEpisode = countRowsAt(list, se, ep) <= 1;
+                AlternateSubjectLinker.Link found =
+                        AlternateSubjectLinker.resolve(subjectId, se, ep, res, aloneAtItsEpisode);
                 if (found == null || !found.usable()) continue;
                 item.put("size", found.size);
                 item.put("resolution", found.resolution);

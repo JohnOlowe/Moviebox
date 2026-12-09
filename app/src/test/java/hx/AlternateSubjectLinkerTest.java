@@ -176,6 +176,21 @@ public class AlternateSubjectLinkerTest {
         assertEquals(400_000_000L, AlternateSubjectLinker.resolve(stub, "900", 0, 0, 1080).size);
     }
 
+    @Test public void anEpisodeRowMayBeSizedByAnUnqualifiedDetector() {
+        Stub stub = new Stub();
+        // Episode rows are alone at their (se, ep), so a detector without a resolution field
+        // still describes that one file. Refusing it here is what made every series report 0.
+        stub.details.put("900", "{\"code\":0,\"data\":{\"subjectId\":\"900\",\"title\":\"Campus Drivers\","
+                + "\"subjectType\":2,\"resourceDetectors\":[{\"se\":1,\"ep\":4,"
+                + "\"firstSize\":205000000,\"downloadUrl\":\"" + REAL_MP4 + "\"}]}}");
+        AlternateSubjectLinker.clearCache();
+
+        AlternateSubjectLinker.Link link = AlternateSubjectLinker.resolve(stub, "900", 1, 4, 720, true);
+
+        assertEquals(205_000_000L, link.size);
+        assertEquals("detail", link.how);
+    }
+
     @Test public void aDetectorWithNoResolutionNeverSizesAPerQualityRow() {
         Stub stub = new Stub();
         // No per-file quality and no usable twin: the honest answer is "no size", not the first
@@ -188,7 +203,8 @@ public class AlternateSubjectLinkerTest {
         stub.resources.put("222", resource("222", 0, 0, 824_720L, NOTICE_MP4));
         AlternateSubjectLinker.clearCache();
 
-        assertNull(AlternateSubjectLinker.resolve(stub, "900", 0, 0, 1080));
+        // allowUnqualified=false: this coordinate carries several quality chips.
+        assertNull(AlternateSubjectLinker.resolve(stub, "900", 0, 0, 1080, false));
     }
 
     @Test public void normalizeTreatsTrailerPrefixAndPunctuationAsTheSameTitle() {

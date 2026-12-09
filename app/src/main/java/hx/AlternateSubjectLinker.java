@@ -115,11 +115,27 @@ final class AlternateSubjectLinker {
     private AlternateSubjectLinker() {}
 
     static Link resolve(String subjectId, int se, int ep, int resolution) {
+        return resolve(subjectId, se, ep, resolution, true);
+    }
+
+    /**
+     * @param allowUnqualified true for a row that is alone at its (se, ep) - an episode row. A
+     *     detector that names no resolution can still size it correctly, because nothing else
+     *     shares that coordinate. False for a quality chip (several rows, same se/ep, different
+     *     resolution), where an unqualified detector must never size anything: that is what
+     *     stamped one number onto every chip.
+     */
+    static Link resolve(String subjectId, int se, int ep, int resolution, boolean allowUnqualified) {
         if (!NETWORK_ENABLED) return null;
-        return resolve(NET, subjectId, se, ep, resolution);
+        return resolve(NET, subjectId, se, ep, resolution, allowUnqualified);
     }
 
     static Link resolve(Fetcher fetcher, String subjectId, int se, int ep, int resolution) {
+        return resolve(fetcher, subjectId, se, ep, resolution, true);
+    }
+
+    static Link resolve(Fetcher fetcher, String subjectId, int se, int ep, int resolution,
+                        boolean allowUnqualified) {
         if (fetcher == null || subjectId == null || subjectId.isEmpty()) return null;
         String key = subjectId + ":" + se + ":" + ep + ":" + resolution;
         synchronized (CACHE) {
@@ -130,7 +146,7 @@ final class AlternateSubjectLinker {
         try {
             JSONObject detail = parseObject(fetcher.detail(subjectId));
             JSONObject data = dataOf(detail);
-            found = fromDetail(subjectId, data, se, ep, resolution);
+            found = fromDetail(subjectId, data, se, ep, resolution, allowUnqualified);
             if (found == null) {
                 String title = data.optString("title", "");
                 int type = data.optInt("subjectType", 0);
@@ -148,6 +164,11 @@ final class AlternateSubjectLinker {
      * This is the cheapest real answer - no second subject, no re-key.
      */
     static Link fromDetail(String subjectId, JSONObject data, int se, int ep, int resolution) {
+        return fromDetail(subjectId, data, se, ep, resolution, true);
+    }
+
+    static Link fromDetail(String subjectId, JSONObject data, int se, int ep, int resolution,
+                           boolean allowUnqualified) {
         if (data == null) return null;
         JSONArray detectors = data.optJSONArray("resourceDetectors");
         if (detectors == null) return null;
@@ -163,8 +184,8 @@ final class AlternateSubjectLinker {
             // stamp one number onto every quality in the sheet, which is exactly the bug where
             // the first row's size appeared on all the others. Only a per-file detector sizes
             // a row; anything vaguer is left for the twin probe to answer per resolution.
-            if (resolution > 0 && declared <= 0) continue;
-            if (resolution > 0 && !plausibleResolutionMatch(declared, resolution)) continue;
+            if (resolution > 0 && declared <= 0 && !allowUnqualified) continue;
+            if (declared > 0 && resolution > 0 && !plausibleResolutionMatch(declared, resolution)) continue;
             Link candidate = new Link(subjectId, url, size, se, ep, declared > 0 ? declared : resolution, "detail");
             if (!candidate.usable()) continue;
             if (best == null || betterFor(candidate, best, resolution)) best = candidate;
