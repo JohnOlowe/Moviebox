@@ -17,3 +17,7 @@ Thumbs.db
 # ---- SDK-less toolchain cache ----
 toolchain/vendor/
 toolchain/tmp/
+
+# ---- python byte-code ----
+__pycache__/
+*.pyc
