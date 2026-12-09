@@ -227,6 +227,8 @@ def compare_windows(local, url, windows, write, journal_path, quiet=False):
                     with open(local, "r+b") as fh:
                         fh.seek(pos)
                         fh.write(theirs)
+                        fh.flush()
+                        os.fsync(fh.fileno())
                     j["fixed"].add(pos)
             else:
                 j["damaged"].discard(pos)
@@ -278,6 +280,8 @@ def compare_local(local, url, total, limit, write, journal_path, quiet=False):
                 with open(local, "r+b") as fh:
                     fh.seek(pos)
                     fh.write(theirs)
+                    fh.flush()
+                    os.fsync(fh.fileno())
                 j["fixed"].add(pos)
         else:
             j["damaged"].discard(pos)
