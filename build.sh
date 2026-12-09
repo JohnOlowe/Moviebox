@@ -154,7 +154,7 @@ with ZipFile(sys.argv[1]) as apk:
     Path(sys.argv[2]).write_bytes(apk.read('classes8.dex'))
 patch_classes8(sys.argv[2])
 PY_NATIVE
-        "$JAVA" -Xmx768m -Dmoviebox.native.input="$WORK/native-list-input.dex" \
+        "$JAVA" -Xmx448m -Dmoviebox.native.input="$WORK/native-list-input.dex" \
             -cp "$NATIVE_PATCH_CLASSES:$NATIVE_DEX_JAR:$VENDOR/junit.jar:$VENDOR/hamcrest.jar" \
             org.junit.runner.JUnitCore TestNativeListLoads
         PYTHONDONTWRITEBYTECODE=1 python3 "$ROOT/toolchain/test_download_probe_dex.py" "$BASE_APK"
