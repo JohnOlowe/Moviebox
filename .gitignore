@@ -21,3 +21,7 @@ toolchain/tmp/
 # ---- python byte-code ----
 __pycache__/
 *.pyc
+
+# ---- Session artifacts: built APKs live in the workspace, never in git ----
+MovieBox-debug.apk
+MovieBox-debug-fix*.apk

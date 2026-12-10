@@ -37,15 +37,19 @@ built using the toolchain from [`JohnOlowe/GhostHand`](https://github.com/JohnOl
 2. **Always commit and push completed work:** Commit source changes to the session's
    working branch and push that same branch to GitHub. Do not finish with source changes
    only saved in the workspace. Never switch to or publish another branch in a branch-fixed session.
-3. **Source has history; built APKs do not:** Keep `*.apk` out of source commits. Use the
-   default `publish-apk.sh` workflow on the current branch: the built debug APK and its
-   generated README live only in the replaceable `[apk-publish]` tip. Do not commit new
-   source work on top of that synthetic tip; use its source parent. Never publish a release APK.
-   "Historyless APK" refers to Git artifact history, not the app's download-history feature.
-4. **Safe publication:** Commit before building/publishing. The publisher rejects dirty
-   source, retained built-APK ancestry, and unrelated remote changes; tip replacement uses
-   an explicit force-with-lease. Verify the remote parent is the intended source commit and
-   only the latest `MovieBox-debug.apk` appears in that branch's artifact history.
+3. **Never publish an APK to GitHub.** Built APKs stay in the session workspace and are
+   handed to the user from there (e.g. `/home/user/MovieBox-debug-fixN.apk`); `.gitignore`
+   keeps `*.apk` out of the index. `publish-apk.sh` is retired for this project - do not run
+   it, and do not add a new `[apk-publish]` tip. The one artifact commit already in history
+   stays where it is, because removing it would require a force push, which rule 4 forbids.
+4. **Never force push.** Only fast-forward pushes to the working branch. If the remote has
+   moved (for example the user pushed new logs), rebase or merge locally first and push the
+   result normally. A rejected push is a signal to reconcile, not to override.
+   Followed from that: the source of truth for history is whatever is already on the remote.
+5. **Stay inside the 128 MB snapshot budget.** The persisted workspace is capped at ~128 MB.
+   Keep the clone, build outputs, vendor caches and old log dumps out of it: build in
+   `/tmp/moviebox-build`, run `turn-clean.sh --hard` at the end of a turn, keep at most the
+   current APK plus the newest user upload, and delete superseded artifacts.
 5. **Keep diagnostics intact:** Rewriting an obsolete synthetic artifact commit must not
    discard source or backup changes. The original upstream branches must not be changed.
 6. **Act on new issue uploads:** When the user points to new GitHub pushes containing
