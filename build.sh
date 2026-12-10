@@ -165,6 +165,7 @@ PY_NATIVE
         python3 "$ROOT/toolchain/test_history_sql.py" "$JAVA" \
             "$TEST_CLASSES:$MAIN_CLASSES:$VENDOR/test-json-20250517.jar:$CLASSPATH_JAR:$VENDOR/kotlin-stdlib.jar:$ANDROID_JAR"
         python3 "$ROOT/toolchain/test_publish_apk.py"
+        python3 "$ROOT/toolchain/test_repair_app_movies.py"
     fi
 fi
 
