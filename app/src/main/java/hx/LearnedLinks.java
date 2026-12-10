@@ -49,8 +49,8 @@ final class LearnedLinks {
         }
     }
 
-    private static final int MAX_FILES = 400;
-    private static final long MAX_BYTES = 4L * 1024L * 1024L;
+    private static final int MAX_FILES = 1200;
+    private static final long MAX_BYTES = 32L * 1024L * 1024L;
 
     private static final Map<String, Found> FOUND = new LinkedHashMap<String, Found>();
     private static volatile boolean scanned;
@@ -121,7 +121,9 @@ final class LearnedLinks {
             }
         }
         scanned = true;
-        summary = kept + " link(s) in " + files + " file(s)";
+        summary = kept + " link(s) in " + files + " file(s)"
+                + (kept == 0 ? " (nothing in plain sight: bodies are compressed or the database is"
+                        + " not a text format - use the in-app capture lines instead)" : "");
         try {
             DashServer.logI("DashServer learned links: " + summary);
         } catch (Throwable ignored) {

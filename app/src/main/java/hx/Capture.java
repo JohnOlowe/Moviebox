@@ -1,0 +1,118 @@
+package hx;
+
+import okhttp3.HttpUrl;
+import okhttp3.Request;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * A proxy inside the app.
+ *
+ * The question was how to see every request the official app makes. A PC-side proxy (mitmproxy,
+ * HTTP Toolkit) works on this build - it is debuggable, and its network security config trusts user
+ * certificates through `debug-overrides` - but a proxy sees one request at a time and needs a
+ * laptop on the same Wi-Fi. This class is the same thing from inside the process, where the body is
+ * already decrypted, and it costs one line per request:
+ *
+ *   capture path /wefeed-mobile-bff/subject-api/resource/v2
+ *   capture body /wefeed-mobile-bff/subject-api/resource/v2 {"code":0,"data":{"pager":…}}
+ *
+ * The path inventory is the useful part: it lists every endpoint the app talks to, deduplicated, so
+ * "what does the app actually ask for" becomes a list instead of a guess. Bodies are captured only
+ * for the four endpoints that decide what a download is, and only a few times each, because a
+ * logcat dump is the deliverable and nobody wants 10158 lines of them.
+ */
+final class Capture {
+
+    /** Endpoints whose bodies decide what a download is. */
+    private static final String[] BODY_PATHS = new String[]{
+            "/subject-api/resource",     // includes /resource/v2 - the download list
+            "/subject-api/play-info",    // the manifest / play ladder
+            "/subject-api/get",          // the subject detail with resourceDetectors
+            "/subject-api/season-info",  // episode counts
+    };
+
+    private static final int MAX_PATHS = 120;
+    private static final int MAX_BODY_CAPTURES = 14;
+    private static final int BODY_CHARS = 2400;
+    private static final int BODIES_PER_PATH = 3;
+
+    private static final Map<String, Integer> PATHS = new LinkedHashMap<String, Integer>();
+    private static final Map<String, Integer> BODIES = new LinkedHashMap<String, Integer>();
+    private static int bodiesCaptured;
+    private static volatile boolean enabled = true;
+
+    private Capture() {}
+
+    static void setEnabled(boolean on) { enabled = on; }
+
+    /** Call for every intercepted request. Bounded and deduplicated. */
+    static void note(Request req) {
+        if (!enabled || req == null || req.url() == null) return;
+        try {
+            String path = req.url().encodedPath();
+            if (path == null || !path.contains("/wefeed-mobile-bff/")) return;
+            synchronized (PATHS) {
+                Integer seen = PATHS.get(path);
+                if (seen != null) {
+                    PATHS.put(path, seen + 1);
+                    return;
+                }
+                if (PATHS.size() >= MAX_PATHS) return;
+                PATHS.put(path, 1);
+            }
+            DashServer.logI("capture path " + req.method() + " " + path
+                    + (req.url().query() != null ? "  [" + briefQuery(req.url().query()) + "]" : ""));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Call with the raw body of an intercepted response, before it is rewritten. */
+    static void body(String path, String raw) {
+        if (!enabled || raw == null || raw.isEmpty() || path == null) return;
+        String bucket = "";
+        for (String candidate : BODY_PATHS) {
+            if (path.contains(candidate)) { bucket = candidate; break; }
+        }
+        if (bucket.isEmpty()) return;
+        synchronized (BODIES) {
+            int already = BODIES.containsKey(bucket) ? BODIES.get(bucket) : 0;
+            if (already >= BODIES_PER_PATH || bodiesCaptured >= MAX_BODY_CAPTURES) return;
+            BODIES.put(bucket, already + 1);
+            bodiesCaptured++;
+        }
+        try {
+            DashServer.logI("capture body " + path + " " + truncate(raw));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** The parameters, without the noise ones every call repeats. */
+    static String briefQuery(String query) {
+        if (query == null) return "";
+        StringBuilder out = new StringBuilder();
+        for (String pair : query.split("&")) {
+            if (pair.isEmpty()) continue;
+            if (pair.startsWith("host=") || pair.startsWith("deviceId=") || pair.startsWith("nonce=")
+                    || pair.startsWith("sign=") || pair.startsWith("ts=") || pair.startsWith("traceId=")) {
+                continue;
+            }
+            if (out.length() > 0) out.append('&');
+            out.append(pair);
+        }
+        return out.toString();
+    }
+
+    static String truncate(String raw) {
+        String oneLine = raw.replace('\n', ' ').replace('\r', ' ');
+        return oneLine.length() <= BODY_CHARS ? oneLine : oneLine.substring(0, BODY_CHARS) + "…";
+    }
+
+    /** Used by tests. */
+    static void reset() {
+        synchronized (PATHS) { PATHS.clear(); }
+        synchronized (BODIES) { BODIES.clear(); }
+        bodiesCaptured = 0;
+    }
+}

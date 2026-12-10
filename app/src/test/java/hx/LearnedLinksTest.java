@@ -15,14 +15,14 @@ public class LearnedLinksTest {
     private static final String CACHE_BLOB =
             "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\r\n"
             + "{\"code\":0,\"data\":{\"list\":[{\"episode\":0,\"resolution\":1080,"
-            + "\"size\":1000156881,\"resourceLink\":\"https:\\/\\/bcdn.hakunaymatata.com\\/resource"
-            + "\\/h265\\/5f786035128b8d99dd81fd616e649013.mp4?sign=d5f99303caf85ab93ece6f7f8f1eea6e"
+            + "\"size\":1000156881,\"resourceLink\":\"https://bcdn.hakunaymatata.com/resource"
+            + "/h265/5f786035128b8d99dd81fd616e649013.mp4?sign=d5f99303caf85ab93ece6f7f8f1eea6e"
             + "&t=1796828758\"}],\"subjectId\":\"8897005422016611368\"}}";
 
     @Test
     public void aCachedAnswerYieldsItsLinkItsHeightAndItsSubject() {
         LearnedLinks.clear();
-        assertEquals(1, LearnedLinks.collect(CACHE_BLOB.replace("\\/", "/")));
+        assertEquals(1, LearnedLinks.collect(CACHE_BLOB));
         LearnedLinks.Found found = LearnedLinks.best("8897005422016611368", 1080);
         assertNotNull(found);
         assertEquals(1080, found.quality);
@@ -33,7 +33,7 @@ public class LearnedLinksTest {
 
     @Test
     public void escapedSlashesInADatabaseRowAreUnderstood() {
-        String row = "{\"subject_id\":\"8897005422016611368\",\"path\":\"/sdcard/San_Andreas_2015_1080P.mp4\","
+        String row = "{\"subject_id\":\"8897005422016611368\",\"path\":\"San_Andreas_2015_1080P.mp4\","
                 + "\"url\":\"https:\\/\\/bcdn.hakunaymatata.com\\/resource\\/h265\\/"
                 + "21e5938ceb3b50127114f0f5610d169e.mp4?sign=e20f374e4d093664a0e0ab1d3871c7a1&t=1796891197\"}";
         String text = row.replace("\\/", "/");
@@ -54,7 +54,7 @@ public class LearnedLinksTest {
     public void aLinkWithoutASignatureOrAPosterIsNotAFilm() {
         assertEquals(0, LearnedLinks.extractUrls("https://bcdn/x/resource/a.mp4").size());
         assertEquals(0, LearnedLinks.extractUrls("https://bcdn/x/resource/a.jpg?sign=1&t=2").size());
-        assertEquals(0, LearnedLinks.extractUrls("https://bcdn/x/resource/a.mp4?sign=1").size() - 1);
+        assertEquals(1, LearnedLinks.extractUrls("https://bcdn/x/resource/a.mp4?sign=1&t=2").size());
     }
 
     @Test

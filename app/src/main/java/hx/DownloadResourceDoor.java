@@ -530,7 +530,10 @@ final class DownloadResourceDoor {
     static java.util.List<Row> fetch(Transport transport, String subjectId, int se, int ep) {
         java.util.List<Row> best = new java.util.ArrayList<Row>();
         String shapes = "";
-        int[][] knobs = new int[][]{{0, 10}, {1, 10}, {1, 50}};
+        // The app itself sends all=0 with perPage=20 (field log 11:46: "resource list <sid>
+        // [resolution=720 all=0 perPage=20 page=1 se=0 epFrom=0 epTo=0]"), so that is the first
+        // shape tried here - the same call the working app makes, then two wider ones.
+        int[][] knobs = new int[][]{{0, 20}, {1, 20}, {1, 50}};
         for (int i = 0; i < knobs.length; i++) {
             if (i > 0 && best.size() > 1) break;   // the plain answer was already plural
             String query = resourceQuery(subjectId, 0, se, ep, knobs[i][0], knobs[i][1]);

@@ -359,6 +359,7 @@ public final class AppPatch {
             }
             req = reqBuilder.build();
             String path = req.url().encodedPath();
+            Capture.note(req);
             if (HomePromoFilter.isKidsConsumeJudgeRequest(req)) {
                 return syntheticJsonResponse(req, HomePromoFilter.emptyKidsConsumeJudgeJson());
             }
@@ -405,6 +406,7 @@ public final class AppPatch {
             if (body == null) return resp;
             MediaType contentType = body.contentType();
             String raw = body.string();
+            Capture.body(path, raw);
             if (isSearch) {
                 String out = rewriteSubjectResponse(req, raw, false);
                 try {
