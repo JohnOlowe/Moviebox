@@ -283,6 +283,12 @@ public final class DashServer {
         try {
             file = getOrOpen(subjectId, se, ep, res, qualityFallback);
         } catch (Throwable dashErr) {
+            // Before conceding: the catalogue's own download list names the whole file, and that
+            // link answers 206 video/mp4 (field log 2026-12-10 09:25: bcdn.../21e5938...mp4,
+            // 227,102,823 B, 360p, for a title whose every manifest 404s). Serving those bytes is
+            // the difference between a dead manifest and a film.
+            Response served = serveRouteF(chain, req, subjectId, se, ep, res, rangeHeader, isHead);
+            if (served != null) return served;
             long probed = probeOriginSizeViaChain(chain, origin, originSize);
             if (probed > 1) {
                 if (isHead) return createEmptyResponse(req, 200, "OK", probed);
@@ -306,6 +312,56 @@ public final class DashServer {
         // Only HEAD is bodyless. GET bytes=0- must work for both players and download workers.
         InputStream stream = isHead ? new ByteArrayInputStream(new byte[0]) : lazyRange(file, range.start, range.end);
         return createStreamResponse(req, range, stream);
+    }
+
+    /** Logged once per coordinate so a fifty-range download does not print fifty lines. */
+    private static final java.util.Set<String> ROUTE_F_ANNOUNCED = java.util.Collections.newSetFromMap(
+            new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
+
+    /**
+     * Answer one range request from the URL Route F found.
+     *
+     * The list row carries the size, so the response is complete without a probe; the range is
+     * forwarded as the client asked for it, and the answer is only passed on when its
+     * Content-Range and length actually match the row - a 200 that ignores Range is not an
+     * acceptable substitute for the middle of a film.
+     */
+    private static Response serveRouteF(Interceptor.Chain chain, Request req, String subjectId,
+                                        int se, int ep, int res, String rangeHeader, boolean isHead) {
+        if (chain == null) return null;
+        DownloadResourceDoor.Row row;
+        try {
+            row = DownloadResourceDoor.resolve(subjectId, se, ep, res);
+        } catch (Throwable unavailable) {
+            return null;
+        }
+        if (row == null) return null;
+        long total = row.size;
+        if (total <= 1) total = probeOriginSizeViaChain(chain, row.url, 0);
+        if (total <= 1) return null;
+        if (isHead) return createEmptyResponse(req, 200, "OK", total);
+        HttpByteRange wanted = HttpByteRange.parse(rangeHeader, total, false);
+        if (wanted == null) return unsatisfied(req, total);
+        Request.Builder forward = new Request.Builder().url(row.url)
+                .header("Accept-Encoding", "identity")
+                .header("Range", rangeHeader != null ? rangeHeader : "bytes=0-" + (total - 1));
+        Response response = null;
+        try {
+            response = chain.proceed(forward.build());
+            if (validOriginResponse(response, wanted)) {
+                String key = subjectId + ":" + se + ":" + ep;
+                if (ROUTE_F_ANNOUNCED.add(key)) {
+                    logI("DashServer serving " + key + " from Route F: " + row.describe()
+                            + " (asked " + (res > 0 ? res + "p" : "no height") + ")");
+                }
+                return response.newBuilder().request(req).build();
+            }
+        } catch (Throwable failed) {
+            logI("DashServer routeF range failed for " + subjectId + ":" + se + ":" + ep
+                    + " (" + failed + ")");
+        }
+        if (response != null) response.close();
+        return null;
     }
 
     private static InputStream lazyRange(final DashFile file, final long start, final long end) {

@@ -218,6 +218,189 @@ final class DownloadResourceDoor {
         return flat.length() <= 400 ? flat : flat.substring(0, 400) + "…";
     }
 
+    /**
+     * One row of the download list: one resolution of one episode.
+     *
+     * Field log 2026-12-10 09:25: the list for 8897005422016611368:0:0 holds five rows and the
+     * first is `linkType=2 size=227102823 resolution=360`, with a link that answers
+     * 206 video/mp4. That is the film, whole, and it is the thing the DASH path could not find.
+     */
+    static final class Row {
+        final String resourceId;
+        final String url;
+        final int resolution;
+        final long size;
+        final int episode;
+        final int linkType;
+
+        Row(String resourceId, String url, int resolution, long size, int episode, int linkType) {
+            this.resourceId = resourceId;
+            this.url = url;
+            this.resolution = resolution;
+            this.size = size;
+            this.episode = episode;
+            this.linkType = linkType;
+        }
+
+        String describe() {
+            return resolution + "p " + size + "B " + DownloadResourceDoor.describe(url);
+        }
+    }
+
+    /** Every usable row in a list answer, in the order the catalogue sent them. */
+    static java.util.List<Row> rows(String json) {
+        java.util.ArrayList<Row> out = new java.util.ArrayList<Row>();
+        if (json == null || json.isEmpty()) return out;
+        java.util.List<int[]> spans = objectSpans(json);
+        int at = json.indexOf("\"resourceLink\"");
+        while (at >= 0) {
+            int[] span = innermostSpanAround(spans, at);
+            String object = span != null ? json.substring(span[0], span[1] + 1) : json;
+            String url = firstStringAfter(object, "resourceLink");
+            if (url != null && url.startsWith("http") && !looksLikeImage(url)) {
+                out.add(new Row(firstStringAfter(object, "resourceId"), url,
+                        asInt(firstNumberAfter(object, "resolution")),
+                        asLong(firstNumberAfter(object, "size")),
+                        asInt(firstNumberAfter(object, "episode")),
+                        asInt(firstNumberAfter(object, "linkType"))));
+            }
+            at = json.indexOf("\"resourceLink\"", at + 14);
+        }
+        return out;
+    }
+
+    /**
+     * The row to download for a requested height: exact, else the best one below it, else the
+     * nearest above. A height of 0 means the caller did not pick one, so take the best row up to
+     * 1080p - the catalogue also lists 2160p, and that is not a thing to spend data on by accident.
+     */
+    static Row pick(java.util.List<Row> rows, int height) {
+        if (rows == null || rows.isEmpty()) return null;
+        Row best = null;
+        if (height > 0) {
+            Row exact = null;
+            Row below = null;
+            Row above = null;
+            for (Row row : rows) {
+                if (row.resolution == height && exact == null) exact = row;
+                else if (row.resolution < height && (below == null || row.resolution > below.resolution)) below = row;
+                else if (row.resolution > height && (above == null || row.resolution < above.resolution)) above = row;
+            }
+            best = exact != null ? exact : below != null ? below : above;
+        } else {
+            for (Row row : rows) {
+                if (row.resolution > 1080) continue;
+                if (best == null || row.resolution > best.resolution) best = row;
+            }
+        }
+        return best;
+    }
+
+    /** The list for one coordinate, from an answer we already have. */
+    static Row resolveFrom(String json, int height) {
+        return pick(rows(json), height);
+    }
+
+    /**
+     * Rows for one coordinate, cached: the downloader asks for one range at a time and every
+     * request must not cost a fresh list call. Fifteen minutes is long enough for a whole
+     * download and short enough that a signed link is refreshed before it matters.
+     */
+    private static final java.util.Map<String, CachedRows> CACHE =
+            new java.util.concurrent.ConcurrentHashMap<String, CachedRows>();
+    private static final long CACHE_TTL_MS = 15L * 60L * 1000L;
+
+    private static final class CachedRows {
+        final java.util.List<Row> rows;
+        final long at;
+
+        CachedRows(java.util.List<Row> rows, long at) {
+            this.rows = rows;
+            this.at = at;
+        }
+    }
+
+    /** Forget everything: used by tests and after a failed download. */
+    static void clearCache() {
+        CACHE.clear();
+    }
+
+    static Row resolve(String subjectId, int se, int ep, int height) {
+        return resolve(httpTransport(), subjectId, se, ep, height);
+    }
+
+    static Row resolve(Transport transport, String subjectId, int se, int ep, int height) {
+        if (subjectId == null || subjectId.isEmpty()) return null;
+        String key = subjectId + ":" + se + ":" + ep;
+        long now = System.currentTimeMillis();
+        CachedRows cached = CACHE.get(key);
+        if (cached != null && now - cached.at < CACHE_TTL_MS) return pick(cached.rows, height);
+        java.util.List<Row> rows;
+        try {
+            String body = bodyOf(transport.get(PATH_V2 + "?" + resourceQuery(subjectId, 0, se, ep)));
+            rows = rows(body);
+        } catch (Throwable t) {
+            rows = new java.util.ArrayList<Row>();
+        }
+        CACHE.put(key, new CachedRows(rows, now));
+        return pick(rows, height);
+    }
+
+    /**
+     * Spans of every `{...}` in the body, string-aware, so an item's fields can be read as a unit
+     * instead of taking the first key of that name anywhere in the page.
+     */
+    private static java.util.List<int[]> objectSpans(String json) {
+        java.util.ArrayList<int[]> spans = new java.util.ArrayList<int[]>();
+        java.util.ArrayDeque<int[]> open = new java.util.ArrayDeque<int[]>();
+        boolean inString = false;
+        boolean escaped = false;
+        for (int i = 0; i < json.length(); i++) {
+            char c = json.charAt(i);
+            if (inString) {
+                if (escaped) escaped = false;
+                else if (c == '\\') escaped = true;
+                else if (c == '"') inString = false;
+                continue;
+            }
+            if (c == '"') inString = true;
+            else if (c == '{') open.push(new int[]{i, -1});
+            else if (c == '}' && !open.isEmpty()) {
+                int[] start = open.pop();
+                spans.add(new int[]{start[0], i});
+            }
+        }
+        return spans;
+    }
+
+    private static int[] innermostSpanAround(java.util.List<int[]> spans, int index) {
+        int[] best = null;
+        for (int[] span : spans) {
+            if (span[0] < index && index < span[1]) {
+                if (best == null || span[0] > best[0]) best = span;
+            }
+        }
+        return best;
+    }
+
+    private static int asInt(String value) {
+        if (value == null || value.isEmpty()) return 0;
+        try {
+            return Integer.parseInt(value.trim());
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    private static long asLong(String value) {
+        if (value == null || value.isEmpty()) return 0L;
+        try {
+            return Long.parseLong(value.trim());
+        } catch (NumberFormatException e) {
+            return 0L;
+        }
+    }
+
     /** What one probe found. Every field is already a log-ready string. */
     static final class Result {
         String v2Log = "not tried";

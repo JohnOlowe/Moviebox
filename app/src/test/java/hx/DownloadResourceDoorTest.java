@@ -174,6 +174,89 @@ public class DownloadResourceDoorTest {
         assertEquals("skipped, no resourceId in the v2 body", result.claimLog);
     }
 
+    /** The shape of the answer the field log actually showed: a list, five rows, cover first. */
+    private static final String LIST_BODY = "{\"code\":0,\"message\":\"ok\",\"data\":{"
+            + "\"pager\":{\"hasMore\":false,\"page\":\"1\",\"perPage\":10,\"totalCount\":5},"
+            + "\"cover\":{\"url\":\"https://pbcdn.aoneroom.com/cover.jpg\"},"
+            + "\"list\":["
+            + "{\"episode\":0,\"title\":\"San Andreas-360P\",\"resourceId\":\"r360\",\"linkType\":2,"
+            + "\"resolution\":360,\"size\":227102823,"
+            + "\"resourceLink\":\"https://bcdn.hakunaymatata.com/resource/h265/aaa.mp4?sign=a&t=1\"},"
+            + "{\"episode\":0,\"title\":\"San Andreas-480P\",\"resourceId\":\"r480\",\"linkType\":2,"
+            + "\"resolution\":480,\"size\":330000000,"
+            + "\"resourceLink\":\"https://bcdn.hakunaymatata.com/resource/h265/bbb.mp4?sign=b&t=1\"},"
+            + "{\"episode\":0,\"title\":\"San Andreas-720P\",\"resourceId\":\"r720\",\"linkType\":2,"
+            + "\"resolution\":720,\"size\":510000000,"
+            + "\"resourceLink\":\"https://bcdn.hakunaymatata.com/resource/h265/ccc.mp4?sign=c&t=1\"},"
+            + "{\"episode\":0,\"title\":\"San Andreas-1080P\",\"resourceId\":\"r1080\",\"linkType\":2,"
+            + "\"resolution\":1080,\"size\":1000156881,"
+            + "\"resourceLink\":\"https://bcdn.hakunaymatata.com/resource/h265/ddd.mp4?sign=d&t=1\"},"
+            + "{\"episode\":0,\"title\":\"San Andreas-2160P\",\"resourceId\":\"r2160\",\"linkType\":2,"
+            + "\"resolution\":2160,\"size\":3000000000,"
+            + "\"resourceLink\":\"https://bcdn.hakunaymatata.com/resource/h265/eee.mp4?sign=e&t=1\"}"
+            + "]}}";
+
+    @Test
+    public void everyRowOfTheListIsRead() {
+        List<DownloadResourceDoor.Row> rows = DownloadResourceDoor.rows(LIST_BODY);
+        assertEquals(5, rows.size());
+        assertEquals(360, rows.get(0).resolution);
+        assertEquals(227102823L, rows.get(0).size);
+        assertEquals("r360", rows.get(0).resourceId);
+        assertEquals(2, rows.get(0).linkType);
+        assertEquals(2160, rows.get(4).resolution);
+        for (DownloadResourceDoor.Row row : rows) assertFalse(row.url.contains(".jpg"));
+    }
+
+    @Test
+    public void theRequestedHeightWinsAndGaplesslyDegrades() {
+        assertEquals(1080, DownloadResourceDoor.resolveFrom(LIST_BODY, 1080).resolution);
+        assertEquals(2160, DownloadResourceDoor.resolveFrom(LIST_BODY, 2160).resolution);
+        assertEquals("900p asks for the best below it", 720,
+                DownloadResourceDoor.resolveFrom(LIST_BODY, 900).resolution);
+        assertEquals("300p asks for the nearest above", 360,
+                DownloadResourceDoor.resolveFrom(LIST_BODY, 300).resolution);
+        assertEquals("no height at all stops at 1080p", 1080,
+                DownloadResourceDoor.resolveFrom(LIST_BODY, 0).resolution);
+        assertNull(DownloadResourceDoor.resolveFrom("{\"data\":{\"list\":[]}}", 1080));
+    }
+
+    @Test
+    public void theChosenRowIsTheOneThatGetsFetched() {
+        DownloadResourceDoor.clearCache();
+        final int[] calls = new int[1];
+        DownloadResourceDoor.Transport transport = new DownloadResourceDoor.Transport() {
+            @Override public String get(String pathAndQuery) { calls[0]++; return "200 " + LIST_BODY; }
+            @Override public String post(String path, String jsonBody) { return null; }
+        };
+        DownloadResourceDoor.Row row = DownloadResourceDoor.resolve(transport, "8897005422016611368", 0, 0, 1080);
+        assertEquals(1000156881L, row.size);
+        assertEquals("https://bcdn.hakunaymatata.com/resource/h265/ddd.mp4?sign=d&t=1", row.url);
+        assertEquals(1, calls[0]);
+        // The downloader asks for one range at a time; the second ask must not cost a list call.
+        DownloadResourceDoor.resolve(transport, "8897005422016611368", 0, 0, 1080);
+        DownloadResourceDoor.resolve(transport, "8897005422016611368", 0, 0, 360);
+        assertEquals(1, calls[0]);
+        DownloadResourceDoor.clearCache();
+        DownloadResourceDoor.resolve(transport, "8897005422016611368", 0, 0, 1080);
+        assertEquals(2, calls[0]);
+        DownloadResourceDoor.clearCache();
+    }
+
+    @Test
+    public void anEmptyAnswerIsCachedTooAndResolvesToNothing() {
+        DownloadResourceDoor.clearCache();
+        final int[] calls = new int[1];
+        DownloadResourceDoor.Transport empty = new DownloadResourceDoor.Transport() {
+            @Override public String get(String pathAndQuery) { calls[0]++; return "200 {\"code\":0,\"data\":{}}"; }
+            @Override public String post(String path, String jsonBody) { return null; }
+        };
+        assertNull(DownloadResourceDoor.resolve(empty, "1", 0, 0, 1080));
+        assertNull(DownloadResourceDoor.resolve(empty, "1", 0, 0, 1080));
+        assertEquals(1, calls[0]);
+        DownloadResourceDoor.clearCache();
+    }
+
     /**
      * The distinction behind the 45-second tap: a 403/404 is a decision, a 503 is a bad minute.
      * This is what keeps the retry loop from spending 5.6 s per dead URL and 34 s per host sweep.

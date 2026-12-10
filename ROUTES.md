@@ -175,3 +175,33 @@ So the likely shape of the gate is: `/resource/v2` hands out the real `bcdn…` 
 existing doors), log `status -> host` and whether the returned URL is a `bcdn…/resource/…mp4`
 or a notice, then POST the claim with the three-field body and log its status. One log line
 decides whether v2 alone is enough or the claim is what unlocks it.
+
+## 8a. What the answer actually looked like (2026-12-10, fix8 on the phone)
+
+First run with the corrected field reader. `8897005422016611368:0:0` is the title whose every
+manifest 404s — 1080p, 720p, the re-ask, all six sibling hosts. Route F answered:
+
+```
+routeF 8897005422016611368:0:0 v2 200 bcdn.hakunaymatata.com/21e5938ceb3b50127114f0f5610d169e.mp4
+routeF row  linkType=2 size=227102823 resolution=360 episode=0 memberType=0
+routeF body {"code":0,"message":"ok","data":{"pager":{"hasMore":false,"page":"1","perPage":10,
+            "totalCount":5},"list":[{"episode":0,"title":"San Andreas-360P","resourceLink":"https:/
+routeF claim 200 {"code":0,"message":"ok","data":{"nextDlType":0}}
+routeF bytes bcdn.hakunaymatata.com/21e5938ceb3b50127114f0f5610d169e.mp4 -> HTTP 206 video/mp4
+```
+
+Three facts worth keeping:
+
+- the answer is `data.list[]`, five rows for this title, one per resolution. Each row carries
+  `title` (`San Andreas-360P`), `resourceId`, `linkType` (2), `resolution`, `size` and
+  `resourceLink` — the whole film, not a manifest.
+- `resourceLink` answers `206 video/mp4` **without** the claim being useful: `nextDlType` came
+  back 0 both before and after, and `StartDownloadHelper` only sleeps 3 s on it. The claim is a
+  notification; the list is the thing that carries a usable URL.
+- the row's `size` is exact (`227102823` for 360p), so a download can report its real length
+  before the first byte. The DASH path could never do that here.
+
+So the fourth door is not a probe any more: `DashServer.serveRouteF()` answers the downloader's
+ranged requests from that URL, choosing the row that matches the requested height (exact, else
+the best below, else the nearest above; no height at all stops at 1080p). The list is cached per
+`subjectId:se:ep` for 15 minutes so a 50-range download costs one list call, not fifty.
