@@ -236,3 +236,58 @@ What changed:
 Open: whether the 5 rows for `8897005422016611368` include a real 1080p row is not yet known -
 only the 360p row has been logged. The `routeF rows` line settles it in the next log, and if the
 tall rows exist, fix10's preference rule serves them.
+
+## 9. Quality: what actually exists, and the routes that reach it (fix11)
+
+### Confirmed by direct request (2026-12-10, from this machine, no app involved)
+
+```
+GET https://bcdn.hakunaymatata.com/resource/h265/5f786035128b8d99dd81fd616e649013.mp4?sign=d5f9..&t=1796828758
+Range: bytes=0-0
+-> HTTP 206
+   content-range: bytes 0-0/1000156881
+   content-disposition: attachment;filename=San Andreas-1080P.mp4
+   etag: "3B8D9052F04D620B3F10536B70D2FC28"      x-oss-cdn-auth: success
+```
+
+A real 1080p file of exactly the advertised 1,000,156,881 bytes, fetchable today. The quality was
+never missing; the route to it was.
+
+### Dead ends, each one request away (do not retry)
+
+| attempt | result |
+| --- | --- |
+| `…/media/vone/<hash>-hd.mp4`, `-fhd`, `-uhd`, `-4k`, `-1080`, `-720`, `-360`, no suffix | 404 on all; only `-sd.mp4` exists at that hash |
+| `sbcdn7…/low/480p/<id>/v1/<id>/index.mpd` → `high/1080p`, `hd/1080p`, `high/720p`, `mid/720p`, `low/720p`, `1080p`, `high/480p` | 403 on all; the DASH bucket is not addressable by height |
+| signed h265 URL with `t` dropped, `t=0`, `t=9999999999` | 403 - the sign is bound to its timestamp |
+| same object path on `macdn` / `sbcdn` / `cdn` | 404 / 403 / no answer - the sign is host-bound |
+| the h265 URL with the query removed | 403 |
+| `/?prefix=resource/h265/&max-keys=5`, `?list-type=2` | 403 - the bucket does not list |
+
+So a link cannot be guessed or minted offline. The only source of a signed high-quality link is a
+`/resource/v2` answer (or the claim call), which is why fix11 spends its effort on getting more
+out of those two calls rather than on URL games.
+
+### What fix11 does to get more rows
+
+- `all=1` and `perPage=50` are tried alongside the app's own `all=0&perPage=10`; the answer with
+  the most rows wins, and each coordinate logs `DashServer routeF list <key>: all=0/perPage=10 ->
+  N rows, …` once. That line is the experiment: it says whether `all=1` carries the whole ladder.
+- The download sheet's own rows (a `/resource/v2` answer with signed links) are captured by
+  `DownloadResourceDoor.observe()` before being rewritten, so the byte path has rows even when
+  our own copy of the call is refused.
+- An empty answer no longer overwrites a good one, is remembered for 60 s, and is named in the
+  log (`DashServer routeF nothing for <key>`) instead of failing silently.
+
+### Still to test (needs the app's auth, so it ships as a log line, not a shell probe)
+
+1. `claim` per `resourceId` of the top row - does the claim return a fresh signed link for the
+   quality the list named, or only `nextDlType`?
+2. `/resource/v2?resolution=1080` as a filter - does it return that row alone, maybe with a link
+   the unfiltered answer withholds?
+3. `play-info/v2` with a `resolution`/`quality` parameter - the app always receives
+   `/low/480p/…` and passes it to us as the 1080p manifest; if a parameter unlocks a higher
+   ladder, DASH becomes a second source instead of a 480p-only one.
+4. Duplicate catalogue entries: the same film often exists under several subjectIds (`post_id`
+   differs from `subject_id` in the ops payload). If a title's list is thin, the copy that has a
+   1080p row is worth finding - this needs a search call by title, one per thin title.

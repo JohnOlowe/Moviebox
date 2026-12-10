@@ -1,39 +1,38 @@
-# Route F handoff - fix10
+# Route F handoff - fix11
 
-APK: `/home/user/MovieBox-debug-fix10.apk` - 60,059,305 B,
-sha256 `70d6431351f5f97c71ff5036d4a8a1058ff9265448be7f1ad8c81261f8018bcc`
-Source: `35554cf` (on `f1766ee`), published as `origin/check` `dbe4d0e`.
-Tests: 218 green. ART verifier clean.
+APK: `/home/user/MovieBox-debug-fix11.apk` - 60,063,402 B,
+sha256 `7582ba955f84a25b99d2310c761d2714c9543fcb5214fcb29ba94af79bbfe66b`
+Source: `4d961c3` (on `7f80e30`), published as `origin/check` `d6252d2`.
+Tests: 220 green.
 
-## What fix9 established, and what it exposed
+## The headline: 1080p exists and downloads
 
-fix9 made route F a byte source: the downloader's ranges for `8897005422016611368:0:0` came from
-the row URL and moved 16 MB, then 84 MB. The log also showed the three things still wrong:
+`bcdn.hakunaymatata.com/resource/h265/5f786035128b8d99dd81fd616e649013.mp4` answers HTTP 206 with
+`content-range: bytes 0-0/1000156881` and
+`content-disposition: attachment;filename=San Andreas-1080P.mp4`. That is the exact size the sheet
+advertised. The file was always there; we were serving a 480p-limited manifest instead of it.
 
-1. `res=1080&size=1000156881` delivered 227,102,823 B (the 360p row) into a file named
-   `San_Andreas_2015_1080P.mp4` - the DASH path had substituted and the label kept the lie.
-2. `res=720&size=0` for The Secret Circle - the sheet printed `0B` because nothing knew a length.
-3. A 1x12 probe answered `episode:101`: a series list is one row per episode, and the pick
-   ignored the episode.
+## Why Land Shark failed in the 10:13 log
 
-## What fix10 changes
+Two rows on the sheet, our own `/resource/v2` copy empty, `No DASH play-info`, download dead twice.
+The sheet's answer is itself a list answer, so fix11 keeps it (`observe`) and uses it when our own
+call comes back empty. An empty answer can no longer overwrite a good one.
 
-- `pick` filters by `(se, ep)`; a row for another episode is never used. No match means no row.
-- `knownLength` / `probeExactLength` fall back to the list, so the printed size is the served
-  row's size, and a series episode prints a number instead of `0B`.
-- `serveRouteFWhenTaller` prefers the list's row whenever the manifest served less than was asked
-  for and the list has the requested height - decided once per coordinate.
-- `pruneUnservable` stops offering qualities the list does not carry.
+## What fix11 changed
+
+- Three query shapes (`all=0/perPage=10`, `all=1/perPage=10`, `all=1/perPage=50`), best row count
+  wins, logged once per coordinate as `DashServer routeF list …`.
+- `observe()` stores the sheet's rows before rewriting; `merge()` keeps the newest copy.
+- Empty answers cached 60 s, never clobbering a good list; `DashServer routeF nothing for <key>`
+  when there is nothing at all.
 
 ## What the next log should show
 
-`adb logcat -s MovieBox:*` (or the whole dump) with:
+- `DashServer routeF list <sid>:<se>:<ep>: all=0/perPage=10 -> N rows, all=1/perPage=10 -> M rows…`
+  -> whether `all=1` carries the full ladder.
+- `DashServer routeF learned N row(s) from the sheet for <sid>` -> the sheet answered and we kept it.
+- `DashServer routeF nothing for <key>` -> nobody had rows; that title needs another approach.
+- `DashServer serving <key> from Route F: …` -> the byte path used the row.
+- Athena `event:download`: `_eparam.size` versus the finished file's bytes.
 
-- `DashServer routeF rows …` - every quality and size for the coordinate. This is the line that
-  answers "which ones are reported": if 1080p appears with `1000156881B`, the 1080p download is
-  now those bytes; if it does not appear, the 1080p chip is gone from the sheet.
-- `DashServer routeF row …` - the chosen row (unchanged from fix9).
-- `DashServer serving …` - which source answered each range.
-- the Athena `event:download` JSON - `_eparam.size` versus the bytes reported at the end.
-
-Save the new dump as `uploads/current_build_logs-7.txt`.
+Save the dump as `uploads/current_build_logs-8.txt`.
