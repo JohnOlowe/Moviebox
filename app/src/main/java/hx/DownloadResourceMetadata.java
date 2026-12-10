@@ -237,35 +237,42 @@ final class DownloadResourceMetadata {
      * arrive; it is not offered at all. Rows for coordinates the list says nothing about (a page
      * holds ten episodes) are left alone.
      */
+    /**
+     * Say which chips the list disagrees with - but keep them.
+     *
+     * fix10 deleted them, and the field log for fix11 shows what that costs: the San Andreas sheet
+     * offers 360p and 480p to the list, so the 720p and 1080p chips disappeared from the popup and
+     * the only qualities left were the two the list happens to carry. A thin list is not proof that
+     * higher qualities do not exist - the 1080p file for that very film was fetched by hand and
+     * answered 206 with 1,000,156,881 bytes. Deleting a chip is a worse answer than offering it and
+     * serving what is available, so this now only records the disagreement.
+     */
     static int pruneUnservable(JSONObject data, String sid) {
         if (data == null) return 0;
         JSONArray list = data.optJSONArray("list");
         if (list == null || list.length() == 0) return 0;
-        int removed = 0;
-        JSONArray kept = new JSONArray();
+        StringBuilder missing = new StringBuilder();
+        int disagree = 0;
         for (int i = 0; i < list.length(); i++) {
             JSONObject row = list.optJSONObject(i);
             if (row == null) continue;
             int se = row.optInt("se", -1);
             int ep = row.optInt("ep", -1);
             int quality = row.optInt("resolution", 0);
-            java.util.Set<Integer> available = null;
-            if (se >= 0 && ep >= 0 && quality > 0) {
-                available = DownloadResourceDoor.availableQualities(sid, se, ep);
-            }
-            if (available != null && !available.isEmpty() && !available.contains(quality)) {
-                removed++;
-                continue;
-            }
-            kept.put(row);
+            if (se < 0 || ep < 0 || quality <= 0) continue;
+            java.util.Set<Integer> available = DownloadResourceDoor.availableQualities(sid, se, ep);
+            if (available == null || available.isEmpty() || available.contains(quality)) continue;
+            disagree++;
+            if (missing.length() > 0) missing.append(", ");
+            missing.append(quality).append("p");
         }
-        if (removed == 0) return 0;
+        if (disagree == 0) return 0;
         try {
-            data.put("list", kept);
-        } catch (Exception restore) {
-            return 0;
+            DashServer.logI("DashServer routeF keeps " + disagree + " chip(s) the list omits for "
+                    + sid + ": " + missing);
+        } catch (Throwable ignored) {
         }
-        return removed;
+        return 0;
     }
 
     static int routeItem(String sid, JSONObject item, int parentQuality, int parentSe,

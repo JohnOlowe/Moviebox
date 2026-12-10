@@ -334,18 +334,29 @@ final class DownloadResourceDoor {
             Row below = null;
             Row above = null;
             for (Row row : candidates) {
-                if (row.resolution == height && exact == null) exact = row;
-                else if (row.resolution < height && (below == null || row.resolution > below.resolution)) below = row;
-                else if (row.resolution > height && (above == null || row.resolution < above.resolution)) above = row;
+                if (row.resolution == height) exact = better(exact, row);
+                else if (row.resolution < height) {
+                    if (below == null || row.resolution > below.resolution) below = row;
+                    else if (row.resolution == below.resolution) below = better(below, row);
+                } else if (above == null || row.resolution < above.resolution) above = row;
+                else if (row.resolution == above.resolution) above = better(above, row);
             }
             best = exact != null ? exact : below != null ? below : above;
         } else {
             for (Row row : candidates) {
                 if (row.resolution > 1080) continue;
                 if (best == null || row.resolution > best.resolution) best = row;
+                else if (row.resolution == best.resolution) best = better(best, row);
             }
         }
         return best;
+    }
+
+    /** Same height and both usable? Take the one whose size is known. */
+    private static Row better(Row incumbent, Row candidate) {
+        if (incumbent == null) return candidate;
+        if (incumbent.size > 1) return incumbent;
+        return candidate.size > 1 ? candidate : incumbent;
     }
 
     /** The list for one coordinate, from an answer we already have. */
@@ -528,39 +539,82 @@ final class DownloadResourceDoor {
         java.util.Map<String, java.util.List<Row>> byCoordinate =
                 new java.util.LinkedHashMap<String, java.util.List<Row>>();
         for (int i = 0; i < list.length(); i++) {
-            org.json.JSONObject item = list.optJSONObject(i);
-            if (item == null) continue;
-            String link = item.optString("resourceLink", "");
-            if (link.isEmpty() || DashServer.isPlaceholderUrl(link)) continue;
-            int resolution = item.optInt("resolution", 0);
-            long size = item.optLong("size", 0);
-            if (resolution <= 0 || size <= 1) continue;
-            int rowSe = item.optInt("se", 0);
-            int rowEp = item.optInt("ep", 0);
-            String key = subjectId + ":" + rowSe + ":" + rowEp;
-            java.util.List<Row> bucket = byCoordinate.get(key);
-            if (bucket == null) {
-                bucket = new java.util.ArrayList<Row>();
-                byCoordinate.put(key, bucket);
-            }
-            bucket.add(new Row(item.optString("resourceId", ""), link, resolution, size,
-                    item.optInt("episode", 0), item.optInt("linkType", 0), rowSe, rowEp));
+            collectRows(subjectId, list.optJSONObject(i), 0, 0, byCoordinate);
         }
         int learned = 0;
         long now = System.currentTimeMillis();
+        StringBuilder brief = new StringBuilder();
         for (java.util.Map.Entry<String, java.util.List<Row>> entry : byCoordinate.entrySet()) {
             java.util.List<Row> merged = merge(existing(entry.getKey()), entry.getValue());
             CACHE.put(entry.getKey(), new CachedRows(merged, now));
             learned += entry.getValue().size();
+            for (Row row : entry.getValue()) {
+                if (brief.length() > 0) brief.append(", ");
+                brief.append(row.brief());
+            }
         }
         if (learned > 0) {
             try {
                 DashServer.logI("DashServer routeF learned " + learned + " row(s) from the sheet for "
-                        + subjectId);
+                        + subjectId + ": " + brief);
             } catch (Throwable ignored) {
             }
         }
         return learned;
+    }
+
+    /**
+     * One sheet row, or the quality chips underneath it.
+     *
+     * A row in a download list is sometimes a container: `resolutions` / `resolutionList` hold the
+     * per-quality children, each with its own resourceLink and size, while the container itself
+     * carries neither. Reading only the top level is why the fix11 build learned nothing at all
+     * from the sheet (`routed 8 items`, no learned line) - the eight items were containers.
+     */
+    private static void collectRows(String subjectId, org.json.JSONObject item, int parentRes,
+                                    int parentEp, java.util.Map<String, java.util.List<Row>> into) {
+        if (item == null) return;
+        org.json.JSONArray kids = null;
+        for (String name : new String[]{"resolutions", "resolutionList", "items", "list"}) {
+            org.json.JSONArray candidate = item.optJSONArray(name);
+            if (candidate != null) { kids = candidate; break; }
+        }
+        if (kids != null) {
+            for (int i = 0; i < kids.length(); i++) {
+                collectRows(subjectId, kids.optJSONObject(i), item.optInt("resolution", parentRes),
+                        item.optInt("ep", parentEp), into);
+            }
+        }
+        String link = "";
+        for (String name : new String[]{"downloadUrl", "resourceLink", "url"}) {
+            String value = item.optString(name, "");
+            if (value.isEmpty() || DashServer.isPlaceholderUrl(value) || looksLikeAnImage(value)) continue;
+            link = value;
+            break;
+        }
+        if (link.isEmpty()) return;
+        int resolution = item.optInt("resolution", parentRes);
+        if (resolution <= 0) return;
+        int rowSe = item.optInt("se", 0);
+        int rowEp = item.optInt("ep", parentEp);
+        long size = item.optLong("size", 0);
+        String key = subjectId + ":" + rowSe + ":" + rowEp;
+        java.util.List<Row> bucket = into.get(key);
+        if (bucket == null) {
+            bucket = new java.util.ArrayList<Row>();
+            into.put(key, bucket);
+        }
+        bucket.add(new Row(item.optString("resourceId", ""), link, resolution, size,
+                item.optInt("episode", 0), item.optInt("linkType", 0), rowSe, rowEp));
+    }
+
+    /** A poster is not a film: the bean carries a cover whose `url` is a jpg. */
+    static boolean looksLikeAnImage(String url) {
+        String lower = url.toLowerCase(java.util.Locale.ROOT);
+        int query = lower.indexOf('?');
+        if (query >= 0) lower = lower.substring(0, query);
+        return lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png")
+                || lower.endsWith(".webp") || lower.endsWith(".gif");
     }
 
     private static java.util.List<Row> existing(String key) {

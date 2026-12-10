@@ -572,6 +572,10 @@ public final class AppPatch {
                     && !HistoryMatcherRequests.isMetadata(req)) {
                 routed += probeMissingResourceListSizes(data, subjectId, quality);
                 if (AlternateSubjectLinker.networkEnabled()) {
+                    // Also for a downloads-page refresh, not just the sheet: that is exactly where
+                    // a failed task is retried from (Land Shark, 2026-12-10 10:38-10:46), and a
+                    // row still showing a notice clip there has no other door. The linker caches
+                    // hits and misses for six minutes, so a refresh does not re-ask every time.
                     routed += routeThroughAlternateSubject(data, subjectId, season, episode, quality);
                 }
             }

@@ -289,6 +289,48 @@ public class DownloadResourceDoorTest {
         DownloadResourceDoor.clearCache();
     }
 
+    /** Quality chips live under a container row; reading only the top level learned nothing. */
+    /** A cover url is in the same bean; it is not a row. */
+    @Test
+    public void aPosterIsNotARow() throws Exception {
+        DownloadResourceDoor.clearCache();
+        org.json.JSONArray list = new org.json.JSONArray(
+                "[{\"resolution\":1080,\"size\":99,\"url\":\"https://bcdn/cover.jpg\"},"
+                + "{\"resolution\":1080,\"size\":1000156881,\"resourceLink\":\"https://bcdn/x/1080.mp4?s=2\"}]");
+        assertEquals(1, DownloadResourceDoor.observe("89", list));
+        assertTrue(DownloadResourceDoor.looksLikeAnImage("https://bcdn/cover.jpg?x=1"));
+        DownloadResourceDoor.clearCache();
+    }
+
+    @Test
+    public void qualityChipsUnderAContainerAreLearned() throws Exception {
+        DownloadResourceDoor.clearCache();
+        org.json.JSONArray list = new org.json.JSONArray(
+                "[{\"resolution\":0,\"se\":0,\"ep\":0,\"resolutions\":["
+                + "{\"resolution\":480,\"size\":254468988,\"resourceLink\":\"https://bcdn/x/480.mp4?s=1\"},"
+                + "{\"resolution\":1080,\"size\":1000156881,\"resourceLink\":\"https://bcdn/x/1080.mp4?s=2\"}]}]");
+        assertEquals(2, DownloadResourceDoor.observe("88", list));
+        DownloadResourceDoor.Transport dead = new DownloadResourceDoor.Transport() {
+            @Override public String get(String pathAndQuery) { throw new IllegalStateException("no network"); }
+            @Override public String post(String path, String jsonBody) { throw new IllegalStateException("no network"); }
+        };
+        DownloadResourceDoor.Row best = DownloadResourceDoor.resolve(dead, "88", 0, 0, 1080);
+        assertNotNull(best);
+        assertEquals(1000156881L, best.size);
+        assertTrue(best.url.endsWith("1080.mp4?s=2"));
+        DownloadResourceDoor.clearCache();
+    }
+
+    /** A chip with no size still describes a file; the sized row of the same height wins. */
+    @Test
+    public void aSizedRowBeatsAnUnsizedOneAtTheSameHeight() {
+        String body = "{\"data\":{\"list\":["
+                + "{\"se\":0,\"ep\":0,\"resolution\":720,\"size\":0,\"resourceLink\":\"https://bcdn/a/720.mp4?s=1\"},"
+                + "{\"se\":0,\"ep\":0,\"resolution\":720,\"size\":633638194,\"resourceLink\":\"https://bcdn/a/720b.mp4?s=2\"}]}}";
+        DownloadResourceDoor.Row row = DownloadResourceDoor.resolveFrom(body, 0, 0, 720);
+        assertEquals(633638194L, row.size);
+    }
+
     @Test
     public void mergingPrefersTheNewestCopyOfARow() {
         DownloadResourceDoor.Row oldRow = new DownloadResourceDoor.Row("r", "https://x/a.mp4?s=1", 360, 10, 0, 2, 0, 0);

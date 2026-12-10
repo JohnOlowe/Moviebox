@@ -384,43 +384,74 @@ public final class DashServer {
     private static Response serveRouteF(Interceptor.Chain chain, Request req, String subjectId,
                                         int se, int ep, int res, String rangeHeader, boolean isHead) {
         if (chain == null) return null;
+        String key = subjectId + ":" + se + ":" + ep;
         DownloadResourceDoor.Row row;
         try {
             row = DownloadResourceDoor.resolve(subjectId, se, ep, res);
         } catch (Throwable unavailable) {
-            return null;
+            row = null;
         }
-        if (row == null) {
-            String key = subjectId + ":" + se + ":" + ep + ":" + res;
-            if (ROUTE_F_ANNOUNCED.add("none:" + key)) {
-                logI("DashServer routeF nothing for " + key
-                        + " (no row: the sheet's own answer is the only source for this one)");
-            }
-            return null;
+        if (row != null) {
+            Response served = serveUrl(chain, req, row.url, row.size, rangeHeader, isHead,
+                    "DashServer serving " + key + " from Route F: " + row.describe()
+                            + " (asked " + (res > 0 ? res + "p" : "no height") + ")", key);
+            if (served != null) return served;
         }
-        long total = row.size;
-        if (total <= 1) total = probeOriginSizeViaChain(chain, row.url, 0);
+        // The list has nothing for this coordinate (Land Shark: 0 rows in all three shapes), so
+        // ask the two other doors that name a real file for a subject: its own detail's
+        // resourceDetectors, and the same-title subject that owns files. That path already exists
+        // for the download sheet; here it is used for the bytes themselves.
+        AlternateSubjectLinker.Link alternate = null;
+        try {
+            alternate = AlternateSubjectLinker.resolve(subjectId, se, ep, res);
+        } catch (Throwable ignored) {
+            alternate = null;
+        }
+        if (alternate != null && alternate.usable()) {
+            Response served = serveUrl(chain, req, alternate.origin, alternate.size, rangeHeader,
+                    isHead, "DashServer serving " + key + " from " + alternate.how + ": "
+                            + alternate.resolution + "p " + alternate.size + "B", key);
+            if (served != null) return served;
+        }
+        String missing = key + ":" + res;
+        if (ROUTE_F_ANNOUNCED.add("none:" + missing)) {
+            logI("DashServer routeF nothing for " + missing
+                    + (row == null && alternate == null
+                        ? " (no row in the list, no detector, no twin: this title has no source we can see)"
+                        : " (a row was found but it did not serve bytes)"));
+        }
+        return null;
+    }
+
+    /**
+     * Answer one range from a plain URL.
+     *
+     * The length comes from whatever named the URL (a list row's size, or a detector's), so the
+     * answer is complete without a probe; the range is forwarded as the client asked for it, and
+     * the answer is only passed on when its Content-Range and length actually match - a 200 that
+     * ignores Range is not an acceptable substitute for the middle of a film.
+     */
+    private static Response serveUrl(Interceptor.Chain chain, Request req, String url, long total,
+                                     String rangeHeader, boolean isHead, String announce,
+                                     String announceKey) {
+        if (url == null || url.isEmpty()) return null;
+        if (total <= 1) total = probeOriginSizeViaChain(chain, url, 0);
         if (total <= 1) return null;
         if (isHead) return createEmptyResponse(req, 200, "OK", total);
         HttpByteRange wanted = HttpByteRange.parse(rangeHeader, total, false);
         if (wanted == null) return unsatisfied(req, total);
-        Request.Builder forward = new Request.Builder().url(row.url)
+        Request.Builder forward = new Request.Builder().url(url)
                 .header("Accept-Encoding", "identity")
                 .header("Range", rangeHeader != null ? rangeHeader : "bytes=0-" + (total - 1));
         Response response = null;
         try {
             response = chain.proceed(forward.build());
             if (validOriginResponse(response, wanted)) {
-                String key = subjectId + ":" + se + ":" + ep;
-                if (ROUTE_F_ANNOUNCED.add(key)) {
-                    logI("DashServer serving " + key + " from Route F: " + row.describe()
-                            + " (asked " + (res > 0 ? res + "p" : "no height") + ")");
-                }
+                if (ROUTE_F_ANNOUNCED.add(announceKey)) logI(announce);
                 return response.newBuilder().request(req).build();
             }
         } catch (Throwable failed) {
-            logI("DashServer routeF range failed for " + subjectId + ":" + se + ":" + ep
-                    + " (" + failed + ")");
+            logI("DashServer range failed for " + announceKey + ": " + failed);
         }
         if (response != null) response.close();
         return null;
