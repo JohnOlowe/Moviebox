@@ -205,3 +205,34 @@ So the fourth door is not a probe any more: `DashServer.serveRouteF()` answers t
 ranged requests from that URL, choosing the row that matches the requested height (exact, else
 the best below, else the nearest above; no height at all stops at 1080p). The list is cached per
 `subjectId:se:ep` for 15 minutes so a 50-range download costs one list call, not fifty.
+
+## 8b. The size and quality the sheet prints is the size and quality that arrives (fix10)
+
+fix9 proved bytes can be served from route F's row. The log for fix9 shows the download moving
+(16 MB, then 84 MB) with three defects around it, all of them the same defect:
+
+| symptom in the fix9 log | cause |
+| --- | --- |
+| `size=1000156881` in the URL, 254,468,988 B served | `DashServer.knownLength` knew only DASH sessions; the DASH path had substituted 360p for 1080p |
+| series 1x12 asked, the list answered `episode:101` | `DownloadResourceDoor.pick` chose by height only; a series list is one row **per episode** |
+| `res=720&size=0`, `0B` on the sheet | same as the first: no session, so no length - even though the list carried a per-episode `size` |
+| 1080p chip that resolves to a 360p file | the popup offered the manifest's ladder, not the list's qualities |
+
+What changed:
+
+- `Row` carries `se`/`ep`; `pick(rows, se, ep, height)` filters by coordinate first. An episode
+  with no matching row yields **null** (the caller falls back), never another episode's file.
+  Movies (`se=0,ep=0`) still accept rows that carry no coordinate.
+- `DashServer.knownLength` and `probeExactLength` ask the list (`DownloadResourceDoor.knownSize`)
+  when no session exists: the sheet's number is the served row's `size`.
+- `interceptDirect` remembers what `getOrOpen` actually served (`SERVED_HEIGHTS`); if that is
+  below the requested height and the list carries the requested height, the list's row is served
+  instead (`serveRouteFWhenTaller`). One decision per coordinate (`ROUTE_F_CHOSEN`) so ranges
+  never mix sources.
+- `DownloadResourceMetadata.pruneUnservable` drops popup rows whose `(se,ep)` is in the list
+  without that resolution. A coordinate the fetched page does not cover is never pruned.
+- New log line, one per coordinate: `DashServer routeF rows 360p …B, 480p …B, …`.
+
+Open: whether the 5 rows for `8897005422016611368` include a real 1080p row is not yet known -
+only the 360p row has been logged. The `routeF rows` line settles it in the next log, and if the
+tall rows exist, fix10's preference rule serves them.
