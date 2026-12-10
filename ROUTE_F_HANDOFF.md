@@ -1,38 +1,41 @@
-# Route F handoff - fix14
+# Route F handoff - fix15
 
-APK: `/home/user/MovieBox-debug-fix14.apk` - 60,067,496 B,
-sha256 `f8db8a1f24a38a86b8946d50bfb5bad282873841c24b319e82e5e5da0eeabbbc`
-Source: `3316b39` (on `fb9c81f`), published as `origin/check` `bd518ac`.
-Tests: 230 green.
+APK: `/home/user/MovieBox-debug-fix15.apk` - 60,067,498 B,
+sha256 `88ae006b084d977bf4a1bd51ecdc68a2074a18cc3744ae947aa1ca7d89f36231`
+Source: `9fe7b37` (on `0088c05`), published as `origin/check` `13b6cae`.
+Tests: 232 green.
 
-## What log10 settled
+## The answer was in the official app's own log
 
-- `resolution=1080 -> 2 rows` - the per-chip query is **not** a filter; San Andreas still has two
-  rows at every height tried (720, 1080, 2160).
-- The app's own parameters, now printed: `resource list <sid> [resolution=720 all=0 perPage=20
-  page=1 se=0 epFrom=0 epTo=0]` for a movie, `se=1 epFrom=1 epTo=1` for a series.
-- `learned links: 0 link(s) in 400 file(s)` - the app's storage holds no plain URLs.
-- Land Shark: `routeF nothing … (no row in the list, no detector, no twin)`, still.
+`github.com/JohnOlowe/BuildTools` holds the official APK **and** `2026-12-09.log` - the log of the
+run that downloaded San Andreas at 1080p and LandShark. The San Andreas part reads:
 
-## fix14
+```
+16:37:01  resource/v2?subjectId=8897005422016611368&page=1&perPage=20&all=0&startPosition=1
+                    &endPosition=1&pagerMode=0&resolution=0&se=1&epFrom=1&epTo=1&isVip=true
+16:37:04  MB_download: subjectId = 8897005422016611368, resourceId = 3343204751356970288,
+                      name = 1080P San Andreas
+16:37:05  DownloadTask fetching bcdn.hakunaymatata.com/resource/h265/5f786035128b8d99dd81fd616e649013.mp4
+```
 
-1. **In-app capture.** `capture path …` for every `/wefeed-mobile-bff/` endpoint the app calls
-   (deduplicated, with the meaningful query parameters), and `capture body …` for `/resource`,
-   `/play-info`, `/get`, `/season-info` - 3 each, 2400 chars, noise parameters dropped.
-2. **Its own call shape.** First query is now exactly the working app's: `all=0&perPage=20`.
-3. **Harvester widened** to 1200 files / 32 MB, and it says plainly when it finds nothing.
+`3343204751356970288` is the 1080p row, and that URL is the 1,000,156,881-byte file verified by hand.
+**The only parameter this build differed on was `se`**: we sent `se=0&epFrom=0&epTo=0` for a movie
+because a movie has no season; the app sends `se=1&epFrom=1&epTo=1` for everything, and gets the
+full ladder. Same host, same path, same `all`/`pagerMode`/`resolution`/`isVip`.
 
-## Watching traffic from a PC (works without root)
+## fix15
 
-This build is debuggable and its `network_security_config.xml` has
-`<debug-overrides><trust-anchors><certificates src="user"/></trust-anchors></debug-overrides>`, so a
-user CA is trusted: mitmproxy on a PC, Wi-Fi proxy to it, install its CA from `http://mitm.it` in
-Settings → Security → Install a certificate → CA certificate. Full details in `ROUTES.md` §12.
+- `resourceQuery()` clamps a movie to `se=1, epFrom=epTo=1`, and accepts `pagerMode`/`endPosition`.
+- Shape 1 is the app's exact call; shape 2 is the series episode window (`pagerMode=1`,
+  `endPosition=<ep>`) that the log shows for episode 12 at 720p; shape 3 is `all=1&perPage=50`.
+- Two tests pin both query strings to the log.
+- User CAs are trusted in the base config now, so mitmproxy works regardless of the debuggable flag.
 
 ## What the next log should show
 
-- The `capture path` inventory - the complete list of endpoints the app talks to.
-- `capture body …` for the download list and play-info - the raw answers, before any rewriting.
-- `DashServer routeF list <sid>:<se>:<ep>: all=0/perPage=20 -> N rows`.
+- `DashServer routeF list <sid>:0:0: all=0/perPage=20 -> 5 rows` (instead of 2), and the
+  `routeF rows …` line naming 1080p with its size.
+- `DashServer serving <key> from Route F: 1080p 1000156881B …`.
+- For Land Shark: either rows at last, or the same verdict line.
 
 Save the dump as `uploads/current_build_logs-11.txt`.

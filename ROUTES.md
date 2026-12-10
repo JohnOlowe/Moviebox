@@ -438,3 +438,53 @@ dropped.
 | Does `resolution=<chip>` filter the list? | No. `resolution=1080 -> 2 rows`, the same two rows as `resolution=0`. |
 | What does the app itself send? | `resolution=<chip> all=0 perPage=20 page=1 se=0 epFrom=0 epTo=0` for a movie, `se=1 epFrom=1 epTo=1` for a series. fix14 copies this shape first. |
 | Is the app's own storage a link store? | Not in plain text: `learned links: 0 link(s) in 400 file(s)`. Now 1200 files up to 32 MB, and it says so when empty. |
+
+## 13. The official app's own log names the bug (fix15)
+
+Source: `github.com/JohnOlowe/BuildTools` → `2026-12-09.log` (the official app, versionCode 50020137)
+and the official APK in the same repo. The log records the San Andreas 1080P download end to end.
+
+### What the working app does (log lines, paraphrased)
+
+```
+16:36:55  resource/v2?subjectId=8897005422016611368&page=1&perPage=10&all=0&startPosition=1
+                    &endPosition=1&pagerMode=0&resolution=0&se=1&epFrom=1&epTo=1&isVip=true
+16:37:01  MB_DownloadRes: initGetPositions resolution:1080
+16:37:01  resource/v2?subjectId=8897005422016611368&page=1&perPage=20&all=0&startPosition=1
+                    &endPosition=1&pagerMode=0&resolution=0&se=1&epFrom=1&epTo=1&isVip=true
+16:37:04  MB_download: subjectId = 8897005422016611368, resourceId = 3343204751356970288,
+                      name = 1080P San Andreas
+16:37:05  threads fetching https://bcdn.hakunaymatata.com/resource/h265/
+                      5f786035128b8d99dd81fd616e649013.mp4?sign=d5f99303…&t=1796828758
+```
+
+That URL is the file this build fetched by hand: `bytes 0-0/1000156881`,
+`filename=San Andreas-1080P.mp4`. So the 1080p row was inside the single list answer the app got.
+
+### The only difference
+
+| | this build (before fix15) | the official app |
+| --- | --- | --- |
+| `se` / `epFrom` / `epTo` for a movie | `0 / 0 / 0` | `1 / 1 / 1` |
+| `perPage` | 10, then 20 | 20 |
+| answer | 2 rows (360p, 480p) | includes the 1080p row |
+
+Everything else - host, path, `all`, `startPosition`, `pagerMode`, `resolution`, `isVip` - was
+already identical. A movie has no season, so this build "correctly" sent `se=0`; the server does
+not agree, and answers a thinner list.
+
+### For a series the app windows by episode
+
+```
+resource/v2?…&page=1&perPage=20&all=0&startPosition=1&endPosition=12&pagerMode=1
+           &resolution=720&se=1&epFrom=1&epTo=1&isVip=true
+```
+
+### fix15
+
+- `resourceQuery()` clamps a movie to `se=1, epFrom=epTo=1` and takes `pagerMode`/`endPosition`.
+- First shape = the app's exact call; second = the episode window (`pagerMode=1`, `endPosition=ep`);
+  third = `all=1&perPage=50`.
+- Two tests pin both strings to what the official log shows.
+- `network_security_config` trusts user CAs in the base config too, so proxying no longer depends
+  on the debuggable flag.
