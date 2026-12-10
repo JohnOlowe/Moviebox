@@ -552,3 +552,26 @@ from a refusal.
 Also from this log: **824,720 B is not a size.** Two different films, two different qualities, one
 number - the notice clip in `/other/2026/10/10/80da…mp4`. A row that claims it is treated as
 unsized and gets a real DASH measurement before the sheet is allowed to show it.
+
+## 16. The account is part of the request
+
+The owner's note, 2026-12-10: the VIP on the reference app is **time-limited** - that is exactly why
+it can be used as a reference right now. It is not a permanent property of the build.
+
+What follows from that:
+
+- The reference log's `MemberInfo(isActive=true, memberType=2, expiryDate=12/12/2026)` is the reason
+  its `/resource/v2` calls return the sponsored rows: 1,760,119,334 B Land Shark, 1,533,198,496 B
+  Secret Circle 1x22, 1,060,082,745 B One Night Only.
+- A free account on the same endpoint gets the user-uploaded rows instead: `requireMemberType:0`,
+  the 824,720-byte notice clip, two qualities at most (Frozen 480+2160, Cheaper by the Dozen
+  480+1080, both in the 12:43 log).
+- Therefore `isVip=true` hardcoded into every call is a lie the moment the membership lapses, and a
+  server may answer a lie with `{"code":0,"list":[]}` - which a row-count-only log cannot tell
+  apart from "no source".
+
+fix19 reads the membership off the app's own `user-api/profile/v2` (and any `vip/*` answer), logs
+it once as `DashServer membership: memberType=.. isActive=.. expiry=.. -> list calls will send
+isVip=..`, and sends the truth. Until the app has said anything, it keeps sending `true`, which is
+what the reference app sends. When an answer is thin, the door asks once with the flag flipped, so
+an entitlement mistake shows up in the log as `v2 flipped vip [code=0 list=N]` instead of hiding.

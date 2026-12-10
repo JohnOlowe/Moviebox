@@ -81,6 +81,13 @@ final class DownloadResourceDoor {
                 + "&se=" + querySe + "&epFrom=1&epTo=1";
     }
 
+    /** The same call with the VIP flag set to the opposite of what the account claims to be. */
+    static String withVip(String query, boolean vip) {
+        if (query == null) return null;
+        int at = query.lastIndexOf("&isVip=");
+        return at < 0 ? query + "&isVip=" + vip : query.substring(0, at) + "&isVip=" + vip;
+    }
+
     /** The same /v2 call with the VIP flag removed, to see whether the flag is what empties it. */
     static String withoutVip(String query) {
         if (query == null) return null;
@@ -137,7 +144,7 @@ final class DownloadResourceDoor {
                 + "&resolution=" + resolution
                 + "&se=" + querySe
                 + "&epFrom=1&epTo=1"
-                + "&isVip=true";
+                + "&isVip=" + VipState.isVip();
     }
 
     /**
@@ -515,6 +522,12 @@ final class DownloadResourceDoor {
                 rows = rows(bodyOf(second));
                 note += ", v2 [" + answerNote(second) + "]";
             }
+            if (rows.isEmpty()) {
+                String flipped = transport.get(PATH_V2 + "?"
+                        + withVip(resourceQuery(subjectId, height, se, ep, 0, 1, 0, 1), !VipState.isVip()));
+                rows = rows(bodyOf(flipped));
+                note += ", v2 flipped vip [" + answerNote(flipped) + "]";
+            }
         } catch (Throwable t) {
             rows = java.util.Collections.emptyList();
         }
@@ -633,7 +646,7 @@ final class DownloadResourceDoor {
                     ? resourceQueryV1(subjectId, 0, se, ep, knobs[i][1], knobs[i][2])
                     : resourceQuery(subjectId, 0, se, ep, knobs[i][1], knobs[i][2],
                             knobs[i][3], knobs[i][4]);
-            if (endpoint == 2) query = withoutVip(query);
+            if (endpoint == 2) query = withVip(query, !VipState.isVip());
             String path = endpoint == 1 ? PATH_V1 : PATH_V2;
             String answer = null;
             java.util.List<Row> got;
@@ -649,6 +662,7 @@ final class DownloadResourceDoor {
                     + (got.isEmpty() ? " [" + answerNote(answer) + "]" : "");
             if (got.size() > best.size()) best = got;
         }
+        if (best.isEmpty()) shapes += " (" + VipState.describe() + ")";
         logShapes(subjectId + ":" + se + ":" + ep, shapes, best.size());
         return best;
     }

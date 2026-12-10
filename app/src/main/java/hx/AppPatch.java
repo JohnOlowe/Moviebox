@@ -393,6 +393,23 @@ public final class AppPatch {
                         .body(ResponseBody.create(ct, filteredOp != null ? filteredOp : rawOp))
                         .build();
             }
+            // The app's own membership answer, read on the way past: it decides the isVip flag on
+            // every list call we make, and a log that cannot say "this account is free" cannot
+            // explain a thin catalogue either.
+            if (VipState.isMembershipPath(path)) {
+                Response vResp = chain.proceed(req);
+                ResponseBody vBody = vResp.body();
+                if (vBody == null) return vResp;
+                MediaType vType = vBody.contentType();
+                String vRaw = vBody.string();
+                try {
+                    VipState.observeBody(path, vRaw);
+                } catch (Throwable ignored) {}
+                return vResp.newBuilder()
+                        .removeHeader("Content-Length")
+                        .body(ResponseBody.create(vType, vRaw))
+                        .build();
+            }
             boolean isPlayInfo = path.contains("/subject-api/play-info");
             boolean isResource = !isPlayInfo && path.contains("/subject-api/resource");
             boolean isSearch = !isPlayInfo && !isResource
