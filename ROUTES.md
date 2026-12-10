@@ -331,3 +331,53 @@ Changes:
 
 Next log to read: `current_build_logs-9.txt`. Look for `routeF learned … 1080p`, `routeF keeps`,
 `serving … from Route F: 1080p`, and for Land Shark `serving … from twin` or the verdict line.
+
+## 11. Borrowing the official app: its query, its stored answers, its accounting (fix13)
+
+The 11:05 log put the chips back (`routeF keeps 3 chip(s) the list omits … : 720p, 1080p, 2160p`)
+and still served the 480p row for a 1080p request, because the list for that subject carries two
+rows. The next question is what the official app has that this build does not. Three things:
+
+### 1. Its query
+
+We always sent `resolution=0`. The app sends the same call once per quality chip, with
+`resolution=<chip>`. `fetchForHeight` now does the same, once per coordinate and height per
+process, merges the answer and picks again:
+
+```
+DashServer routeF list <sid>:<se>:<ep>: resolution=1080 -> N rows (the list does not have that height)
+```
+
+Every intercepted resource call also prints the app's own parameters, so the next log is a
+specification rather than a guess:
+
+```
+resource list <sid> [resolution=1080 all=0 perPage=10 se=1 ep=1] : routed 8 items
+```
+
+### 2. Its stored answers
+
+Our code runs inside the app with its UID. The OkHttp cache entry for a `/resource/v2` answer, a
+downloader row for a finished task, a prefs blob - all are readable files. `LearnedLinks` reads a
+few hundred of them once on a daemon thread and keeps signed mp4 links with the height they name
+(`"resolution":1080`, `-1080P.mp4`) and the subjectId stored beside them. A link is only offered
+for the subject it was stored with: wrong film, right name is the failure this project keeps
+paying for. It is the last door in the byte path:
+
+```
+DashServer serving <key> from storage: … link the app received earlier
+DashServer learned links: N link(s) in M file(s)
+```
+
+### 3. Its accounting
+
+`qualityOf()` / `qualityFromJson()` read the quality out of the same bytes as the URL, which is
+what makes a harvested link usable. Several qualities named in one blob tag nothing rather than
+guessing wrong.
+
+### Why not simply run the official app
+
+The patched build is the same package, so installing over the official one keeps its data: every
+link it ever received is still on disk for the harvester. Running the official app *instead* solves
+nothing here - its own list for San Andreas is the same two-row answer this build gets, which is
+why the 1080p file had to be found by hand in the first place.
