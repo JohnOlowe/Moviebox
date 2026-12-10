@@ -135,3 +135,43 @@ coordinates, read `url` out of the response, and hand that straight to DashServe
 *Decided by:* one captured response body, or one log line if the body is not logged. Until
 then the captured URLs above are already enough to fetch every one of those five titles by
 hand, which is the acceptance test for this route.
+
+## 8. The exact contract for route F, recovered from the app's own code
+
+The old APK's `classes8.dex` is still readable (the *new* build ships one packed dex, so this
+only works on `MovieBox_signed2.apk`). Decompiled with jadx it hands over the two calls the
+official app makes before it downloads anything:
+
+**1. the list** — `qy.a.g`, a Retrofit `GET`:
+
+```
+/wefeed-mobile-bff/subject-api/resource/v2?subjectId=<id>&page=1&perPage=10&all=0
+    &startPosition=1&endPosition=1&pagerMode=0&resolution=0&se=1&epFrom=1&epTo=1&isVip=true
+```
+
+taken verbatim from the phone's log (`MB_HttpTag`, 43 calls, all 200). Note three things our
+client gets wrong today: **`/v2`** (we call `/subject-api/resource`), `resolution=0` rather
+than a real height, and `isVip=true`. Returns `BaseDto<DownloadListBean>` (items, resolution
+list, sizes).
+
+**2. the claim** — `qy.a.d`, a Retrofit `POST`:
+
+```
+POST /wefeed-mobile-bff/subject-api/start-download-resource
+body: {"items":[{"subjectId":"<id>","resourceId":"<id>","episode":<int>}]}
+   -> BaseDto<StartResponseBean>   (one field: nextDlType)
+```
+
+`StartRequestBean` is exactly `{items: List<StartlDownloadBean>}`, and `StartlDownloadBean` is
+exactly `{subjectId, resourceId, episode}` — three fields, no more. The app calls it from
+`StartDownloadHelper` immediately before `DownloadTaskImpl 新任务`, and only then does the
+range download start.
+
+So the likely shape of the gate is: `/resource/v2` hands out the real `bcdn…` URL, and
+`start-download-resource` is the entitlement claim that goes with it. Our client does neither
+— it reads play-info, which is the path the gate replaces with a notice.
+
+**Next build:** call `/resource/v2` with the exact query above (as a fourth route after the
+existing doors), log `status -> host` and whether the returned URL is a `bcdn…/resource/…mp4`
+or a notice, then POST the claim with the three-field body and log its status. One log line
+decides whether v2 alone is enough or the claim is what unlocks it.
