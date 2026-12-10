@@ -631,6 +631,27 @@ public final class CloudFrontPlayInfoClient {
         return AppPatch.buildCleanClientInfo(null, null);
     }
 
+    /**
+     * The identity the backend judges every answer by, for the log.
+     *
+     * A non-official `X-Client-Build`, or a missing `gaid`, gets the account tainted and every
+     * resource row replaced with the 824,720-byte notice clip - which looks exactly like "this
+     * title has no source" from the outside. Printing it once turns that into a fact.
+     */
+    public static String identitySummary() {
+        try {
+            String info = getClientInfo();
+            if (info == null || info.isEmpty()) return "client info unavailable";
+            boolean gaid = info.contains("\"gaid\"") && !info.contains("\"gaid\":\"\"");
+            boolean pkg = info.contains("com.community.oneroom");
+            return "X-Client-Build=" + CLIENT_BUILD + " gaid=" + (gaid ? "present" : "MISSING")
+                    + " package=" + (pkg ? "com.community.oneroom" : "WRONG")
+                    + " version=" + CLIENT_VERSION_NAME;
+        } catch (Throwable t) {
+            return "client info unreadable";
+        }
+    }
+
     private static String getClientInfo() {
         String info = cachedClientInfo;
         if (info != null) return info;

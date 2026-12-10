@@ -336,9 +336,17 @@ final class DownloadResourceDoor {
         final int linkType;
         final int se;
         final int ep;
+        /** `requireMemberType`: 0 is a free, user-uploaded row; above 0 needs a paid member. */
+        final int requireMemberType;
+        final String uploadBy;
 
         Row(String resourceId, String url, int resolution, long size, int episode, int linkType,
             int se, int ep) {
+            this(resourceId, url, resolution, size, episode, linkType, se, ep, 0, "");
+        }
+
+        Row(String resourceId, String url, int resolution, long size, int episode, int linkType,
+            int se, int ep, int requireMemberType, String uploadBy) {
             this.resourceId = resourceId;
             this.url = url;
             this.resolution = resolution;
@@ -347,6 +355,18 @@ final class DownloadResourceDoor {
             this.linkType = linkType;
             this.se = se;
             this.ep = ep;
+            this.requireMemberType = requireMemberType;
+            this.uploadBy = uploadBy == null ? "" : uploadBy;
+        }
+
+        /** A row the server will serve to this account, whatever its tier. */
+        boolean free() {
+            return requireMemberType <= 0;
+        }
+
+        /** The anti-mod notice clip, standing in for a file that was withheld. */
+        boolean poisoned() {
+            return size == PLACEHOLDER_BYTES || looksLikeNotice(url);
         }
 
         /** True when this row is the episode the caller asked for, or a movie when neither side is. */
@@ -362,7 +382,10 @@ final class DownloadResourceDoor {
 
         /** Short form for the "here is everything the catalogue offered" line. */
         String brief() {
-            return (se > 0 || ep > 0 ? "s" + se + "e" + ep + " " : "") + resolution + "p " + size + "B";
+            return (se > 0 || ep > 0 ? "s" + se + "e" + ep + " " : "") + resolution + "p "
+                    + (poisoned() ? "poisoned" : size + "B")
+                    + (free() ? "" : " vip" + requireMemberType)
+                    + (uploadBy.isEmpty() ? "" : " by " + uploadBy);
         }
     }
 
@@ -394,7 +417,9 @@ final class DownloadResourceDoor {
                             asInt(firstNumberAfter(object, "episode")),
                             asInt(firstNumberAfter(object, "linkType")),
                             asInt(firstNumberAfter(object, "se")),
-                            asInt(firstNumberAfter(object, "ep"))));
+                            asInt(firstNumberAfter(object, "ep")),
+                            asInt(firstNumberAfter(object, "requireMemberType")),
+                            firstStringAfter(object, "uploadBy")));
                 }
                 at = json.indexOf("\"" + key + "\"", at + key.length());
             }
@@ -449,6 +474,19 @@ final class DownloadResourceDoor {
             // guess: no match means the caller falls back to its own path, and the log says so.
             if (matching.isEmpty()) return null;
             candidates = matching;
+        }
+        // A paid row is not an option on a free session, and offering one is how a sheet shows a
+        // 1080p chip whose download can never start. Free rows are what this account can actually
+        // have; the paid ones are only reachable while the membership is active.
+        if (!VipState.isVip()) {
+            java.util.ArrayList<Row> free = new java.util.ArrayList<Row>();
+            for (Row row : candidates) if (row.free() && !row.poisoned()) free.add(row);
+            if (!free.isEmpty()) candidates = free;
+            else {
+                boolean anyFreeAtAll = false;
+                for (Row row : candidates) if (row.free()) anyFreeAtAll = true;
+                if (!anyFreeAtAll) return null;   // everything here needs a member
+            }
         }
         Row best = null;
         if (height > 0) {
@@ -707,11 +745,56 @@ final class DownloadResourceDoor {
         }
         if (best.isEmpty()) shapes += " (" + VipState.describe() + ")";
         logShapes(subjectId + ":" + se + ":" + ep, shapes, best.size());
+        logOffer(subjectId + ":" + se + ":" + ep, best);
+        logIdentityOnce();
         return best;
     }
 
     private static final java.util.Set<String> SHAPES_LOGGED = java.util.Collections.newSetFromMap(
             new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
+
+    /**
+     * What this account can actually get, rather than what the catalogue happens to list.
+     *
+     * One line per coordinate: every row with its height, its real length or `poisoned` when the
+     * anti-mod notice clip is standing in for the file, and `vip<n>` when it needs a paid member.
+     * That is the line that answers "why can they get 1080p and I cannot" without another round of
+     * guessing: a `1080p poisoned` or a `1080p vip2` says which wall was hit.
+     */
+    private static void logOffer(String key, java.util.List<Row> rows) {
+        if (rows == null || rows.isEmpty()) return;
+        StringBuilder line = new StringBuilder("DashServer routeF offer " + key + ":");
+        int poisoned = 0;
+        int paid = 0;
+        for (Row row : rows) {
+            line.append(' ').append(row.brief()).append(';');
+            if (row.poisoned()) poisoned++;
+            if (!row.free()) paid++;
+        }
+        if (poisoned == rows.size()) {
+            line.append(" POISONED: every row is the anti-mod notice clip, so the client identity is")
+                    .append(" suspect rather than the title being unavailable (ACCOUNT_NOTES.md 4)");
+        } else if (paid == rows.size()) {
+            line.append(" all of these need a paid member; this account is ")
+                    .append(VipState.describe());
+        }
+        try {
+            DashServer.logI(line.toString());
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static volatile boolean identityLogged;
+
+    /** Once a process: the identity every list answer is judged by. */
+    private static void logIdentityOnce() {
+        if (identityLogged) return;
+        identityLogged = true;
+        try {
+            DashServer.logI("DashServer identity: " + CloudFrontPlayInfoClient.identitySummary());
+        } catch (Throwable ignored) {
+        }
+    }
 
     private static void logShapes(String key, String shapes, int rows) {
         if (!SHAPES_LOGGED.add(key)) return;

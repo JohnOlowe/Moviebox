@@ -49,3 +49,30 @@ guest is a lie, and the honest answer to a lie is `{"code":0,"list":[]}`.
   build the app around.
 - The durable target is therefore: every title that *does* answer must download, at the qualities
   that answer actually contains, with the sizes the bytes really have.
+
+## "1080p and above after the VIP expires" - what is and is not reachable
+
+Three separate walls, and only one of them is the paywall. They have to be told apart, because two
+of them are ours to fix and one is not.
+
+1. **Entitlement (not ours to fix).** The sponsored rows - the ones whose `requireMemberType` is
+   above 0 - are the server's to give. `/resource/v2?...&isVip=true` returns them only to a session
+   the server itself considers VIP. After 12/12/2026 no client-side change produces them; the check
+   is on the JWT, not on a header we can set. Any build that offers them on a free session is
+   offering a download that cannot start.
+2. **Anti-mod taint (ours to fix, and likely the real problem).** `docs/app_work.txt` records that a
+   non-official `X-Client-Build`, or a `X-Client-Info` without `gaid`, taints the `device_id` and the
+   backend then answers real rows with the 824,720-byte notice clip - on free rows too. That looks
+   identical to a paywall from the outside and is not one. The fix is identity hygiene, and fix21
+   prints the identity once per process so the next log can prove which wall was hit.
+3. **User-uploaded rows (free, and they do carry 1080p and 2160p).** The catalogue's UGC rows are
+   `requireMemberType:0` and their quality is whatever the uploader put up: the 12:43 log has a
+   2160p row for Frozen and a 1080p row for Cheaper by the Dozen, and Land Shark's own 1080p row
+   sits in a `/Search-Youtube/` folder - a re-upload, not a studio master. So "1080p and above" is
+   genuinely obtainable for free wherever an uploader provided it, at whatever bitrate that upload
+   happens to be. What is not obtainable that way is the specific sponsored file the reference app
+   pulled, at its specific size.
+
+Practical consequence, now implemented: on a free session the door offers the free rows, ranks them
+by height, marks `vip<n>` rows it cannot serve, and marks `poisoned` rows whose length is the notice
+clip - so the sheet only advertises what a tap can actually deliver.

@@ -199,6 +199,65 @@ public class DownloadResourceDoorTest {
         assertFalse(DownloadResourceDoor.looksLikeMedia("https://pbcdn.aoneroom.com/a.jpg"));
     }
 
+    /** Rows carry who uploaded them and whether they need a paid member. */
+    @Test
+    public void aRowKnowsItsTierAndItsUploader() {
+        String body = "{\"code\":0,\"data\":{\"list\":[{\"resourceId\":\"r\",\"resolution\":1080,"
+                + "\"size\":1200000000,\"requireMemberType\":2,\"uploadBy\":\"Alice\","
+                + "\"resourceLink\":\"https://bcdn.hakunaymatata.com/resource/h265/aa.mp4?sign=1\"}]}}";
+        DownloadResourceDoor.Row row = DownloadResourceDoor.rows(body).get(0);
+        assertEquals(2, row.requireMemberType);
+        assertEquals("Alice", row.uploadBy);
+        assertFalse(row.free());
+        assertTrue(row.brief(), row.brief().contains("vip2"));
+        assertTrue(row.brief(), row.brief().contains("by Alice"));
+    }
+
+    /** The notice clip is flagged, not reported as a 824,720-byte film. */
+    @Test
+    public void theNoticeClipIsMarkedPoisoned() {
+        String body = "{\"code\":0,\"data\":{\"list\":[{\"resourceId\":\"r\",\"resolution\":1080,"
+                + "\"size\":824720,\"resourceLink\":\"https://macdn.aoneroom.com/other/2026/10/10/80da.mp4\"}]}}";
+        DownloadResourceDoor.Row row = DownloadResourceDoor.rows(body).get(0);
+        assertTrue(row.poisoned());
+        assertTrue(row.brief(), row.brief().contains("poisoned"));
+    }
+
+    /**
+     * On a free session a paid-only row is not an option: the sheet must not offer a 1080p chip
+     * whose download can never start. All the rows here need a member, so nothing is picked.
+     */
+    @Test
+    public void aPaidOnlyRowIsNotOfferedOnAFreeSession() {
+        String body = "{\"code\":0,\"data\":{\"list\":[{\"resourceId\":\"r\",\"resolution\":1080,"
+                + "\"size\":1200000000,\"requireMemberType\":2,"
+                + "\"resourceLink\":\"https://bcdn.hakunaymatata.com/resource/h265/aa.mp4?sign=1\"}]}}";
+        java.util.List<DownloadResourceDoor.Row> rows = DownloadResourceDoor.rows(body);
+        assertNotNull(DownloadResourceDoor.pick(rows, 0, 0, 1080));
+        VipState.resetForTest();
+        VipState.observe(2, Boolean.FALSE, null, "test");
+        assertNull(DownloadResourceDoor.pick(rows, 0, 0, 1080));
+        VipState.resetForTest();
+    }
+
+    /** With both on offer, the free 720p wins over a paid 1080p on a free session. */
+    @Test
+    public void theFreeRowIsPreferredToAPaidOneOnAFreeSession() {
+        String body = "{\"code\":0,\"data\":{\"list\":["
+                + "{\"resourceId\":\"paid\",\"resolution\":1080,\"size\":1200000000,\"requireMemberType\":2,"
+                + "\"resourceLink\":\"https://bcdn.hakunaymatata.com/resource/h265/aa.mp4?sign=1\"},"
+                + "{\"resourceId\":\"free\",\"resolution\":720,\"size\":700000000,\"requireMemberType\":0,"
+                + "\"resourceLink\":\"https://bcdn.hakunaymatata.com/Search-Youtube/bb.mp4?sign=2\"}]}}";
+        java.util.List<DownloadResourceDoor.Row> rows = DownloadResourceDoor.rows(body);
+        VipState.resetForTest();
+        VipState.observe(0, Boolean.FALSE, null, "test");
+        DownloadResourceDoor.Row picked = DownloadResourceDoor.pick(rows, 0, 0, 1080);
+        assertNotNull(picked);
+        assertEquals("free", picked.resourceId);
+        VipState.resetForTest();
+        assertEquals("paid", DownloadResourceDoor.pick(rows, 0, 0, 1080).resourceId);
+    }
+
     @Test
     public void claimBodyCarriesExactlyTheThreeFieldsTheAppSends() {
         assertEquals("{\"items\":[{\"subjectId\":\"7496591575569810240\","
