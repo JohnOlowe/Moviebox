@@ -579,12 +579,33 @@ public final class AppPatch {
                     routed += routeThroughAlternateSubject(data, subjectId, season, episode, quality);
                 }
             }
-            logI("resource list " + subjectId + ": routed " + routed + " items");
+            logI("resource list " + subjectId + asked(req) + ": routed " + routed + " items");
             return routed > 0 ? root.toString() : body;
         } catch (Throwable t) {
             logE("rewriteResourceList failed", t);
             return body;
         }
+    }
+
+    /**
+     * The query the app itself sent, because that is the specification.
+     *
+     * We have been calling /resource/v2 with our own fixed set of parameters (`resolution=0`,
+     * `all=0`, `perPage=10`) and wondering why the answer has two rows. The app sends this call
+     * too - once per quality chip, as it turns out - so its own parameters are the thing to copy.
+     * Printing them costs one short line and turns the next log into an answer.
+     */
+    private static String asked(Request req) {
+        if (req == null) return "";
+        StringBuilder out = new StringBuilder(" [");
+        String[] names = new String[]{"resolution", "all", "perPage", "page", "se", "ep", "epFrom", "epTo", "isVip"};
+        for (int i = 0; i < names.length; i++) {
+            String value = req.url().queryParameter(names[i]);
+            if (value == null) continue;
+            if (out.length() > 2) out.append(' ');
+            out.append(names[i]).append('=').append(value);
+        }
+        return out.append(']').toString();
     }
 
     /**

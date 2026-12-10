@@ -407,6 +407,21 @@ public final class DashServer {
         } catch (Throwable ignored) {
             alternate = null;
         }
+        // Last door: a link the app itself received earlier and still has on disk - an OkHttp
+        // cache entry, a downloader row, a prefs blob. Only for this subject, only at this height.
+        LearnedLinks.Found stored = null;
+        try {
+            LearnedLinks.harvestAsync(DownloadHistoryManager.getAppContext());
+            stored = res > 0 ? LearnedLinks.best(subjectId, res) : null;
+        } catch (Throwable ignored) {
+            stored = null;
+        }
+        if (stored != null) {
+            Response served = serveUrl(chain, req, stored.url, 0L, rangeHeader, isHead,
+                    "DashServer serving " + key + " from storage: 1080p-equivalent link the app "
+                            + "received earlier (" + stored.brief() + ")", key);
+            if (served != null) return served;
+        }
         if (alternate != null && alternate.usable()) {
             Response served = serveUrl(chain, req, alternate.origin, alternate.size, rangeHeader,
                     isHead, "DashServer serving " + key + " from " + alternate.how + ": "

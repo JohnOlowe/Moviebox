@@ -406,7 +406,42 @@ final class DownloadResourceDoor {
 
     static Row resolve(Transport transport, String subjectId, int se, int ep, int height) {
         java.util.List<Row> rows = rowsFor(transport, subjectId, se, ep);
-        return pick(rows, se, ep, height);
+        Row picked = pick(rows, se, ep, height);
+        if (height <= 0 || (picked != null && picked.resolution >= height)) return picked;
+        // The list did not carry the height that was asked for. The app asks this same call once
+        // per quality chip, with `resolution=<chip>` - so ask it that way before concluding the
+        // quality does not exist. San Andreas answered two rows with resolution=0 while the sheet
+        // offered 720p, 1080p and 2160p.
+        java.util.List<Row> asked = fetchForHeight(transport, subjectId, se, ep, height);
+        if (asked.isEmpty()) return picked;
+        java.util.List<Row> merged = merge(rows, asked);
+        CACHE.put(subjectId + ":" + se + ":" + ep, new CachedRows(merged, System.currentTimeMillis()));
+        return pick(merged, se, ep, height);
+    }
+
+    private static final java.util.Set<String> HEIGHT_ASKED = java.util.Collections.newSetFromMap(
+            new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
+
+    /** One call with `resolution=<height>`, once per coordinate and height per process. */
+    static java.util.List<Row> fetchForHeight(Transport transport, String subjectId, int se, int ep,
+                                              int height) {
+        if (height <= 0) return java.util.Collections.emptyList();
+        String key = subjectId + ":" + se + ":" + ep + ":" + height;
+        if (!HEIGHT_ASKED.add(key)) return java.util.Collections.emptyList();
+        java.util.List<Row> rows;
+        try {
+            rows = rows(bodyOf(transport.get(PATH_V2 + "?"
+                    + resourceQuery(subjectId, height, se, ep))));
+        } catch (Throwable t) {
+            rows = java.util.Collections.emptyList();
+        }
+        try {
+            DashServer.logI("DashServer routeF list " + subjectId + ":" + se + ":" + ep
+                    + ": resolution=" + height + " -> " + rows.size() + " rows"
+                    + (rows.isEmpty() ? " (the list does not have that height)" : ""));
+        } catch (Throwable ignored) {
+        }
+        return rows;
     }
 
     /**

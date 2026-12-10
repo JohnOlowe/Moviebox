@@ -254,9 +254,10 @@ public class DownloadResourceDoorTest {
         };
         assertNull(DownloadResourceDoor.resolve(empty, "1", 0, 0, 1080));
         assertNull(DownloadResourceDoor.resolve(empty, "1", 0, 0, 1080));
-        // Three calls the first time (the plain answer, then all=1 and perPage=50 to see whether
-        // either carries the whole ladder), then nothing: a refusal is remembered for a minute.
-        assertEquals(3, calls[0]);
+        // Four calls the first time: the plain answer, all=1 and perPage=50 to see whether either
+        // carries the whole ladder, then one call with resolution=1080 because the list did not
+        // carry the height that was asked for. Then nothing: a refusal is remembered.
+        assertEquals(4, calls[0]);
         DownloadResourceDoor.clearCache();
     }
 
