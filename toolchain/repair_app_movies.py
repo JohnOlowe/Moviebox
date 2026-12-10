@@ -19,6 +19,17 @@ From the app's own log (what to use now - no table to maintain, and it handles a
 Everything goes to `<dir>/.repair_cache` (the bytes) and `<dir>/.repair_state.json` (what was
 fetched, its md5, what was written), so a rerun costs nothing and a half-finished run resumes.
 
+The files do not have to be there for phase 1. The log carries each file's name and its length, so
+the ends can be fetched anywhere and the writing done later, elsewhere, with no network at all:
+
+    # 1. online, with none of the films present anywhere:
+    python3 repair_app_movies.py --log logcat.txt --fetch-only \
+        --state /tmp/r/state.json --cache /tmp/r/chunks /tmp/empty
+    # 2. carry /tmp/r next to the films, then offline:
+    python3 repair_app_movies.py --write-only --state /tmp/r/state.json \
+        --cache /tmp/r/chunks /path/to/Download/d
+    # --write-only needs no --log: the state file names every file, its length and its windows.
+
 From the old fixed table (kept for the films it names):
 
     python3 repair_app_movies.py                       # look in the current directory
@@ -477,20 +488,26 @@ def fetch_phase(targets, directories, store, workers=8, quiet=False):
             path = find_local(directory, target.name)
             if path:
                 break
-        if not path:
-            print("  missing        %s (not in %s)" % (target.name, ", ".join(directories)))
-            continue
-        size = target.size
-        real = os.path.getsize(path)
-        if size and real != size:
-            print("  size differs   %s: %d on disk, %d in the log" % (target.name, real, size))
-            size = min(real, size) if real > 0 else size
+        real = os.path.getsize(path) if path else 0
+        # The log knows how long the file should be, so the ends can be fetched with the file
+        # absent, somewhere else, or under another name. That is the point: get the bytes now,
+        # find the files later, write offline.
+        size = target.size or real
         if not size:
-            size = real
+            print("  no length      %s (absent, and the log has no size for it) - cannot plan"
+                  % target.name)
+            continue
+        if path and real != size:
+            print("  size differs   %s: %d on disk, %d in the log - planning from the log"
+                  % (target.name, real, size))
+        if not path:
+            print("  absent         %-42s planning from the log's %d bytes"
+                  % (target.name[:42], size))
         windows = plan_windows(size, EDGES)
         entry = store.entry(target.name)
-        entry.update({"path": os.path.abspath(path), "size": size, "url": target.url,
-                      "subject_id": target.subject_id, "ep": target.ep})
+        entry.update({"path": os.path.abspath(path) if path else None, "size": size,
+                      "url": target.url, "subject_id": target.subject_id, "ep": target.ep,
+                      "name": target.name})
         needed = []
         for offset, length in windows:
             if store.have(target.name, offset, length):
@@ -545,8 +562,14 @@ def fetch_phase(targets, directories, store, workers=8, quiet=False):
     return 0 if done[0] == len(jobs) else 1
 
 
-def write_phase(targets, store, quiet=False):
-    """Phase 2: no network. Compare with the cached windows and write the differences."""
+def write_phase(targets, store, directories=None, extend=True, quiet=False):
+    """Phase 2: no network. Compare with the cached windows and write the differences.
+
+    The file is looked for again here, in the directories given to this run - so the fetch phase
+    can happen on a phone dump in one place and the writing in another, later, offline. A file
+    that is shorter than the log says is grown to its real length first, because the last window
+    is measured from the end of the object, not the end of the truncated file.
+    """
     written = 0
     clean = 0
     missing = 0
@@ -556,10 +579,44 @@ def write_phase(targets, store, quiet=False):
             print("  not planned    %s (run the fetch phase first)" % target.name)
             missing += 1
             continue
-        path = entry.get("path")
         size = entry.get("size") or 0
+        path = entry.get("path")
         if not path or not os.path.isfile(path):
-            print("  gone           %s" % target.name)
+            found = None
+            for directory in (directories or []):
+                found = find_local(directory, target.name)
+                if found:
+                    break
+            path = found
+            if path:
+                entry["path"] = os.path.abspath(path)
+                store.save()
+        if not path or not os.path.isfile(path):
+            print("  gone           %s (not in %s)" % (target.name, ", ".join(directories or [])))
+            missing += 1
+            continue
+        real = os.path.getsize(path)
+        if size and real < size:
+            if not extend:
+                print("  short          %s: %d of %d bytes - rerun without --no-extend to grow it"
+                      % (target.name, real, size))
+                missing += 1
+                continue
+            with open(path, "r+b") as fh:
+                fh.truncate(size)
+            # Growing fills the missing tail with zeros. If any of it falls before the last
+            # window, those bytes were never downloaded and no amount of repairing the ends
+            # recovers them - say so instead of reporting a clean md5 that will not match.
+            gap = max(0, (size - EDGES) - real)
+            print("  grown          %-42s %d -> %d bytes%s"
+                  % (target.name[:42], real, size,
+                     (", but %d bytes before the last window are zeros and cannot be recovered"
+                      % gap) if gap else ""))
+            if gap:
+                entry["gap_bytes"] = gap
+        elif size and real > size:
+            print("  too long       %s: %d bytes on disk, %d in the log - not touching it"
+                  % (target.name, real, size))
             missing += 1
             continue
         windows = plan_windows(size, EDGES)
@@ -631,9 +688,27 @@ def main(argv):
     ap.add_argument("--plan", action="store_true", help="show what the log says, fetch nothing")
     ap.add_argument("--list-log", action="store_true", help="print every target the log names")
     ap.add_argument("--verify", action="store_true", help="report only, never write")
+    ap.add_argument("--no-extend", action="store_true", dest="no_extend",
+                    help="never grow a short file to the length the log gives")
     args = ap.parse_args(argv)
 
     if not args.log:
+        # Offline repair with no log at hand: the state file already names every file, its
+        # length and its windows, which is everything phase 2 needs.
+        if args.write_only:
+            base = os.path.abspath((args.directory or ["."])[0])
+            store = Store(args.state or os.path.join(base, DEFAULT_STATE),
+                          args.cache or os.path.join(base, DEFAULT_CACHE)).load()
+            if store.data["files"]:
+                targets = [Target(name, entry.get("url", ""), entry.get("subject_id", ""),
+                                  entry.get("ep", ""), entry.get("size", 0))
+                           for name, entry in store.data["files"].items()]
+                print("state: %d file(s) in %s" % (len(targets), store.state_path))
+                return write_phase(targets, store,
+                                   directories=[os.path.abspath(d) for d in (args.directory or ["."])],
+                                   extend=not args.no_extend)
+            print("no state file at %s - pass --log to say what to repair" % store.state_path)
+            return 2
         return legacy_main(argv)
 
     set_edges(args.edges)
@@ -663,6 +738,9 @@ def main(argv):
                 if path:
                     break
             size = target.size or (os.path.getsize(path) if path else 0)
+            if not size:
+                print("  %-46s no length in the log and no file - cannot plan" % target.name)
+                continue
             windows = plan_windows(size, EDGES)
             total += sum(length for _, length in windows)
             print("  %-46s %s  %d window(s), %.1f MiB"
@@ -676,7 +754,7 @@ def main(argv):
         rc |= fetch_phase(targets, directories, store, workers=args.workers)
         print("\nphase 1 done. The bytes are in %s - you can go offline now." % store.cache_dir)
     if not args.fetch_only and not args.verify:
-        rc |= write_phase(targets, store)
+        rc |= write_phase(targets, store, directories=directories, extend=not args.no_extend)
     return rc
 
 

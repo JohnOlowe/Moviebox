@@ -187,7 +187,105 @@ class RepairAppMoviesTest(unittest.TestCase):
         self.stop_server()
         self.assertIn("size differs", buffer.getvalue())
 
-    def test_a_missing_file_is_skipped_not_created(self):
+    def test_the_bytes_can_be_fetched_with_no_files_on_disk_at_all(self):
+        """Phase 1 needs the log, not the films: fetch everything, then find them later."""
+        log = self.write_log(self.start_server())
+        targets = self.tool.parse_logs([log])
+        empty = os.path.join(self.dir, "nowhere")
+        os.makedirs(empty)
+        store = self.tool.Store(self.state_path(), os.path.join(self.dir, ".cache"))
+        self.tool.fetch_phase(targets, [empty], store, workers=2, quiet=True)
+        self.assertEqual(2, RangeHandler.requests, "both ends are fetched with no file present")
+        entry = json.load(open(self.state_path()))["files"][self.name]
+        self.assertEqual(BODY, entry["size"])
+        self.assertIsNone(entry["path"])
+        self.stop_server()                       # <- offline from here on
+
+        # The file turns up somewhere else, after the fact.
+        moved = os.path.join(self.dir, "moved")
+        os.makedirs(moved)
+        elsewhere = os.path.join(moved, self.name)
+        shutil.move(self.path, elsewhere)
+
+        self.tool.write_phase(targets, store, directories=[moved], quiet=True)
+        with open(elsewhere, "rb") as fh:
+            repaired = fh.read()
+        self.assertEqual(hashlib.md5(self.original).hexdigest(), hashlib.md5(repaired).hexdigest())
+
+    def test_a_short_file_is_grown_and_fully_repaired_when_the_tail_is_inside_the_window(self):
+        """The last window is measured from the end of the object, so a short file grows first."""
+        with open(self.path, "r+b") as fh:
+            fh.truncate(BODY - (EDGES // 2))
+        log = self.write_log(self.start_server())
+        targets = self.tool.parse_logs([log])
+        store = self.tool.Store(self.state_path(), os.path.join(self.dir, ".cache"))
+        self.tool.fetch_phase(targets, [self.dir], store, workers=2, quiet=True)
+        self.stop_server()
+        self.tool.write_phase(targets, store, directories=[self.dir], extend=True, quiet=True)
+        with open(self.path, "rb") as fh:
+            repaired = fh.read()
+        self.assertEqual(BODY, len(repaired))
+        self.assertEqual(hashlib.md5(self.original).hexdigest(), hashlib.md5(repaired).hexdigest())
+
+    def test_a_gap_bigger_than_the_window_is_named_as_unrecoverable(self):
+        """Truncated by more than one window: the ends can be fixed, the hole in the middle
+        cannot, and the tool says which bytes those are instead of pretending otherwise."""
+        hole = EDGES + 2000
+        with open(self.path, "r+b") as fh:
+            fh.truncate(BODY - hole)
+        log = self.write_log(self.start_server())
+        targets = self.tool.parse_logs([log])
+        store = self.tool.Store(self.state_path(), os.path.join(self.dir, ".cache"))
+        self.tool.fetch_phase(targets, [self.dir], store, workers=2, quiet=True)
+        self.stop_server()
+        buffer = io.StringIO()
+        stdout, os.sys.stdout = os.sys.stdout, buffer
+        try:
+            self.tool.write_phase(targets, store, directories=[self.dir], extend=True, quiet=True)
+        finally:
+            os.sys.stdout = stdout
+        self.assertIn("cannot be recovered", buffer.getvalue())
+        self.assertEqual(BODY, os.path.getsize(self.path))
+
+    def test_no_extend_leaves_a_short_file_alone_and_says_so(self):
+        with open(self.path, "r+b") as fh:
+            fh.truncate(BODY - 5000)
+        log = self.write_log(self.start_server())
+        targets = self.tool.parse_logs([log])
+        store = self.tool.Store(self.state_path(), os.path.join(self.dir, ".cache"))
+        self.tool.fetch_phase(targets, [self.dir], store, workers=2, quiet=True)
+        self.stop_server()
+        before = os.path.getsize(self.path)
+        buffer = io.StringIO()
+        stdout, os.sys.stdout = os.sys.stdout, buffer
+        try:
+            self.tool.write_phase(targets, store, directories=[self.dir], extend=False, quiet=True)
+        finally:
+            os.sys.stdout = stdout
+        self.assertEqual(before, os.path.getsize(self.path), "must not grow without being asked")
+        self.assertIn("short", buffer.getvalue())
+
+    def test_offline_write_needs_only_the_state_file(self):
+        """No log, no network: the state names the files and the windows; that is enough."""
+        log = self.write_log(self.start_server())
+        targets = self.tool.parse_logs([log])
+        state = self.state_path()
+        store = self.tool.Store(state, os.path.join(self.dir, ".cache"))
+        self.tool.fetch_phase(targets, [self.dir], store, workers=2, quiet=True)
+        self.stop_server()
+        os.remove(log)                            # the log is gone too
+
+        reloaded = self.tool.Store(state, os.path.join(self.dir, ".cache")).load()
+        rebuilt = [self.tool.Target(name, entry.get("url", ""), entry.get("subject_id", ""),
+                                    entry.get("ep", ""), entry.get("size", 0))
+                   for name, entry in reloaded.data["files"].items()]
+        self.assertEqual(1, len(rebuilt))
+        self.tool.write_phase(rebuilt, reloaded, directories=[self.dir], quiet=True)
+        with open(self.path, "rb") as fh:
+            repaired = fh.read()
+        self.assertEqual(hashlib.md5(self.original).hexdigest(), hashlib.md5(repaired).hexdigest())
+
+    def test_a_missing_file_is_planned_from_the_log_and_never_created(self):
         os.remove(self.path)
         log = self.write_log(self.start_server())
         targets = self.tool.parse_logs([log])
@@ -199,8 +297,9 @@ class RepairAppMoviesTest(unittest.TestCase):
         finally:
             os.sys.stdout = stdout
         self.stop_server()
-        self.assertIn("missing", buffer.getvalue())
-        self.assertFalse(os.path.exists(self.path))
+        self.assertIn("absent", buffer.getvalue())
+        self.assertIn("planning from the log", buffer.getvalue())
+        self.assertFalse(os.path.exists(self.path), "fetching must never create the film")
 
 
 if __name__ == "__main__":
