@@ -205,7 +205,9 @@ final class LearnedLinks {
             while (end < text.length() && isUrlChar(text.charAt(end))) end++;
             String url = text.substring(start, end);
             at = end > start ? end : start + 4;
-            if (!url.contains("/resource/") && !url.contains("/media/")) continue;
+            // Any signed mp4 the catalogue served, not just the /resource/h265/ shape: the Land
+            // Shark 1080P row the official app downloaded (2026-12-10 12:00) is
+            // bcdn.hakunaymatata.com/Search-Youtube/de25ffdd….mp4?sign=…
             if (!url.contains(".mp4")) continue;
             if (!url.contains("sign=")) continue;
             if (DownloadResourceDoor.looksLikeAnImage(url)) continue;

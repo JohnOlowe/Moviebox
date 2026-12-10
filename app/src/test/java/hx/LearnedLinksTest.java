@@ -57,6 +57,15 @@ public class LearnedLinksTest {
         assertEquals(1, LearnedLinks.extractUrls("https://bcdn/x/resource/a.mp4?sign=1&t=2").size());
     }
 
+    /** The official app's own Land Shark row is not under /resource/ - a different CDN path. */
+    @Test
+    public void aSignedMp4OutsideTheResourceFolderIsStillAFilm() {
+        List<String> urls = LearnedLinks.extractUrls(
+                "url = https://bcdn.hakunaymatata.com/Search-Youtube/de25ffdda825965cb9f6332ba1d50497.mp4"
+                        + "?sign=cbf60d32fb093660af218cbe24bee122&t=1796899621");
+        assertEquals(urls.toString(), 1, urls.size());
+    }
+
     @Test
     public void twoSubjectsInOneBlobIsNotAQualifiedLink() {
         assertEquals("", LearnedLinks.subjectIdIn("{\"subjectId\":\"1111111111111111\"}"
