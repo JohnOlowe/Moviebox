@@ -575,3 +575,15 @@ it once as `DashServer membership: memberType=.. isActive=.. expiry=.. -> list c
 isVip=..`, and sends the truth. Until the app has said anything, it keeps sending `true`, which is
 what the reference app sends. When an answer is thin, the door asks once with the flag flipped, so
 an entitlement mistake shows up in the log as `v2 flipped vip [code=0 list=N]` instead of hiding.
+
+## 17. Two identities, one endpoint
+
+Read `ACCOUNT_NOTES.md`. In one line: the reference app is the owner's real VIP session until
+12/12/2026; this build presents the backend with a server-issued **guest** JWT (the `X-Client-Token`
+handshake) and a DEX patch that *claims* TV Pro locally. The server cannot see the claim, so it
+answers a guest with user-uploaded rows: `requireMemberType:0`, two qualities, the 824,720-byte
+anti-mod placeholder.
+
+Consequences for the door: ask with the account's real `isVip` (fix19), never ask for `perPage`
+above 20 (the endpoint answers 400), prefer `downloadUrl` when `resourceLink` is a source page
+(fix20), and never present a placeholder length as a size.

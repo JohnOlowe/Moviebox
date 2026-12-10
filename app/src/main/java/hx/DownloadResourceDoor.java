@@ -63,6 +63,13 @@ final class DownloadResourceDoor {
      * size for a file it will never download.
      */
     static final long PLACEHOLDER_BYTES = 824720L;
+
+    /**
+     * The list endpoint refuses more than 20 rows a page: `{"code":400,"reason":"LIMIT_EXCEED",
+     * "message":"Up to 20"}` on v1 and `{"code":400,"reason":"PARAMS_ERROR","message":"exceed
+     * limit"}` on the positional call. Asking for 50 was a guaranteed 400 dressed up as "0 rows".
+     */
+    static final int MAX_PER_PAGE = 20;
     static final String PATH_START = "/wefeed-mobile-bff/subject-api/start-download-resource";
 
     /**
@@ -76,7 +83,8 @@ final class DownloadResourceDoor {
     static String resourceQueryV1(String subjectId, int resolution, int se, int ep, int all, int perPage) {
         int querySe = se > 0 ? se : 1;
         int end = ep > 1 ? ep : 20;
-        return "subjectId=" + subjectId + "&page=1&perPage=" + perPage + "&all=" + all
+        int page = Math.min(perPage, MAX_PER_PAGE);
+        return "subjectId=" + subjectId + "&page=1&perPage=" + page + "&all=" + all
                 + "&startPosition=1&endPosition=" + end + "&pagerMode=1&resolution=" + resolution
                 + "&se=" + querySe + "&epFrom=1&epTo=1";
     }
@@ -139,7 +147,7 @@ final class DownloadResourceDoor {
         // with se=1&epFrom=1&epTo=1 in both. Sending epFrom=epTo=<ep> instead is what made this
         // build's series rows disagree with the episode it asked for.
         return "subjectId=" + subjectId
-                + "&page=1&perPage=" + perPage + "&all=" + all
+                + "&page=1&perPage=" + Math.min(perPage, MAX_PER_PAGE) + "&all=" + all
                 + "&startPosition=1&endPosition=" + endPosition + "&pagerMode=" + pagerMode
                 + "&resolution=" + resolution
                 + "&se=" + querySe
@@ -358,28 +366,63 @@ final class DownloadResourceDoor {
         }
     }
 
-    /** Every usable row in a list answer, in the order the catalogue sent them. */
+    /**
+     * Every usable row in a list answer, in the order the catalogue sent them.
+     *
+     * A row's `resourceLink` is not always the film. The catalogue sometimes puts a source-page
+     * URL there (`extto.com/watch/...`, `fzmovies.cms/movie-...`) and the signed file in
+     * `downloadUrl` instead - the Purple Hearts row (3316745909735673432) is exactly that, and a
+     * build that reads only `resourceLink` hands the downloader a web page. So both keys are
+     * read, once per object, and the one that is actually a media URL wins.
+     */
     static java.util.List<Row> rows(String json) {
         java.util.ArrayList<Row> out = new java.util.ArrayList<Row>();
         if (json == null || json.isEmpty()) return out;
         java.util.List<int[]> spans = objectSpans(json);
-        int at = json.indexOf("\"resourceLink\"");
-        while (at >= 0) {
-            int[] span = innermostSpanAround(spans, at);
-            String object = span != null ? json.substring(span[0], span[1] + 1) : json;
-            String url = firstStringAfter(object, "resourceLink");
-            if (url != null && url.startsWith("http") && !looksLikeImage(url)) {
-                out.add(new Row(firstStringAfter(object, "resourceId"), url,
-                        asInt(firstNumberAfter(object, "resolution")),
-                        asLong(firstNumberAfter(object, "size")),
-                        asInt(firstNumberAfter(object, "episode")),
-                        asInt(firstNumberAfter(object, "linkType")),
-                        asInt(firstNumberAfter(object, "se")),
-                        asInt(firstNumberAfter(object, "ep"))));
+        java.util.Set<String> seen = new java.util.HashSet<String>();
+        for (String key : new String[]{"resourceLink", "downloadUrl"}) {
+            int at = json.indexOf("\"" + key + "\"");
+            while (at >= 0) {
+                int[] span = innermostSpanAround(spans, at);
+                String object = span != null ? json.substring(span[0], span[1] + 1) : json;
+                if (!seen.add(object)) { at = json.indexOf("\"" + key + "\"", at + key.length()); continue; }
+                String url = mediaUrlOf(object);
+                if (url != null) {
+                    out.add(new Row(firstStringAfter(object, "resourceId"), url,
+                            asInt(firstNumberAfter(object, "resolution")),
+                            asLong(firstNumberAfter(object, "size")),
+                            asInt(firstNumberAfter(object, "episode")),
+                            asInt(firstNumberAfter(object, "linkType")),
+                            asInt(firstNumberAfter(object, "se")),
+                            asInt(firstNumberAfter(object, "ep"))));
+                }
+                at = json.indexOf("\"" + key + "\"", at + key.length());
             }
-            at = json.indexOf("\"resourceLink\"", at + 14);
         }
         return out;
+    }
+
+    /** True for a URL a player or a downloader can open as a film. */
+    static boolean looksLikeMedia(String url) {
+        if (url == null || !url.startsWith("http") || looksLikeImage(url)) return false;
+        String path = url.toLowerCase();
+        int query = path.indexOf('?');
+        if (query >= 0) path = path.substring(0, query);
+        if (path.endsWith(".mp4") || path.endsWith(".m3u8") || path.endsWith(".mpd")
+                || path.endsWith(".mkv") || path.endsWith(".ts")) return true;
+        return path.contains("/resource/") || path.contains("/h265/") || path.contains("/media/")
+                || path.contains("/search-youtube/");
+    }
+
+    /** `resourceLink` when it is the film, otherwise `downloadUrl` when that is. */
+    static String mediaUrlOf(String object) {
+        if (object == null) return null;
+        String link = firstStringAfter(object, "resourceLink");
+        if (looksLikeMedia(link)) return link;
+        String download = firstStringAfter(object, "downloadUrl");
+        if (looksLikeMedia(download)) return download;
+        if (link != null && link.startsWith("http") && !looksLikeImage(link)) return link;
+        return null;
     }
 
     /**
@@ -636,9 +679,9 @@ final class DownloadResourceDoor {
         //   endpoint 0 = /resource/v2, 1 = /resource (the app's own), 2 = /resource/v2 without isVip
         int[][] knobs = ep > 1
                 ? new int[][]{{1, 0, 20, 1, ep}, {0, 0, 20, 0, 1}, {0, 0, 20, 1, ep}, {2, 0, 20, 0, 1},
-                        {1, 1, 50, 1, ep}, {0, 1, 50, 0, 1}}
+                        {1, 1, 20, 1, ep}, {0, 1, 20, 0, 1}}
                 : new int[][]{{1, 0, 20, 1, 20}, {0, 0, 20, 0, 1}, {2, 0, 20, 0, 1},
-                        {1, 1, 50, 1, 20}, {0, 1, 50, 0, 1}};
+                        {1, 1, 20, 1, 20}, {0, 1, 20, 0, 1}};
         for (int i = 0; i < knobs.length; i++) {
             if (i > 0 && best.size() > 1) break;   // the plain answer was already plural
             int endpoint = knobs[i][0];

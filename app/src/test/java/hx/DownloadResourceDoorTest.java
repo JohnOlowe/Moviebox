@@ -156,6 +156,49 @@ public class DownloadResourceDoorTest {
         assertFalse(rows.isEmpty());
     }
 
+    /**
+     * The live list endpoint refuses more than twenty rows a page: v1 answers
+     * `{"code":400,"reason":"LIMIT_EXCEED","message":"Up to 20"}` and the positional call
+     * `exceed limit`. Asking for 50 was a guaranteed refusal logged as "0 rows".
+     */
+    @Test
+    public void noListCallEverAsksForMoreThanTwentyRows() {
+        assertTrue(DownloadResourceDoor.resourceQuery("1", 0, 0, 0, 1, 50).contains("&perPage=20&"));
+        assertTrue(DownloadResourceDoor.resourceQueryV1("1", 0, 0, 0, 1, 50).contains("&perPage=20&"));
+        assertTrue(DownloadResourceDoor.resourceQuery("1", 0, 0, 0, 0, 100).contains("&perPage=20&"));
+    }
+
+    /** Purple Hearts 3316745909735673432: the source page in resourceLink, the film in downloadUrl. */
+    @Test
+    public void aRowWhoseResourceLinkIsAWebPageStillYieldsItsDownloadUrl() {
+        String body = "{\"code\":0,\"data\":{\"list\":[{\"resourceId\":\"r1\",\"resolution\":1080,"
+                + "\"size\":1580496280,\"se\":0,\"ep\":0,"
+                + "\"resourceLink\":\"https://www.extto.com/watch/09357e20c488a4e7098f1e646f4693fe/x-1080P\","
+                + "\"downloadUrl\":\"https://bcdn.hakunaymatata.com/resource/h265/9fe1d.mp4?sign=aa&t=1\"}]}}";
+        List<DownloadResourceDoor.Row> rows = DownloadResourceDoor.rows(body);
+        assertEquals(1, rows.size());
+        assertEquals("https://bcdn.hakunaymatata.com/resource/h265/9fe1d.mp4?sign=aa&t=1", rows.get(0).url);
+        assertEquals(1580496280L, rows.get(0).size);
+    }
+
+    /** When resourceLink is the film, it still wins - that is what the app's own bean copies. */
+    @Test
+    public void aRealResourceLinkStillBeatsDownloadUrl() {
+        String body = "{\"code\":0,\"data\":{\"list\":[{\"resourceId\":\"r2\",\"resolution\":720,"
+                + "\"size\":99,\"resourceLink\":\"https://bcdn.hakunaymatata.com/Search-Youtube/aa.mp4?sign=1\","
+                + "\"downloadUrl\":\"https://bcdn.hakunaymatata.com/resource/h265/bb.mp4?sign=2\"}]}}";
+        assertEquals("https://bcdn.hakunaymatata.com/Search-Youtube/aa.mp4?sign=1",
+                DownloadResourceDoor.rows(body).get(0).url);
+    }
+
+    @Test
+    public void onlyMediaUrlsCountAsMedia() {
+        assertTrue(DownloadResourceDoor.looksLikeMedia("https://bcdn.hakunaymatata.com/Search-Youtube/aa.mp4?sign=1"));
+        assertTrue(DownloadResourceDoor.looksLikeMedia("https://x.y/media/vone/2026/09/01/ab"));
+        assertFalse(DownloadResourceDoor.looksLikeMedia("https://www.extto.com/watch/09357/x-1080P"));
+        assertFalse(DownloadResourceDoor.looksLikeMedia("https://pbcdn.aoneroom.com/a.jpg"));
+    }
+
     @Test
     public void claimBodyCarriesExactlyTheThreeFieldsTheAppSends() {
         assertEquals("{\"items\":[{\"subjectId\":\"7496591575569810240\","
