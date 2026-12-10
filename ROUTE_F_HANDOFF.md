@@ -1,41 +1,42 @@
-# Route F handoff - fix15
+# Route F handoff - fix16
 
-APK: `/home/user/MovieBox-debug-fix15.apk` - 60,067,498 B,
-sha256 `88ae006b084d977bf4a1bd51ecdc68a2074a18cc3744ae947aa1ca7d89f36231`
-Source: `9fe7b37` (on `0088c05`), published as `origin/check` `13b6cae`.
-Tests: 232 green.
+APK: `/home/user/MovieBox-debug-fix16.apk` - 60,067,499 B,
+sha256 `644dd6ec02814b27647f66a6efdff885a0d41bdad6bf735d3e0bafa88305c71b`
+Source: `46853b4` (+ this note), published as `origin/check` `088cd52`.
+Tests: 233 green.
 
-## The answer was in the official app's own log
+## Your pushed log answered Land Shark
 
-`github.com/JohnOlowe/BuildTools` holds the official APK **and** `2026-12-09.log` - the log of the
-run that downloaded San Andreas at 1080p and LandShark. The San Andreas part reads:
+`2026-12-10.log` (official app, on this branch) shows Land Shark downloading at 1080P with the
+**same** call shape as San Andreas:
 
 ```
-16:37:01  resource/v2?subjectId=8897005422016611368&page=1&perPage=20&all=0&startPosition=1
+12:00:12  resource/v2?subjectId=6917397835717953296&page=1&perPage=20&all=0&startPosition=1
                     &endPosition=1&pagerMode=0&resolution=0&se=1&epFrom=1&epTo=1&isVip=true
-16:37:04  MB_download: subjectId = 8897005422016611368, resourceId = 3343204751356970288,
-                      name = 1080P San Andreas
-16:37:05  DownloadTask fetching bcdn.hakunaymatata.com/resource/h265/5f786035128b8d99dd81fd616e649013.mp4
+12:00:13  resourceId = 7631989860693691976, name = 1080P Land Shark
+12:00:14  net size = 1760119334, real size = 1760119334
 ```
 
-`3343204751356970288` is the 1080p row, and that URL is the 1,000,156,881-byte file verified by hand.
-**The only parameter this build differed on was `se`**: we sent `se=0&epFrom=0&epTo=0` for a movie
-because a movie has no season; the app sends `se=1&epFrom=1&epTo=1` for everything, and gets the
-full ladder. Same host, same path, same `all`/`pagerMode`/`resolution`/`isVip`.
+`se=1` again. That is fix15's clamp, so both of your titles are covered by it. The size the sheet
+advertised was right to the byte.
 
-## fix15
+Also found: that row's URL is `bcdn.hakunaymatata.com/Search-Youtube/de25ffdd….mp4?sign=…`, not
+`/resource/h265/…`, and the harvester was rejecting anything outside `/resource/` or `/media/`.
+It now accepts any signed mp4 (test added).
 
-- `resourceQuery()` clamps a movie to `se=1, epFrom=epTo=1`, and accepts `pagerMode`/`endPosition`.
-- Shape 1 is the app's exact call; shape 2 is the series episode window (`pagerMode=1`,
-  `endPosition=<ep>`) that the log shows for episode 12 at 720p; shape 3 is `all=1&perPage=50`.
-- Two tests pin both query strings to the log.
-- User CAs are trusted in the base config now, so mitmproxy works regardless of the debuggable flag.
+## Workspace size
+
+The snapshot had crept to 225 MB against a ~128 MB cap. Old logs, the 23 MB `official_logs.txt`,
+build outputs and the 61 MB clone are gone; the repo is re-cloned by `turn-start.sh`. Workspace is
+~60 MB, and the only large file kept is this APK.
 
 ## What the next log should show
 
-- `DashServer routeF list <sid>:0:0: all=0/perPage=20 -> 5 rows` (instead of 2), and the
-  `routeF rows …` line naming 1080p with its size.
-- `DashServer serving <key> from Route F: 1080p 1000156881B …`.
-- For Land Shark: either rows at last, or the same verdict line.
+```
+DashServer routeF list 8897005422016611368:0:0: all=0/perPage=20 -> 5 rows
+DashServer routeF list 6917397835717953296:0:0: all=0/perPage=20 -> N rows
+DashServer serving <key> from Route F: 1080p 1000156881B …   (San Andreas)
+DashServer serving <key> from Route F: 1080p 1760119334B …   (Land Shark)
+```
 
 Save the dump as `uploads/current_build_logs-11.txt`.

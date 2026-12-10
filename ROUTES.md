@@ -488,3 +488,36 @@ resource/v2?…&page=1&perPage=20&all=0&startPosition=1&endPosition=12&pagerMode
 - Two tests pin both strings to what the official log shows.
 - `network_security_config` trusts user CAs in the base config too, so proxying no longer depends
   on the debuggable flag.
+
+## 14. Land Shark's own row, from the official app's 2026-12-10 log (fix16)
+
+The user pushed the official app's log for today to this branch (`2026-12-10.log`). It records the
+Land Shark download that this build kept failing:
+
+```
+12:00:09  resource/v2?subjectId=6917397835717953296&page=1&perPage=10&all=0&startPosition=1
+                    &endPosition=1&pagerMode=0&resolution=0&se=1&epFrom=1&epTo=1&isVip=true
+12:00:12  MB_DownloadRes: initGetPositions resolution:1080
+12:00:12  resource/v2?subjectId=6917397835717953296&page=1&perPage=20&all=0&startPosition=1
+                    &endPosition=1&pagerMode=0&resolution=0&se=1&epFrom=1&epTo=1&isVip=true
+12:00:13  MB_download: subjectId = 6917397835717953296, resourceId = 7631989860693691976,
+                      name = 1080P Land Shark
+12:00:14  try_update_download_size, net size = 1760119334, real size = 1760119334
+          ranges: 342 chunks of 512 KB over 6 threads
+```
+
+Two things follow.
+
+1. **Land Shark has a 1080p row too**, `resourceId=7631989860693691976`, and the size is exactly
+   the 1,760,119,334 B this build's sheet advertised. The sheet was right; the list call was wrong
+   for the same reason as San Andreas — `se`. fix15's clamp (`se=1, epFrom=epTo=1` for a movie)
+   applies to both, so this needed no new query work.
+2. **Its link is not under `/resource/`**. The URL that served those bytes is
+   `https://bcdn.hakunaymatata.com/Search-Youtube/de25ffdda825965cb9f6332ba1d50497.mp4?sign=…`,
+   a different CDN folder on the same host. `LearnedLinks.extractUrls` only accepted `/resource/`
+   or `/media/` paths, so a harvested link of this shape would have been discarded. Any signed
+   `.mp4` is accepted now, with the Land Shark URL as a test case.
+
+Both titles therefore need the same single fix, which fix15 already ships. If Land Shark still
+fails on fix16, the log line to look for is whether `routeF list 6917397835717953296:0:0` reports
+rows at all.
