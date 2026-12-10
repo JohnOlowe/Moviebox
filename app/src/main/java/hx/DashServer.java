@@ -390,7 +390,14 @@ public final class DashServer {
         } catch (Throwable unavailable) {
             return null;
         }
-        if (row == null) return null;
+        if (row == null) {
+            String key = subjectId + ":" + se + ":" + ep + ":" + res;
+            if (ROUTE_F_ANNOUNCED.add("none:" + key)) {
+                logI("DashServer routeF nothing for " + key
+                        + " (no row: the sheet's own answer is the only source for this one)");
+            }
+            return null;
+        }
         long total = row.size;
         if (total <= 1) total = probeOriginSizeViaChain(chain, row.url, 0);
         if (total <= 1) return null;
@@ -963,7 +970,7 @@ public final class DashServer {
             "sbcdn6.hakunaymatata.com", "sbcdn8.hakunaymatata.com", "sbcdn5.hakunaymatata.com"
     };
 
-    private static void logI(String msg) {
+    static void logI(String msg) {
         try {
             Log.i(TAG, msg);
         } catch (Throwable ignored) {}

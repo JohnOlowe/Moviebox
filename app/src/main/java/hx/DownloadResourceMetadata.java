@@ -187,6 +187,10 @@ final class DownloadResourceMetadata {
         int ep = data.optInt("ep", type == 1 ? 0 : requestedEp);
         int changed = 0;
         JSONArray list = data.optJSONArray("list");
+        // Before anything is rewritten: this answer is a list of real download rows, with real
+        // signed links and real sizes. Keep them, so the byte path has rows even when our own
+        // copy of the same call comes back empty.
+        if (list != null) DownloadResourceDoor.observe(sid, list);
         if (list != null) for (int i = 0; i < list.length(); i++) {
             JSONObject row = list.optJSONObject(i);
             if (row != null) changed += routeItem(sid, row, quality, se, ep, routes);

@@ -45,8 +45,23 @@ final class DownloadResourceDoor {
 
     /** Same shape as the official call, with its own numbers. */
     static String resourceQuery(String subjectId, int resolution, int se, int ep) {
+        return resourceQuery(subjectId, resolution, se, ep, 0, 10);
+    }
+
+    /**
+     * The same call with the knobs the app leaves at their defaults.
+     *
+     * `all=0` is what the app sends, and it asks for one quality per answer on a movie. `all=1`
+     * is the obvious other reading of that parameter and it costs one small JSON answer to find
+     * out whether it hands back the whole ladder - if it does, every quality the catalogue has
+     * becomes visible in one call, which is the difference between offering 360p and offering
+     * 1080p. `perPage` matters for a series: ten episodes per page, so a 22-episode season needs
+     * `perPage=50`. Both are tried, and the answer with the most rows wins.
+     */
+    static String resourceQuery(String subjectId, int resolution, int se, int ep, int all, int perPage) {
         return "subjectId=" + subjectId
-                + "&page=1&perPage=10&all=0&startPosition=1&endPosition=1&pagerMode=0"
+                + "&page=1&perPage=" + perPage + "&all=" + all
+                + "&startPosition=1&endPosition=1&pagerMode=0"
                 + "&resolution=" + resolution
                 + "&se=" + se
                 + "&epFrom=" + ep + "&epTo=" + ep
@@ -430,16 +445,137 @@ final class DownloadResourceDoor {
         String key = subjectId + ":" + se + ":" + ep;
         long now = System.currentTimeMillis();
         CachedRows cached = CACHE.get(key);
-        if (cached != null && now - cached.at < CACHE_TTL_MS) return cached.rows;
-        java.util.List<Row> rows;
-        try {
-            String body = bodyOf(transport.get(PATH_V2 + "?" + resourceQuery(subjectId, 0, se, ep)));
-            rows = rows(body);
-        } catch (Throwable t) {
-            rows = new java.util.ArrayList<Row>();
+        if (cached != null && !cached.rows.isEmpty() && now - cached.at < CACHE_TTL_MS) {
+            return cached.rows;
         }
+        // A refusal is remembered too, but only briefly: one list call per minute per coordinate,
+        // not one per range request.
+        if (cached != null && cached.rows.isEmpty() && now - cached.at < EMPTY_TTL_MS) {
+            return sibling(subjectId);
+        }
+        java.util.List<Row> rows = fetch(transport, subjectId, se, ep);
         CACHE.put(key, new CachedRows(rows, now));
-        return rows;
+        if (!rows.isEmpty()) return rows;
+        // Nothing came back. A row list we already had is better than none: the app's own sheet
+        // answered this subject a moment ago (observe() below), and a second call being refused
+        // is not evidence that the file stopped existing.
+        return sibling(subjectId);
+    }
+
+    private static final long EMPTY_TTL_MS = 60L * 1000L;
+
+    /** Any coordinate of this subject we already know about, for when the exact key is empty. */
+    private static java.util.List<Row> sibling(String subjectId) {
+        java.util.List<Row> found = new java.util.ArrayList<Row>();
+        for (java.util.Map.Entry<String, CachedRows> entry : CACHE.entrySet()) {
+            if (entry.getKey().startsWith(subjectId + ":") && !entry.getValue().rows.isEmpty()) {
+                found.addAll(entry.getValue().rows);
+            }
+        }
+        return found;
+    }
+
+    /**
+     * Ask the list, then ask it two more ways if the first answer is thin.
+     *
+     * Each shape is logged once per coordinate with its row count, so the next field log says
+     * which call actually carries the whole ladder instead of leaving us to guess.
+     */
+    static java.util.List<Row> fetch(Transport transport, String subjectId, int se, int ep) {
+        java.util.List<Row> best = new java.util.ArrayList<Row>();
+        String shapes = "";
+        int[][] knobs = new int[][]{{0, 10}, {1, 10}, {1, 50}};
+        for (int i = 0; i < knobs.length; i++) {
+            if (i > 0 && best.size() > 1) break;   // the plain answer was already plural
+            String query = resourceQuery(subjectId, 0, se, ep, knobs[i][0], knobs[i][1]);
+            java.util.List<Row> got;
+            try {
+                got = rows(bodyOf(transport.get(PATH_V2 + "?" + query)));
+            } catch (Throwable t) {
+                got = java.util.Collections.emptyList();
+            }
+            if (shapes.length() > 0) shapes += ", ";
+            shapes += "all=" + knobs[i][0] + "/perPage=" + knobs[i][1] + " -> " + got.size() + " rows";
+            if (got.size() > best.size()) best = got;
+        }
+        logShapes(subjectId + ":" + se + ":" + ep, shapes, best.size());
+        return best;
+    }
+
+    private static final java.util.Set<String> SHAPES_LOGGED = java.util.Collections.newSetFromMap(
+            new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
+
+    private static void logShapes(String key, String shapes, int rows) {
+        if (!SHAPES_LOGGED.add(key)) return;
+        try {
+            DashServer.logI("DashServer routeF list " + key + ": " + shapes
+                    + (rows == 0 ? " (nothing: sheet answer, if any, is the only source)" : ""));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Learn the list from the answer the app itself received.
+     *
+     * The popup's rows are a `/resource/v2` answer: they carry resourceLink, resolution and size
+     * for every quality the server was willing to hand over. Capturing them here means the door
+     * still has rows when our own copy of the same call is refused or rate-limited - which is
+     * exactly what happened to the Land Shark download in the 2026-12-10 10:13 log: two rows on
+     * the sheet, an empty answer for us, a failed download.
+     */
+    static int observe(String subjectId, org.json.JSONArray list) {
+        if (subjectId == null || subjectId.isEmpty() || list == null) return 0;
+        java.util.Map<String, java.util.List<Row>> byCoordinate =
+                new java.util.LinkedHashMap<String, java.util.List<Row>>();
+        for (int i = 0; i < list.length(); i++) {
+            org.json.JSONObject item = list.optJSONObject(i);
+            if (item == null) continue;
+            String link = item.optString("resourceLink", "");
+            if (link.isEmpty() || DashServer.isPlaceholderUrl(link)) continue;
+            int resolution = item.optInt("resolution", 0);
+            long size = item.optLong("size", 0);
+            if (resolution <= 0 || size <= 1) continue;
+            int rowSe = item.optInt("se", 0);
+            int rowEp = item.optInt("ep", 0);
+            String key = subjectId + ":" + rowSe + ":" + rowEp;
+            java.util.List<Row> bucket = byCoordinate.get(key);
+            if (bucket == null) {
+                bucket = new java.util.ArrayList<Row>();
+                byCoordinate.put(key, bucket);
+            }
+            bucket.add(new Row(item.optString("resourceId", ""), link, resolution, size,
+                    item.optInt("episode", 0), item.optInt("linkType", 0), rowSe, rowEp));
+        }
+        int learned = 0;
+        long now = System.currentTimeMillis();
+        for (java.util.Map.Entry<String, java.util.List<Row>> entry : byCoordinate.entrySet()) {
+            java.util.List<Row> merged = merge(existing(entry.getKey()), entry.getValue());
+            CACHE.put(entry.getKey(), new CachedRows(merged, now));
+            learned += entry.getValue().size();
+        }
+        if (learned > 0) {
+            try {
+                DashServer.logI("DashServer routeF learned " + learned + " row(s) from the sheet for "
+                        + subjectId);
+            } catch (Throwable ignored) {
+            }
+        }
+        return learned;
+    }
+
+    private static java.util.List<Row> existing(String key) {
+        CachedRows cached = CACHE.get(key);
+        return cached == null ? null : cached.rows;
+    }
+
+    /** Union by URL, keeping the newest copy of a row that appears in both. */
+    static java.util.List<Row> merge(java.util.List<Row> first, java.util.List<Row> second) {
+        java.util.List<Row> out = new java.util.ArrayList<Row>();
+        java.util.LinkedHashMap<String, Row> byUrl = new java.util.LinkedHashMap<String, Row>();
+        if (first != null) for (Row row : first) byUrl.put(row.url, row);
+        if (second != null) for (Row row : second) byUrl.put(row.url, row);
+        out.addAll(byUrl.values());
+        return out;
     }
 
     /** Fill the cache in the background so the sheet has real sizes before it is opened. */

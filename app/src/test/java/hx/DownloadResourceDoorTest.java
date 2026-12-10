@@ -254,7 +254,9 @@ public class DownloadResourceDoorTest {
         };
         assertNull(DownloadResourceDoor.resolve(empty, "1", 0, 0, 1080));
         assertNull(DownloadResourceDoor.resolve(empty, "1", 0, 0, 1080));
-        assertEquals(1, calls[0]);
+        // Three calls the first time (the plain answer, then all=1 and perPage=50 to see whether
+        // either carries the whole ladder), then nothing: a refusal is remembered for a minute.
+        assertEquals(3, calls[0]);
         DownloadResourceDoor.clearCache();
     }
 
@@ -268,6 +270,34 @@ public class DownloadResourceDoorTest {
             + "{\"episode\":103,\"se\":1,\"ep\":14,\"resolution\":720,\"size\":117139302,"
             + "\"resourceLink\":\"https://bcdn.hakunaymatata.com/resource/h265/e14.mp4?sign=3&t=1\"}"
             + "]}}";
+
+    /** The sheet's own answer is a list call's answer: keep it, and no second call is needed. */
+    @Test
+    public void theAppsOwnAnswerIsEnoughToServeFrom() throws Exception {
+        DownloadResourceDoor.clearCache();
+        org.json.JSONObject data = new org.json.JSONObject(SERIES_BODY);
+        org.json.JSONArray list = data.getJSONObject("data").getJSONArray("list");
+        assertEquals(3, DownloadResourceDoor.observe("77", list));
+        DownloadResourceDoor.Transport dead = new DownloadResourceDoor.Transport() {
+            @Override public String get(String pathAndQuery) { throw new IllegalStateException("no network"); }
+            @Override public String post(String path, String jsonBody) { throw new IllegalStateException("no network"); }
+        };
+        DownloadResourceDoor.Row row = DownloadResourceDoor.resolve(dead, "77", 1, 14, 720);
+        assertNotNull(row);
+        assertEquals(117139302L, row.size);
+        assertTrue(row.url.endsWith("e14.mp4?sign=3&t=1"));
+        DownloadResourceDoor.clearCache();
+    }
+
+    @Test
+    public void mergingPrefersTheNewestCopyOfARow() {
+        DownloadResourceDoor.Row oldRow = new DownloadResourceDoor.Row("r", "https://x/a.mp4?s=1", 360, 10, 0, 2, 0, 0);
+        DownloadResourceDoor.Row fresh = new DownloadResourceDoor.Row("r", "https://x/a.mp4?s=1", 360, 99, 0, 2, 0, 0);
+        java.util.List<DownloadResourceDoor.Row> merged = DownloadResourceDoor.merge(
+                java.util.Collections.singletonList(oldRow), java.util.Collections.singletonList(fresh));
+        assertEquals(1, merged.size());
+        assertEquals(99L, merged.get(0).size);
+    }
 
     @Test
     public void anEpisodeGetsItsOwnRowAndNotTheFirstOne() {
