@@ -291,3 +291,43 @@ out of those two calls rather than on URL games.
 4. Duplicate catalogue entries: the same film often exists under several subjectIds (`post_id`
    differs from `subject_id` in the ops payload). If a title's list is thin, the copy that has a
    1080p row is worth finding - this needs a search call by title, one per thin title.
+
+## 10. Chips, nested rows, and the second door for a title the list denies (fix12)
+
+What the 10:38-10:50 log showed:
+
+```
+DashServer routeF list 8897005422016611368:0:0: all=0/perPage=10 -> 2 rows
+resource list 8897005422016611368: routed 8 items
+```
+
+Two rows in the list, eight items on the sheet - and fix10's `pruneUnservable` deleted the six the
+list did not name. That is why San Andreas offered only 360p and 480p. The 1080p file itself was
+verified by hand the same day (`bytes 0-0/1000156881`, `filename=San Andreas-1080P.mp4`), so the
+list is simply thinner than the catalogue.
+
+```
+DashServer routeF list 6917397835717953296:0:0: all=0/perPage=10 -> 0 rows, all=1/... -> 0 rows
+DashServer routeF nothing for 6917397835717953296:0:0:1080
+resource list 6917397835717953296: routed 2 items        (no "learned" line: both are placeholders)
+```
+
+Land Shark has no row in any shape and both sheet items are notice clips. The retry came from the
+downloads page, where the alternate-subject route had been skipped by design.
+
+Changes:
+
+- `pruneUnservable` no longer deletes; it logs `routeF keeps N chip(s) the list omits …: 720p, 1080p`.
+- `observe()` walks `resolutions` / `resolutionList` children (a download row is often a container),
+  skips cover jpgs, accepts a chip with no size, and logs
+  `routeF learned N row(s) from the sheet for <sid>: 360p …B, 480p …B, 1080p …B`.
+- `pick()` prefers a sized row when two rows share a height.
+- `serveRouteF` now falls through to `AlternateSubjectLinker` (the subject's own `resourceDetectors`,
+  then the same-title subject that owns files) and serves those bytes:
+  `DashServer serving <key> from twin: 1080p <size>B`. The alternate route also runs on a
+  downloads-page refresh, where failed tasks are retried from.
+- One verdict line when nothing exists: `routeF nothing for <key> (no row in the list, no detector,
+  no twin: this title has no source we can see)`.
+
+Next log to read: `current_build_logs-9.txt`. Look for `routeF learned … 1080p`, `routeF keeps`,
+`serving … from Route F: 1080p`, and for Land Shark `serving … from twin` or the verdict line.
