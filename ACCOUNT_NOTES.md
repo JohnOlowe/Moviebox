@@ -76,3 +76,71 @@ of them are ours to fix and one is not.
 Practical consequence, now implemented: on a free session the door offers the free rows, ranks them
 by height, marks `vip<n>` rows it cannot serve, and marks `poisoned` rows whose length is the notice
 clip - so the sheet only advertises what a tap can actually deliver.
+
+## 5. Where the session actually lives, and what can be done about it
+
+This is the part that decides everything, and it is one interceptor.
+
+**How the app tells the server who it is.** `com.transsion.baselib.net.i.intercept(Chain)`
+(classes2.dex) runs on every BFF call:
+
+```
+token = ILoginApi.i().getToken()                     // UserInfo.getToken()
+if (token is empty)
+    request.header("X-Client-Token", "<timestamp>,<signature>")   // anonymous handshake
+    response = chain.proceed(request)
+    ILoginApi.h(response)                             // reads header "X-User" -> userId + JWT,
+                                                      // stores it in MMKV "login_user"
+else
+    request.header("Authorization", "Bearer " + token)            // the real session
+```
+
+So there are exactly two things the server can see: a **Bearer JWT** (a session), or an
+**X-Client-Token handshake** (an anonymous device asking to be given a guest account). Nothing else
+in the request - not `isVip`, not `X-PM-Active`, not any MemberInfo the DEX patches fake - is part
+of the identity.
+
+**Why this build is a guest.** `toolchain/patch_dex.py` patches `com.transsnet.login.r.a()` to
+`return true` (so `isLogin()` is always true) and `Q()`, `L()`, `R()`, `d()`, `f(String)`,
+`j(Context)` to `return-void` (so a 401 never logs out and the login screen never opens). The token
+path is therefore never exercised: the app always goes through the handshake and always ends up
+holding a **guest** JWT. `UserInfo.getNickname()` returning "Beloved" is a label on that guest.
+
+**Where the session is stored:** MMKV key `login_user` (per `docs/app_work.txt`), seeded at startup
+through `ILoginApi.c(UserInfo)` in `SplashActivity`, and read back through `ILoginApi.i()`. That is
+the single place a real session would have to be written.
+
+**What can be done about it.**
+
+1. *Nothing (current build).* Guest rows only: `requireMemberType:0`, user uploads, sometimes
+   1080p/2160p, sometimes the 824,720 notice clip. Honest, and it stops working no better or worse
+   after the VIP expires because it never had VIP.
+2. *Un-patch the login.* Revert `r.a()` and the six void patches so the sign-in screen works again;
+   signing in as the real account makes `getToken()` non-empty and every request carries
+   `Authorization: Bearer <your JWT>` - the sponsored 1080p rows come back exactly as they do for the
+   reference app, until 12/12/2026. Cost: the protections those patches provide (no forced logouts,
+   no login prompts interrupting flows) go away, and the build behaves like a normal app.
+3. *Seed the token directly.* Write the real JWT + userId into `login_user` / `ILoginApi.c(UserInfo)`
+   from a settings field. Same wire effect as (2), no patch reverted, but it needs the JWT in hand
+   (extractable from the official app's storage on a rooted/adb-enabled device) and it dies with the
+   token's own expiry.
+
+Whichever is chosen, the wire-level requirement is the same and worth stating plainly: **the server
+learns you are logged in only from `Authorization: Bearer <JWT>`**, and that JWT is minted by the
+login endpoints, not by anything the app can fabricate.
+
+## 6. Rotating a tainted device
+
+The `device_id` the backend judges is not the phone's: it is `md5(SALT + raw)`, where `raw` is the
+app's `apkdeviceid` (or a stored seed) - see `AppPatch.deriveCleanDeviceId`, and `gaid` is derived
+from that with `AppPatch.deriveGaid`. Consequences:
+
+- rotation is a constant: `DeviceIdentity.SALT` (`hx-mb-clean-dev-v3:` today). Bumping it presents
+  the backend with a device it has never judged, on every install, without touching app data;
+- rotation at runtime is `DeviceIdentity.rotateNow()`: picks a fresh seed, persists it in
+  `SharedPreferences` (`hx_device_identity/seed`) and counts the rotations. fix22 calls it once per
+  process when a title's every row comes back poisoned, and says so in the log;
+- the seed is persisted on purpose. A per-process random device id would present a new device on
+  every launch, which is indistinguishable from abuse and makes a taint impossible to reason about;
+- a new device id may also mean a fresh guest account (the handshake issues one per device), so a
+  title poisoned for the old identity can answer properly for the new one.

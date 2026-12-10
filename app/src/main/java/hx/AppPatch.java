@@ -201,9 +201,12 @@ public final class AppPatch {
         if (!explicitRaw) {
             String active = activeCleanDeviceId;
             if (active != null) return active;
+            // No apkdeviceid from the app: use a seed that survives a restart. A per-process
+            // random here would present the backend with a brand-new device on every launch,
+            // which looks like abuse and makes a taint impossible to reason about.
             String seed = fallbackRawDeviceSeed;
             if (seed == null) {
-                seed = UUID.randomUUID().toString().replace("-", "");
+                seed = DeviceIdentity.seed(null);
                 fallbackRawDeviceSeed = seed;
             }
             raw = seed;
@@ -212,7 +215,7 @@ public final class AppPatch {
             if (explicitRaw) activeCleanDeviceId = raw;
             return raw;
         }
-        String clean = md5HexUtf8("hx-mb-clean-dev-v2:" + raw);
+        String clean = md5HexUtf8(DeviceIdentity.SALT + raw);
         if (CLEAN_DEVICE_IDS.size() > 64) {
             CLEAN_DEVICE_IDS.clear();
         }

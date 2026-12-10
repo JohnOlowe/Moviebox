@@ -774,6 +774,16 @@ final class DownloadResourceDoor {
         if (poisoned == rows.size()) {
             line.append(" POISONED: every row is the anti-mod notice clip, so the client identity is")
                     .append(" suspect rather than the title being unavailable (ACCOUNT_NOTES.md 4)");
+            // A burned device_id never un-burns itself. Rotate once per process so the next start
+            // presents a device the backend has not judged; a loop here would be worse than the
+            // taint, so this happens at most once and says so.
+            if (POISON_ROTATED.compareAndSet(false, true)) {
+                try {
+                    DeviceIdentity.rotateNow(null);
+                    line.append(" -> rotating the device identity now; restart the app to use it");
+                } catch (Throwable ignored) {
+                }
+            }
         } else if (paid == rows.size()) {
             line.append(" all of these need a paid member; this account is ")
                     .append(VipState.describe());
@@ -783,6 +793,9 @@ final class DownloadResourceDoor {
         } catch (Throwable ignored) {
         }
     }
+
+    private static final java.util.concurrent.atomic.AtomicBoolean POISON_ROTATED =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
 
     private static volatile boolean identityLogged;
 
