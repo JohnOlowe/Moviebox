@@ -42,6 +42,9 @@ if [ ! -x "$VENDOR/jre/bin/java" ] || [ ! -f "$VENDOR/ecj.jar" ]; then
 fi
 
 JAVA="$VENDOR/jre/bin/java"
+# The dex writers are the heaviest step. 768m is what a normal host needs; a constrained
+# builder can lower it (MOVIEBOX_NATIVE_HEAP=448m) without touching the script.
+NATIVE_PATCH_HEAP="${MOVIEBOX_NATIVE_HEAP:-768m}"
 chmod +x "$VENDOR/jre/lib/jspawnhelper" 2>/dev/null || true
 ECJ="$VENDOR/ecj.jar"
 D8="$VENDOR/d8.jar"
@@ -137,7 +140,7 @@ if [ "$RUN_TESTS" -eq 1 ]; then
             "$ROOT/toolchain/test_support/android/util/Log.java" "$ROOT/toolchain/test_support/android/util/Xml.java"
         # Real HTTP, JSON, XML and fragmented-MP4 data; only Android logging/XML entry points are bridged.
         "$JAVA" -cp "$TEST_BRIDGES:$TEST_CLASSES:$MAIN_CLASSES:$TEST_HTTP_JAR:$VENDOR/test-json-20250517.jar:$TEST_XML_JAR:$CLASSPATH_JAR:$VENDOR/kotlin-stdlib.jar:$VENDOR/junit.jar:$VENDOR/hamcrest.jar:$ANDROID_JAR" \
-            org.junit.runner.JUnitCore hx.DownloadResourceMetadataTest hx.DownloadTransportTest hx.HistoryMatcherTest hx.HistoryNativeSearchTest hx.HistoryStartupTest hx.HistoryMatcherNavigationTest hx.AlternateSubjectLinkerTest
+            org.junit.runner.JUnitCore hx.DownloadResourceMetadataTest hx.DownloadTransportTest hx.DownloadResourceDoorTest hx.HistoryMatcherTest hx.HistoryNativeSearchTest hx.HistoryStartupTest hx.HistoryMatcherNavigationTest hx.AlternateSubjectLinkerTest
         # Constrained-heap concurrency/range regression: do not hide a 512 MiB phone OOM behind a large host heap.
         "$JAVA" -Xmx64m -cp "$TEST_BRIDGES:$TEST_CLASSES:$MAIN_CLASSES:$TEST_HTTP_JAR:$VENDOR/test-json-20250517.jar:$TEST_XML_JAR:$CLASSPATH_JAR:$VENDOR/kotlin-stdlib.jar:$VENDOR/junit.jar:$VENDOR/hamcrest.jar:$ANDROID_JAR" \
             org.junit.runner.JUnitCore hx.NativeListLoadSchedulerTest hx.DashReadMemoryTest
@@ -244,12 +247,12 @@ cp "$DEX1_DIR/classes.dex" "$STAGE/classes.dex"
 cp "$DEX10_DIR/classes.dex" "$STAGE/classes10.dex"
 python3 "$ROOT/toolchain/patch_dex.py" "$STAGE"
 # Fixed-offset patches must precede these symbolic rewrites; DEX IDs/offsets are rebuilt safely.
-"$JAVA" -Xmx768m -cp "$NATIVE_PATCH_CLASSES:$NATIVE_DEX_JAR" PatchDownloadTargets \
+"$JAVA" -Xmx"$NATIVE_PATCH_HEAP" -cp "$NATIVE_PATCH_CLASSES:$NATIVE_DEX_JAR" PatchDownloadTargets \
     "$STAGE/classes2.dex" "$WORK/download-targets.dex"
 cp "$WORK/download-targets.dex" "$STAGE/classes2.dex"
-"$JAVA" -Xmx768m -cp "$NATIVE_PATCH_CLASSES:$NATIVE_DEX_JAR" PatchNativeListLoads \
+"$JAVA" -Xmx"$NATIVE_PATCH_HEAP" -cp "$NATIVE_PATCH_CLASSES:$NATIVE_DEX_JAR" PatchNativeListLoads \
     "$STAGE/classes8.dex" "$WORK/native-lists.dex"
-"$JAVA" -Xmx768m -cp "$NATIVE_PATCH_CLASSES:$NATIVE_DEX_JAR" PatchWatchHistoryScroll \
+"$JAVA" -Xmx"$NATIVE_PATCH_HEAP" -cp "$NATIVE_PATCH_CLASSES:$NATIVE_DEX_JAR" PatchWatchHistoryScroll \
     "$WORK/native-lists.dex" "$WORK/watch-history-scroll.dex"
 cp "$WORK/watch-history-scroll.dex" "$STAGE/classes8.dex"
 

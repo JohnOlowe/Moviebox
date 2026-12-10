@@ -724,7 +724,8 @@ public final class CloudFrontPlayInfoClient {
         }
     }
 
-    private static Request signIfAvailable(Request req) {
+    /** Package-private so the Route F probe in DownloadResourceDoor signs requests the same way. */
+    static Request signIfAvailable(Request req) {
         try {
             if (!signerProbed) {
                 synchronized (CloudFrontPlayInfoClient.class) {

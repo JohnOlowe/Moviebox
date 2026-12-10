@@ -750,6 +750,21 @@ public final class DashServer {
                 } catch (Throwable ignored) {}
             }
         }
+        // Route F: ask the two questions the official app asks before it downloads anything -
+        // /resource/v2 (resolution=0, isVip=true) and then the start-download-resource claim.
+        // Whichever answer moves the remark is the one worth building on; seeing both in one
+        // log line is the whole point, so neither is inferred from the other.
+        try {
+            DownloadResourceDoor.Result routeF = DownloadResourceDoor.probe(
+                    DownloadResourceDoor.httpTransport(), subjectId, se, ep);
+            logI("DashServer routeF " + subjectId + ":" + se + ":" + ep + " v2 " + routeF.v2Log);
+            logI("DashServer routeF claim " + routeF.claimLog);
+            logI("DashServer routeF after-claim " + routeF.v2AfterClaimLog);
+            if (routeF.url != null) {
+                // A real byte check, not a guess from the URL's shape.
+                logI("DashServer routeF bytes " + routeF.urlLog + " " + statusOf(routeF.url));
+            }
+        } catch (Throwable ignored) {}
     }
 
     private static void logVariant(String label, String url) {

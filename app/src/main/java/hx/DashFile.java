@@ -75,7 +75,13 @@ final class DashFile {
     private static final int MAX_PENDING_CHUNKS = 2;
     // Shared across ALL files/ranges, not 24-48 MiB for every native range worker.
     private static final java.util.concurrent.Semaphore PREFETCH_SLOTS = new java.util.concurrent.Semaphore(32);
-    private static final String UNPACED_CDN_HOST = "sacdn.hakunaymatata.com";
+    /**
+     * Hosts that serve bytes without throttling, so the reader opens its unpaced pattern.
+     * `sacdn` serves the DASH manifests; `bcdn` serves the whole-file mp4s that /resource/v2
+     * hands back for a download, and it answers the same way.
+     */
+    private static final String[] UNPACED_CDN_HOSTS = new String[]{
+            "sacdn.hakunaymatata.com", "bcdn.hakunaymatata.com"};
     private static final int UNPACED_READ_CHUNK_BYTES = 256 * 1024;
     private static final int PACED_READ_CHUNK_BYTES = 256 * 1024;
     private static final int READ_AHEAD_BYTES = 512 * 1024;
@@ -464,7 +470,11 @@ final class DashFile {
     }
 
     static boolean isUnpacedCdn(String manifestUrl) {
-        return manifestUrl != null && manifestUrl.contains(UNPACED_CDN_HOST);
+        if (manifestUrl == null) return false;
+        for (String host : UNPACED_CDN_HOSTS) {
+            if (manifestUrl.contains(host)) return true;
+        }
+        return false;
     }
 
     String readPattern() {
