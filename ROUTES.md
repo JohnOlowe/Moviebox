@@ -381,3 +381,60 @@ The patched build is the same package, so installing over the official one keeps
 link it ever received is still on disk for the harvester. Running the official app *instead* solves
 nothing here - its own list for San Andreas is the same two-row answer this build gets, which is
 why the 1080p file had to be found by hand in the first place.
+
+## 12. Watching the app's traffic: proxy, or the interceptor itself (fix14)
+
+### The PC proxy route (works on this build, no root)
+
+This APK is `android:debuggable="true"` and `network_security_config.xml` carries
+
+```xml
+<debug-overrides>
+    <trust-anchors>
+        <certificates overridePins="true" src="user" />
+    </trust-anchors>
+</debug-overrides>
+```
+
+Debug-overrides are honoured only for a debuggable app, and this build is one - so a **user-installed**
+CA is trusted. Setup:
+
+1. `mitmproxy` (or HTTP Toolkit) on a PC, phone and PC on the same Wi-Fi.
+2. Phone Wi-Fi → Proxy → manual → PC's IP, port 8080.
+3. Browse `http://mitm.it` on the phone → Android → download the `.pem` → Settings → Security →
+   Encryption & credentials → Install a certificate → CA certificate → pick the file.
+4. Launch this build and open a title, its download sheet, and start a download.
+
+What that shows: every `/wefeed-mobile-bff/…` call with its full query and body, decrypted -
+including the calls the app itself makes when a quality chip is tapped, which is the thing we have
+been guessing at.
+
+What it will not show:
+
+* a **PCAPdroid** capture without a trusted CA - TLS is not decrypted, only hostnames/SNI and sizes;
+* the **released** official build if it is not debuggable - `debug-overrides` is ignored there, so a
+  user CA is not trusted and every connection fails with a certificate error;
+* anything pinned by `CertificatePinner` on a host the app pins (none seen so far in the field logs;
+  the catalogue hosts answer with `x-oss-cdn-auth: success`, not pinning).
+
+### The in-app route (added in fix14, needs nothing but the phone)
+
+The interceptor sees every request after TLS, so the patch prints an inventory and the bodies that
+decide what a download is:
+
+```
+capture path GET /wefeed-mobile-bff/subject-api/resource/v2  [resolution=720&all=0&perPage=20&page=1&se=0&epFrom=0&epTo=0]
+capture body /wefeed-mobile-bff/subject-api/resource/v2 {"code":0,"data":{"pager":{"hasMore":false,…}},"list":[…]}
+```
+
+Bounded: 120 distinct paths, 14 bodies (3 per endpoint: `/resource`, `/play-info`, `/get`,
+`/season-info`), 2400 characters each, noise parameters (`host`, `deviceId`, `nonce`, `sign`, `ts`)
+dropped.
+
+### What log10 already answered
+
+| question | answer from the log |
+| --- | --- |
+| Does `resolution=<chip>` filter the list? | No. `resolution=1080 -> 2 rows`, the same two rows as `resolution=0`. |
+| What does the app itself send? | `resolution=<chip> all=0 perPage=20 page=1 se=0 epFrom=0 epTo=0` for a movie, `se=1 epFrom=1 epTo=1` for a series. fix14 copies this shape first. |
+| Is the app's own storage a link store? | Not in plain text: `learned links: 0 link(s) in 400 file(s)`. Now 1200 files up to 32 MB, and it says so when empty. |

@@ -1,39 +1,38 @@
-# Route F handoff - fix13
+# Route F handoff - fix14
 
-APK: `/home/user/MovieBox-debug-fix13.apk` - 60,063,399 B,
-sha256 `108d6e5a76c9668d8fe55edd1ac269b44dbb3bdd12c164ef0b0e79171765e5d0`
-Source: `1736f58` (on `0a181f1`), published as `origin/check` `83e6d32`.
-Tests: 227 green.
+APK: `/home/user/MovieBox-debug-fix14.apk` - 60,067,496 B,
+sha256 `f8db8a1f24a38a86b8946d50bfb5bad282873841c24b319e82e5e5da0eeabbbc`
+Source: `3316b39` (on `fb9c81f`), published as `origin/check` `bd518ac`.
+Tests: 230 green.
 
-## Where fix12 left us
+## What log10 settled
 
-Chips are back (`routeF keeps 3 chip(s) the list omits for 8897005422016611368: 720p, 1080p,
-2160p`) but a 1080p request still ended as `serving … from Route F: 480p 254468988B (asked 1080p)`,
-because the list for that subject carries two rows and the high chips have no link of their own.
-Land Shark: `routeF nothing … (no row in the list, no detector, no twin)`.
+- `resolution=1080 -> 2 rows` - the per-chip query is **not** a filter; San Andreas still has two
+  rows at every height tried (720, 1080, 2160).
+- The app's own parameters, now printed: `resource list <sid> [resolution=720 all=0 perPage=20
+  page=1 se=0 epFrom=0 epTo=0]` for a movie, `se=1 epFrom=1 epTo=1` for a series.
+- `learned links: 0 link(s) in 400 file(s)` - the app's storage holds no plain URLs.
+- Land Shark: `routeF nothing … (no row in the list, no detector, no twin)`, still.
 
-## What the official app gives us
+## fix14
 
-1. **Its query.** `fetchForHeight` now asks the list with `resolution=<chip>`, the shape the app
-   uses per chip, once per coordinate+height. Every intercepted resource call logs the app's own
-   parameters: `resource list <sid> [resolution=1080 all=0 perPage=10 se=1 ep=1] : routed N items`.
-2. **Its stored answers.** `LearnedLinks` reads the app's own files (OkHttp cache, downloader
-   database, prefs) once, on a daemon thread, and keeps signed mp4 links with the height they name
-   and the subjectId found beside them. Last door in the byte path:
-   `DashServer serving <key> from storage: … the app received earlier`.
-3. **Its accounting.** Quality comes from the same bytes as the URL (`"resolution":1080`,
-   `-1080P.mp4`); a blob naming several qualities tags nothing instead of guessing.
+1. **In-app capture.** `capture path …` for every `/wefeed-mobile-bff/` endpoint the app calls
+   (deduplicated, with the meaningful query parameters), and `capture body …` for `/resource`,
+   `/play-info`, `/get`, `/season-info` - 3 each, 2400 chars, noise parameters dropped.
+2. **Its own call shape.** First query is now exactly the working app's: `all=0&perPage=20`.
+3. **Harvester widened** to 1200 files / 32 MB, and it says plainly when it finds nothing.
 
-Installing this build over the official app keeps the official app's data, so its whole history of
-received links is available to the harvester.
+## Watching traffic from a PC (works without root)
+
+This build is debuggable and its `network_security_config.xml` has
+`<debug-overrides><trust-anchors><certificates src="user"/></trust-anchors></debug-overrides>`, so a
+user CA is trusted: mitmproxy on a PC, Wi-Fi proxy to it, install its CA from `http://mitm.it` in
+Settings → Security → Install a certificate → CA certificate. Full details in `ROUTES.md` §12.
 
 ## What the next log should show
 
-- `DashServer learned links: N link(s) in M file(s)` - how much the app's own storage held.
-- `DashServer routeF list <sid>:<se>:<ep>: resolution=1080 -> N rows` - whether asking per height
-  changes the answer.
-- `resource list <sid> [resolution=… …]` - what the app asks when a chip is chosen.
-- `DashServer serving <key> from storage: …` or `from Route F: 1080p …`.
-- For Land Shark either `serving <key> from twin/storage` or the verdict line.
+- The `capture path` inventory - the complete list of endpoints the app talks to.
+- `capture body …` for the download list and play-info - the raw answers, before any rewriting.
+- `DashServer routeF list <sid>:<se>:<ep>: all=0/perPage=20 -> N rows`.
 
-Save the dump as `uploads/current_build_logs-10.txt`.
+Save the dump as `uploads/current_build_logs-11.txt`.
