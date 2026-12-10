@@ -81,13 +81,17 @@ final class DownloadResourceDoor {
     static String resourceQuery(String subjectId, int resolution, int se, int ep, int all,
                                 int perPage, int pagerMode, int endPosition) {
         int querySe = se > 0 ? se : 1;
-        int queryEp = ep > 0 ? ep : 1;
+        // The app never puts the wanted episode in epFrom/epTo. Its series calls are
+        //   perPage=1 &resolution=2160  (does this quality exist?)
+        //   perPage=20&pagerMode=1&startPosition=1&endPosition=12  (give me the window up to ep 12)
+        // with se=1&epFrom=1&epTo=1 in both. Sending epFrom=epTo=<ep> instead is what made this
+        // build's series rows disagree with the episode it asked for.
         return "subjectId=" + subjectId
                 + "&page=1&perPage=" + perPage + "&all=" + all
                 + "&startPosition=1&endPosition=" + endPosition + "&pagerMode=" + pagerMode
                 + "&resolution=" + resolution
                 + "&se=" + querySe
-                + "&epFrom=" + queryEp + "&epTo=" + queryEp
+                + "&epFrom=1&epTo=1"
                 + "&isVip=true";
     }
 
@@ -453,8 +457,10 @@ final class DownloadResourceDoor {
         if (!HEIGHT_ASKED.add(key)) return java.util.Collections.emptyList();
         java.util.List<Row> rows;
         try {
+            // perPage=1 is the app's own "does this quality exist" probe (MB_DownloadRes
+            // initGetPositions), and it costs one small answer per height.
             rows = rows(bodyOf(transport.get(PATH_V2 + "?"
-                    + resourceQuery(subjectId, height, se, ep))));
+                    + resourceQuery(subjectId, height, se, ep, 0, 1, 0, 1))));
         } catch (Throwable t) {
             rows = java.util.Collections.emptyList();
         }

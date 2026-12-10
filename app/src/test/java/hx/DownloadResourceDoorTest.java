@@ -52,12 +52,24 @@ public class DownloadResourceDoorTest {
                 DownloadResourceDoor.resourceQuery("8897005422016611368", 0, 0, 0, 0, 20));
     }
 
-    /** The series window: pagerMode=1 with endPosition at the episode that was asked for. */
+    /**
+     * The series window, verbatim from the official log (Normal People 1x12, 13:10):
+     *   perPage=20&...&startPosition=1&endPosition=12&pagerMode=1&resolution=2160&se=1&epFrom=1&epTo=1
+     * The wanted episode is endPosition - never epFrom/epTo.
+     */
     @Test
     public void anEpisodeWindowIsAskedForWithPagerModeOne() {
-        assertEquals("subjectId=4605052806511349552&page=1&perPage=20&all=0&startPosition=1"
-                        + "&endPosition=12&pagerMode=1&resolution=720&se=1&epFrom=12&epTo=12&isVip=true",
-                DownloadResourceDoor.resourceQuery("4605052806511349552", 720, 1, 12, 0, 20, 1, 12));
+        assertEquals("subjectId=3263548104431338664&page=1&perPage=20&all=0&startPosition=1"
+                        + "&endPosition=12&pagerMode=1&resolution=2160&se=1&epFrom=1&epTo=1&isVip=true",
+                DownloadResourceDoor.resourceQuery("3263548104431338664", 2160, 1, 12, 0, 20, 1, 12));
+    }
+
+    /** The app's "does this quality exist" probe is perPage=1 at that height. */
+    @Test
+    public void theQualityProbeAsksForOneRowAtThatHeight() {
+        assertEquals("subjectId=4605052806511349552&page=1&perPage=1&all=0&startPosition=1"
+                        + "&endPosition=1&pagerMode=0&resolution=1080&se=1&epFrom=1&epTo=1&isVip=true",
+                DownloadResourceDoor.resourceQuery("4605052806511349552", 1080, 1, 22, 0, 1, 0, 1));
     }
 
     @Test
