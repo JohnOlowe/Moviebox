@@ -59,12 +59,35 @@ final class DownloadResourceDoor {
      * `perPage=50`. Both are tried, and the answer with the most rows wins.
      */
     static String resourceQuery(String subjectId, int resolution, int se, int ep, int all, int perPage) {
+        return resourceQuery(subjectId, resolution, se, ep, all, perPage, 0, 1);
+    }
+
+    /**
+     * The exact call, with the two knobs the app actually varies.
+     *
+     * Read off the official app's own log (BuildTools `2026-12-09.log`, the San Andreas 1080P
+     * download at 16:37:01):
+     *
+     *   /subject-api/resource/v2?subjectId=8897005422016611368&page=1&perPage=20&all=0
+     *     &startPosition=1&endPosition=1&pagerMode=0&resolution=0&se=1&epFrom=1&epTo=1&isVip=true
+     *
+     * and for a series, windows of episodes: `pagerMode=1&startPosition=1&endPosition=12
+     * &resolution=720`. The thing this build got wrong for months is `se`: a movie has no season,
+     * so we sent `se=0&epFrom=0&epTo=0`, while the app sends `se=1&epFrom=1&epTo=1` for everything
+     * and only then receives the row whose resourceId it downloads - 3343204751356970288, "1080P
+     * San Andreas", the 1,000,156,881-byte file. Same endpoint, same everything else, two rows
+     * instead of five.
+     */
+    static String resourceQuery(String subjectId, int resolution, int se, int ep, int all,
+                                int perPage, int pagerMode, int endPosition) {
+        int querySe = se > 0 ? se : 1;
+        int queryEp = ep > 0 ? ep : 1;
         return "subjectId=" + subjectId
                 + "&page=1&perPage=" + perPage + "&all=" + all
-                + "&startPosition=1&endPosition=1&pagerMode=0"
+                + "&startPosition=1&endPosition=" + endPosition + "&pagerMode=" + pagerMode
                 + "&resolution=" + resolution
-                + "&se=" + se
-                + "&epFrom=" + ep + "&epTo=" + ep
+                + "&se=" + querySe
+                + "&epFrom=" + queryEp + "&epTo=" + queryEp
                 + "&isVip=true";
     }
 
@@ -530,13 +553,16 @@ final class DownloadResourceDoor {
     static java.util.List<Row> fetch(Transport transport, String subjectId, int se, int ep) {
         java.util.List<Row> best = new java.util.ArrayList<Row>();
         String shapes = "";
-        // The app itself sends all=0 with perPage=20 (field log 11:46: "resource list <sid>
-        // [resolution=720 all=0 perPage=20 page=1 se=0 epFrom=0 epTo=0]"), so that is the first
-        // shape tried here - the same call the working app makes, then two wider ones.
-        int[][] knobs = new int[][]{{0, 20}, {1, 20}, {1, 50}};
+        // Exactly the working app's call first (all=0, perPage=20, pagerMode=0), then the episode
+        // window it uses for a series (pagerMode=1, endPosition=ep), then a wider all=1 answer.
+        // {all, perPage, pagerMode, endPosition}
+        int[][] knobs = ep > 1
+                ? new int[][]{{0, 20, 0, 1}, {0, 20, 1, ep}, {1, 50, 0, 1}}
+                : new int[][]{{0, 20, 0, 1}, {1, 20, 0, 1}, {1, 50, 0, 1}};
         for (int i = 0; i < knobs.length; i++) {
             if (i > 0 && best.size() > 1) break;   // the plain answer was already plural
-            String query = resourceQuery(subjectId, 0, se, ep, knobs[i][0], knobs[i][1]);
+            String query = resourceQuery(subjectId, 0, se, ep, knobs[i][0], knobs[i][1],
+                    knobs[i][2], knobs[i][3]);
             java.util.List<Row> got;
             try {
                 got = rows(bodyOf(transport.get(PATH_V2 + "?" + query)));

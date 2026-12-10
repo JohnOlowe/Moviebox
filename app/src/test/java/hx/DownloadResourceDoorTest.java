@@ -41,6 +41,25 @@ public class DownloadResourceDoorTest {
         assertEquals(OFFICIAL_QUERY, DownloadResourceDoor.resourceQuery("1749212037701322576", 0, 1, 1));
     }
 
+    /**
+     * The official app's San Andreas 1080P call, verbatim from its own log. A movie has no season,
+     * so this build used to send se=0&epFrom=0&epTo=0 - and got two rows instead of five.
+     */
+    @Test
+    public void aMovieIsAskedForWithSeasonOneLikeTheOfficialApp() {
+        assertEquals("subjectId=8897005422016611368&page=1&perPage=20&all=0&startPosition=1"
+                        + "&endPosition=1&pagerMode=0&resolution=0&se=1&epFrom=1&epTo=1&isVip=true",
+                DownloadResourceDoor.resourceQuery("8897005422016611368", 0, 0, 0, 0, 20));
+    }
+
+    /** The series window: pagerMode=1 with endPosition at the episode that was asked for. */
+    @Test
+    public void anEpisodeWindowIsAskedForWithPagerModeOne() {
+        assertEquals("subjectId=4605052806511349552&page=1&perPage=20&all=0&startPosition=1"
+                        + "&endPosition=12&pagerMode=1&resolution=720&se=1&epFrom=12&epTo=12&isVip=true",
+                DownloadResourceDoor.resourceQuery("4605052806511349552", 720, 1, 12, 0, 20, 1, 12));
+    }
+
     @Test
     public void claimBodyCarriesExactlyTheThreeFieldsTheAppSends() {
         assertEquals("{\"items\":[{\"subjectId\":\"7496591575569810240\","

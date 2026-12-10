@@ -1,11 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <domain includeSubdomains="true">aoneroom.com</domain>
+    <!-- The catalogue hosts (aoneroom.com and its CDNs) answer over https, and the app also
+         pulls plain http from time to time, so cleartext stays allowed for the base config. -->
     <base-config cleartextTrafficPermitted="true">
         <trust-anchors>
+            <!-- System CAs as before, plus the user store, so a proxy CA installed from
+                 Settings > Security > Install a certificate is trusted. This used to be only
+                 under debug-overrides, which is inert whenever the app is not debuggable - and
+                 the point of this build is that its traffic can be watched. -->
             <certificates overridePins="true" src="system" />
+            <certificates overridePins="true" src="user" />
         </trust-anchors>
     </base-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">aoneroom.com</domain>
+        <trust-anchors>
+            <certificates overridePins="true" src="system" />
+            <certificates overridePins="true" src="user" />
+        </trust-anchors>
+    </domain-config>
     <debug-overrides>
         <trust-anchors>
             <certificates overridePins="true" src="user" />
