@@ -521,3 +521,34 @@ Two things follow.
 Both titles therefore need the same single fix, which fix15 already ships. If Land Shark still
 fails on fix16, the log line to look for is whether `routeF list 6917397835717953296:0:0` reports
 rows at all.
+
+## 15. The endpoint we never asked (field log 2026-12-10 12:43)
+
+The patched build's own log, from the phone, sitting next to the app's own calls:
+
+| title | our `/resource/v2` | the app's `/resource` (v1), same minute |
+| --- | --- | --- |
+| Frozen `3361412976908583976` | 0 rows (three shapes, then `resolution=1080` and `2160` probes: 0) | **2 rows**: 480p and 2160p, both with `resourceLink` |
+| Cheaper by the Dozen `4785208963543501304` | 1 row | **2 rows**: 480p and 1080p |
+| Land Shark `6917397835717953296` | 0 rows everywhere, then `direct open failed` | (the reference app got 1,760,119,334 B from `/v2` on its own account) |
+
+So `/v2` is not the only door, and on this build/account it is not even the reliable one. The app's
+own call is:
+
+```
+GET /wefeed-mobile-bff/subject-api/resource?subjectId=<sid>&page=1&perPage=20&all=0
+    &startPosition=1&endPosition=20&pagerMode=1&resolution=<h>&se=1&epFrom=1&epTo=1
+```
+
+- no `/v2`, and **no `isVip`** - the flag only appears on the v2 call;
+- `pagerMode=1` and `endPosition=20` even for a movie;
+- an episode is still carried by `endPosition`, never `epFrom`/`epTo`.
+
+fix18 asks that first, then `/v2`, then `/v2` with the VIP flag stripped (to test whether the flag
+is what empties the answer), then the wider `all=1` shapes. Every attempt is logged with the answer's
+`code`, `message`, `reason` and row count, because "0 rows" alone cannot tell an empty catalogue
+from a refusal.
+
+Also from this log: **824,720 B is not a size.** Two different films, two different qualities, one
+number - the notice clip in `/other/2026/10/10/80da…mp4`. A row that claims it is treated as
+unsized and gets a real DASH measurement before the sheet is allowed to show it.

@@ -676,7 +676,13 @@ public final class AppPatch {
         final List<String> origins = new ArrayList<String>();
         for (int i = 0; i < list.length(); i++) {
             JSONObject item = list.optJSONObject(i);
-            if (item == null || item.optLong("size", 0L) > 1L) continue;
+            if (item == null) continue;
+            long claimed = item.optLong("size", 0L);
+            // 824720 B is the notice clip that every user-uploaded row is seeded with, and a row
+            // pointing into `/other/` is that clip. The device log shows it on two different
+            // films at two different qualities (2026-12-10 12:43:14-15), so a row carrying it
+            // has no known length yet and still needs a real measurement.
+            if (claimed > 1L && claimed != DownloadResourceDoor.PLACEHOLDER_BYTES) continue;
             int res = item.optInt("resolution", fallbackQuality);
             int se = item.optInt("se", -1);
             int ep = item.optInt("ep", -1);

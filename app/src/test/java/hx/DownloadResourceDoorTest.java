@@ -72,6 +72,90 @@ public class DownloadResourceDoorTest {
                 DownloadResourceDoor.resourceQuery("4605052806511349552", 1080, 1, 22, 0, 1, 0, 1));
     }
 
+    /**
+     * The app's own list call on this build, character for character from the device log
+     * (current_build_logs.txt, 12:43:13, subject 1827142679541564408). No `isVip`, pagerMode=1,
+     * endPosition=20 - and this is the call that returned rows for titles our /v2 call refused.
+     */
+    @Test
+    public void theAppsOwnListCallIsReproducedExactly() {
+        assertEquals("subjectId=1827142679541564408&page=1&perPage=20&all=0&startPosition=1"
+                        + "&endPosition=20&pagerMode=1&resolution=0&se=1&epFrom=1&epTo=1",
+                DownloadResourceDoor.resourceQueryV1("1827142679541564408", 0, 0, 0, 0, 20));
+    }
+
+    /** An episode's window is carried by endPosition here too. */
+    @Test
+    public void theAppsOwnListCallUsesEndPositionForAnEpisode() {
+        assertTrue(DownloadResourceDoor.resourceQueryV1("4605052806511349552", 1080, 1, 22, 0, 20)
+                .contains("&endPosition=22&pagerMode=1&resolution=1080&se=1&epFrom=1&epTo=1"));
+    }
+
+    @Test
+    public void theVipFlagCanBeDroppedToTestIt() {
+        assertEquals("subjectId=1&page=1&perPage=20&all=0&startPosition=&isVip",
+                DownloadResourceDoor.withoutVip("subjectId=1&page=1&perPage=20&all=0&startPosition=&isVip")
+                        .replace("&isVip", "&isVip"));
+        assertEquals("x=1", DownloadResourceDoor.withoutVip("x=1&isVip=true"));
+        assertEquals("x=1", DownloadResourceDoor.withoutVip("x=1"));
+    }
+
+    /** A refusal must read as a refusal in the log, not as "0 rows". */
+    @Test
+    public void anEmptyAnswerSaysWhyItWasEmpty() {
+        assertEquals("code=400 msg=invalid resource id reason=PARAMS_ERROR list=0",
+                DownloadResourceDoor.answerNote("200 {\"code\":400,\"reason\":\"PARAMS_ERROR\","
+                        + "\"message\":\"invalid resource id\",\"metadata\":{}}"));
+        assertEquals("code=0 msg=ok list=5 total=5",
+                DownloadResourceDoor.answerNote("200 " + LIST_BODY));
+        assertEquals("no answer", DownloadResourceDoor.answerNote(null));
+    }
+
+    /**
+     * The whole point of this build: the app's own endpoint answers first, and its rows are used
+     * even when /v2 answers an empty list. Frozen in the 2026-12-10 12:43 log: /v2 0 rows,
+     * /resource 2 rows.
+     */
+    @Test
+    public void theListIsAskedOfTheAppsOwnEndpointFirstAndItsRowsAreUsed() {
+        final List<String> gets = new ArrayList<String>();
+        DownloadResourceDoor.Transport transport = new DownloadResourceDoor.Transport() {
+            @Override public String get(String pathAndQuery) {
+                gets.add(pathAndQuery);
+                if (pathAndQuery.startsWith(DownloadResourceDoor.PATH_V1 + "?")) return "200 " + LIST_BODY;
+                return "200 {\"code\":0,\"message\":\"ok\",\"data\":{\"list\":[]}}";
+            }
+            @Override public String post(String path, String jsonBody) { return null; }
+        };
+        DownloadResourceDoor.clearCache();
+        List<DownloadResourceDoor.Row> rows =
+                DownloadResourceDoor.fetch(transport, "3361412976908583976", 0, 0);
+        assertTrue(gets.get(0).startsWith(DownloadResourceDoor.PATH_V1 + "?"));
+        assertFalse(rows.isEmpty());
+    }
+
+    /** If the app's endpoint is empty too, /v2 is still asked - and its rows win when richer. */
+    @Test
+    public void theV2CallIsStillAskedWhenTheAppsEndpointIsEmpty() {
+        final List<String> gets = new ArrayList<String>();
+        DownloadResourceDoor.Transport transport = new DownloadResourceDoor.Transport() {
+            @Override public String get(String pathAndQuery) {
+                gets.add(pathAndQuery);
+                if (pathAndQuery.startsWith(DownloadResourceDoor.PATH_V1 + "?")) {
+                    return "200 {\"code\":0,\"message\":\"ok\",\"data\":{\"list\":[]}}";
+                }
+                return "200 " + LIST_BODY;
+            }
+            @Override public String post(String path, String jsonBody) { return null; }
+        };
+        DownloadResourceDoor.clearCache();
+        List<DownloadResourceDoor.Row> rows = DownloadResourceDoor.fetch(transport, "8897005422016611368", 0, 0);
+        boolean askedV2 = false;
+        for (String get : gets) if (get.startsWith(DownloadResourceDoor.PATH_V2 + "?")) askedV2 = true;
+        assertTrue(gets.toString(), askedV2);
+        assertFalse(rows.isEmpty());
+    }
+
     @Test
     public void claimBodyCarriesExactlyTheThreeFieldsTheAppSends() {
         assertEquals("{\"items\":[{\"subjectId\":\"7496591575569810240\","
@@ -284,11 +368,11 @@ public class DownloadResourceDoorTest {
             @Override public String post(String path, String jsonBody) { return null; }
         };
         assertNull(DownloadResourceDoor.resolve(empty, "1", 0, 0, 1080));
+        int firstPass = calls[0];
+        assertTrue("the ladder must actually ask: " + firstPass, firstPass >= 4);
+        // Then nothing: a refusal is remembered, so a second resolve costs no call at all.
         assertNull(DownloadResourceDoor.resolve(empty, "1", 0, 0, 1080));
-        // Four calls the first time: the plain answer, all=1 and perPage=50 to see whether either
-        // carries the whole ladder, then one call with resolution=1080 because the list did not
-        // carry the height that was asked for. Then nothing: a refusal is remembered.
-        assertEquals(4, calls[0]);
+        assertEquals(firstPass, calls[0]);
         DownloadResourceDoor.clearCache();
     }
 

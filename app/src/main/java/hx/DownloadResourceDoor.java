@@ -41,7 +41,52 @@ import okhttp3.ResponseBody;
 final class DownloadResourceDoor {
 
     static final String PATH_V2 = "/wefeed-mobile-bff/subject-api/resource/v2";
+    /**
+     * The other list endpoint, and the one this build never asked.
+     *
+     * The phone's own log (current_build_logs.txt, 2026-12-10 12:43:13-15) shows the app on this
+     * device calling `/subject-api/resource` - no `/v2` - and getting rows back for subjects where
+     * our `/v2` call answered an empty list minutes apart:
+     *
+     *   Frozen 3361412976908583976   our /v2: 0 rows    app's /resource: 2 rows (480p + 2160p)
+     *   Cheaper by the Dozen 4785208963543501304  our /v2: 1 row   app's /resource: 2 rows
+     *
+     * The reference app reaches for /v2 and gets a full ladder; on this account and this region
+     * /v2 answers `code:0` with an empty list for some titles. An empty list is not "no source".
+     */
+    static final String PATH_V1 = "/wefeed-mobile-bff/subject-api/resource";
+
+    /**
+     * 824,720 bytes is the notice clip that user-uploaded rows are seeded with - the same number
+     * on two different films at two different qualities in the device log (12:43:14-15). A row
+     * carrying it has no known length yet, and treating it as one is how a sheet shows a real
+     * size for a file it will never download.
+     */
+    static final long PLACEHOLDER_BYTES = 824720L;
     static final String PATH_START = "/wefeed-mobile-bff/subject-api/start-download-resource";
+
+    /**
+     * The app's own list call, byte for byte from the device log:
+     *
+     *   subjectId=1827142679541564408&page=1&perPage=20&all=0&startPosition=1&endPosition=20
+     *     &pagerMode=1&resolution=0&se=1&epFrom=1&epTo=1
+     *
+     * Note what it does not carry: `isVip`. The /v2 call adds it; this one does not.
+     */
+    static String resourceQueryV1(String subjectId, int resolution, int se, int ep, int all, int perPage) {
+        int querySe = se > 0 ? se : 1;
+        int end = ep > 1 ? ep : 20;
+        return "subjectId=" + subjectId + "&page=1&perPage=" + perPage + "&all=" + all
+                + "&startPosition=1&endPosition=" + end + "&pagerMode=1&resolution=" + resolution
+                + "&se=" + querySe + "&epFrom=1&epTo=1";
+    }
+
+    /** The same /v2 call with the VIP flag removed, to see whether the flag is what empties it. */
+    static String withoutVip(String query) {
+        if (query == null) return null;
+        String flag = "&isVip=true";
+        return query.endsWith(flag) ? query.substring(0, query.length() - flag.length()) : query;
+    }
 
     /** Same shape as the official call, with its own numbers. */
     static String resourceQuery(String subjectId, int resolution, int se, int ep) {
@@ -456,18 +501,28 @@ final class DownloadResourceDoor {
         String key = subjectId + ":" + se + ":" + ep + ":" + height;
         if (!HEIGHT_ASKED.add(key)) return java.util.Collections.emptyList();
         java.util.List<Row> rows;
+        String note = "";
         try {
-            // perPage=1 is the app's own "does this quality exist" probe (MB_DownloadRes
-            // initGetPositions), and it costs one small answer per height.
-            rows = rows(bodyOf(transport.get(PATH_V2 + "?"
-                    + resourceQuery(subjectId, height, se, ep, 0, 1, 0, 1))));
+            // The app's own list call at that height first - it is the one that answers on this
+            // account - then the /v2 probe, whose perPage=1 is what MB_DownloadRes asks.
+            String first = transport.get(PATH_V1 + "?"
+                    + resourceQueryV1(subjectId, height, se, ep, 0, 20));
+            rows = rows(bodyOf(first));
+            note = "v1 [" + answerNote(first) + "]";
+            if (rows.isEmpty()) {
+                String second = transport.get(PATH_V2 + "?"
+                        + resourceQuery(subjectId, height, se, ep, 0, 1, 0, 1));
+                rows = rows(bodyOf(second));
+                note += ", v2 [" + answerNote(second) + "]";
+            }
         } catch (Throwable t) {
             rows = java.util.Collections.emptyList();
         }
+        final String noteForLog = note;
         try {
             DashServer.logI("DashServer routeF list " + subjectId + ":" + se + ":" + ep
                     + ": resolution=" + height + " -> " + rows.size() + " rows"
-                    + (rows.isEmpty() ? " (the list does not have that height)" : ""));
+                    + (rows.isEmpty() ? " (" + noteForLog + ")" : ""));
         } catch (Throwable ignored) {
         }
         return rows;
@@ -507,7 +562,9 @@ final class DownloadResourceDoor {
 
     static long knownSize(String subjectId, int se, int ep, int height) {
         Row row = resolve(subjectId, se, ep, height);
-        return row != null && row.size > 1 ? row.size : 0L;
+        if (row == null || row.size <= 1L) return 0L;
+        // The seeded notice length is not this film's length.
+        return row.size == PLACEHOLDER_BYTES ? 0L : row.size;
     }
 
     /** Rows for one coordinate, cached; a miss costs one list call. */
@@ -562,21 +619,34 @@ final class DownloadResourceDoor {
         // Exactly the working app's call first (all=0, perPage=20, pagerMode=0), then the episode
         // window it uses for a series (pagerMode=1, endPosition=ep), then a wider all=1 answer.
         // {all, perPage, pagerMode, endPosition}
+        // {endpoint, all, perPage, pagerMode, endPosition}
+        //   endpoint 0 = /resource/v2, 1 = /resource (the app's own), 2 = /resource/v2 without isVip
         int[][] knobs = ep > 1
-                ? new int[][]{{0, 20, 0, 1}, {0, 20, 1, ep}, {1, 50, 0, 1}}
-                : new int[][]{{0, 20, 0, 1}, {1, 20, 0, 1}, {1, 50, 0, 1}};
+                ? new int[][]{{1, 0, 20, 1, ep}, {0, 0, 20, 0, 1}, {0, 0, 20, 1, ep}, {2, 0, 20, 0, 1},
+                        {1, 1, 50, 1, ep}, {0, 1, 50, 0, 1}}
+                : new int[][]{{1, 0, 20, 1, 20}, {0, 0, 20, 0, 1}, {2, 0, 20, 0, 1},
+                        {1, 1, 50, 1, 20}, {0, 1, 50, 0, 1}};
         for (int i = 0; i < knobs.length; i++) {
             if (i > 0 && best.size() > 1) break;   // the plain answer was already plural
-            String query = resourceQuery(subjectId, 0, se, ep, knobs[i][0], knobs[i][1],
-                    knobs[i][2], knobs[i][3]);
+            int endpoint = knobs[i][0];
+            String query = endpoint == 1
+                    ? resourceQueryV1(subjectId, 0, se, ep, knobs[i][1], knobs[i][2])
+                    : resourceQuery(subjectId, 0, se, ep, knobs[i][1], knobs[i][2],
+                            knobs[i][3], knobs[i][4]);
+            if (endpoint == 2) query = withoutVip(query);
+            String path = endpoint == 1 ? PATH_V1 : PATH_V2;
+            String answer = null;
             java.util.List<Row> got;
             try {
-                got = rows(bodyOf(transport.get(PATH_V2 + "?" + query)));
+                answer = transport.get(path + "?" + query);
+                got = rows(bodyOf(answer));
             } catch (Throwable t) {
                 got = java.util.Collections.emptyList();
             }
             if (shapes.length() > 0) shapes += ", ";
-            shapes += "all=" + knobs[i][0] + "/perPage=" + knobs[i][1] + " -> " + got.size() + " rows";
+            shapes += (endpoint == 1 ? "v1" : endpoint == 2 ? "v2-novip" : "v2")
+                    + "/all=" + knobs[i][1] + "/perPage=" + knobs[i][2] + " -> " + got.size() + " rows"
+                    + (got.isEmpty() ? " [" + answerNote(answer) + "]" : "");
             if (got.size() > best.size()) best = got;
         }
         logShapes(subjectId + ":" + se + ":" + ep, shapes, best.size());
@@ -899,6 +969,29 @@ final class DownloadResourceDoor {
         if (statusAndBody == null) return "no answer";
         int space = statusAndBody.indexOf(' ');
         return space < 0 ? statusAndBody : statusAndBody.substring(0, space);
+    }
+
+    /**
+     * What an answer actually said, for the log: `code=0 msg=ok list=2`.
+     *
+     * "0 rows" on its own cannot tell an empty catalogue from a refusal, and a refusal is exactly
+     * what we needed to see in the 2026-12-10 12:43 log for five titles in a row.
+     */
+    static String answerNote(String statusAndBody) {
+        if (statusAndBody == null) return "no answer";
+        String body = bodyOf(statusAndBody);
+        if (body == null || body.isEmpty()) return "empty body";
+        String code = firstNumberAfter(body, "code");
+        String message = firstStringAfter(body, "message");
+        String reason = firstStringAfter(body, "reason");
+        String total = firstNumberAfter(body, "totalCount");
+        StringBuilder out = new StringBuilder();
+        out.append("code=").append(code == null ? "absent" : code);
+        if (message != null && !message.isEmpty()) out.append(" msg=").append(message);
+        if (reason != null && !reason.isEmpty()) out.append(" reason=").append(reason);
+        out.append(" list=").append(rows(body).size());
+        if (total != null) out.append(" total=").append(total);
+        return out.toString();
     }
 
     private static String oneLine(String body) {
