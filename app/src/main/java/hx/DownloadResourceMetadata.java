@@ -204,6 +204,8 @@ final class DownloadResourceMetadata {
                 changed++;
             }
         }
+        int pruned = pruneUnservable(data, sid);
+        if (pruned > 0) changed += pruned;
         // The popup uses collectionResolutions.averageSize, not just list[].size.
         // Only a standalone movie has a per-quality single-file size. Never divide series totals.
         if (type == 1) {
@@ -220,6 +222,46 @@ final class DownloadResourceMetadata {
             }
         }
         return changed;
+    }
+
+    /**
+     * Remove rows for qualities the catalogue does not actually have.
+     *
+     * "Why are some of the qualities still not available?" - because they were offered by a
+     * manifest ladder that does not exist. The download list is the authority on what can be
+     * fetched, so a quality it does not carry is not offered at 0 B or at a size that will not
+     * arrive; it is not offered at all. Rows for coordinates the list says nothing about (a page
+     * holds ten episodes) are left alone.
+     */
+    static int pruneUnservable(JSONObject data, String sid) {
+        if (data == null) return 0;
+        JSONArray list = data.optJSONArray("list");
+        if (list == null || list.length() == 0) return 0;
+        int removed = 0;
+        JSONArray kept = new JSONArray();
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject row = list.optJSONObject(i);
+            if (row == null) continue;
+            int se = row.optInt("se", -1);
+            int ep = row.optInt("ep", -1);
+            int quality = row.optInt("resolution", 0);
+            java.util.Set<Integer> available = null;
+            if (se >= 0 && ep >= 0 && quality > 0) {
+                available = DownloadResourceDoor.availableQualities(sid, se, ep);
+            }
+            if (available != null && !available.isEmpty() && !available.contains(quality)) {
+                removed++;
+                continue;
+            }
+            kept.put(row);
+        }
+        if (removed == 0) return 0;
+        try {
+            data.put("list", kept);
+        } catch (Exception restore) {
+            return 0;
+        }
+        return removed;
     }
 
     static int routeItem(String sid, JSONObject item, int parentQuality, int parentSe,

@@ -232,18 +232,35 @@ final class DownloadResourceDoor {
         final long size;
         final int episode;
         final int linkType;
+        final int se;
+        final int ep;
 
-        Row(String resourceId, String url, int resolution, long size, int episode, int linkType) {
+        Row(String resourceId, String url, int resolution, long size, int episode, int linkType,
+            int se, int ep) {
             this.resourceId = resourceId;
             this.url = url;
             this.resolution = resolution;
             this.size = size;
             this.episode = episode;
             this.linkType = linkType;
+            this.se = se;
+            this.ep = ep;
+        }
+
+        /** True when this row is the episode the caller asked for, or a movie when neither side is. */
+        boolean at(int wantedSe, int wantedEp) {
+            if (wantedSe <= 0 && wantedEp <= 0) return se <= 0 && ep <= 0;
+            return se == wantedSe && ep == wantedEp;
         }
 
         String describe() {
-            return resolution + "p " + size + "B " + DownloadResourceDoor.describe(url);
+            return (se > 0 || ep > 0 ? "s" + se + "e" + ep + " " : "")
+                    + resolution + "p " + size + "B " + DownloadResourceDoor.describe(url);
+        }
+
+        /** Short form for the "here is everything the catalogue offered" line. */
+        String brief() {
+            return (se > 0 || ep > 0 ? "s" + se + "e" + ep + " " : "") + resolution + "p " + size + "B";
         }
     }
 
@@ -262,7 +279,9 @@ final class DownloadResourceDoor {
                         asInt(firstNumberAfter(object, "resolution")),
                         asLong(firstNumberAfter(object, "size")),
                         asInt(firstNumberAfter(object, "episode")),
-                        asInt(firstNumberAfter(object, "linkType"))));
+                        asInt(firstNumberAfter(object, "linkType")),
+                        asInt(firstNumberAfter(object, "se")),
+                        asInt(firstNumberAfter(object, "ep"))));
             }
             at = json.indexOf("\"resourceLink\"", at + 14);
         }
@@ -270,25 +289,43 @@ final class DownloadResourceDoor {
     }
 
     /**
-     * The row to download for a requested height: exact, else the best one below it, else the
+     * The row to download for one episode and one height.
+     *
+     * Coordinate first: a series list is one row per episode, so choosing by height alone served
+     * whichever episode happened to be first - field log 2026-12-10 09:49 asked for 1x12 and the
+     * list's first row was episode 101. Then the height: exact, else the best below it, else the
      * nearest above. A height of 0 means the caller did not pick one, so take the best row up to
      * 1080p - the catalogue also lists 2160p, and that is not a thing to spend data on by accident.
      */
-    static Row pick(java.util.List<Row> rows, int height) {
+    static Row pick(java.util.List<Row> rows, int se, int ep, int height) {
         if (rows == null || rows.isEmpty()) return null;
+        java.util.ArrayList<Row> matching = new java.util.ArrayList<Row>();
+        for (Row row : rows) {
+            if (row.at(se, ep)) matching.add(row);
+        }
+        java.util.List<Row> candidates;
+        if (se <= 0 && ep <= 0) {
+            // A movie is one file; rows that do not carry a coordinate still describe it.
+            candidates = matching.isEmpty() ? rows : matching;
+        } else {
+            // For an episode, a row for a different episode is the wrong film's bytes. Refuse to
+            // guess: no match means the caller falls back to its own path, and the log says so.
+            if (matching.isEmpty()) return null;
+            candidates = matching;
+        }
         Row best = null;
         if (height > 0) {
             Row exact = null;
             Row below = null;
             Row above = null;
-            for (Row row : rows) {
+            for (Row row : candidates) {
                 if (row.resolution == height && exact == null) exact = row;
                 else if (row.resolution < height && (below == null || row.resolution > below.resolution)) below = row;
                 else if (row.resolution > height && (above == null || row.resolution < above.resolution)) above = row;
             }
             best = exact != null ? exact : below != null ? below : above;
         } else {
-            for (Row row : rows) {
+            for (Row row : candidates) {
                 if (row.resolution > 1080) continue;
                 if (best == null || row.resolution > best.resolution) best = row;
             }
@@ -297,8 +334,20 @@ final class DownloadResourceDoor {
     }
 
     /** The list for one coordinate, from an answer we already have. */
-    static Row resolveFrom(String json, int height) {
-        return pick(rows(json), height);
+    static Row resolveFrom(String json, int se, int ep, int height) {
+        return pick(rows(json), se, ep, height);
+    }
+
+    /** Every row in one answer, for a log line that shows what the catalogue really offers. */
+    static String rowsLog(String json) {
+        java.util.List<Row> rows = rows(json);
+        if (rows.isEmpty()) return "no rows";
+        StringBuilder out = new StringBuilder();
+        for (Row row : rows) {
+            if (out.length() > 0) out.append(", ");
+            out.append(row.brief());
+        }
+        return out.toString();
     }
 
     /**
@@ -330,11 +379,58 @@ final class DownloadResourceDoor {
     }
 
     static Row resolve(Transport transport, String subjectId, int se, int ep, int height) {
-        if (subjectId == null || subjectId.isEmpty()) return null;
+        java.util.List<Row> rows = rowsFor(transport, subjectId, se, ep);
+        return pick(rows, se, ep, height);
+    }
+
+    /**
+     * The exact length of the file that will actually be served for this coordinate, or 0.
+     * This is what the download sheet asks for, so it must answer with the size of the row the
+     * downloader will be given - not with a manifest's length and not with a guess.
+     */
+    /**
+     * The qualities the catalogue really has for one coordinate, as a set of heights.
+     *
+     * Returns null when the list says nothing about that coordinate - one page covers ten
+     * episodes, so a missing episode is not evidence that it has no qualities.
+     */
+    static java.util.Set<Integer> qualitiesFor(java.util.List<Row> rows, int se, int ep) {
+        if (rows == null || rows.isEmpty()) return null;
+        java.util.HashSet<Integer> present = new java.util.HashSet<Integer>();
+        int matches = 0;
+        for (Row row : rows) {
+            if (!row.at(se, ep)) continue;
+            matches++;
+            if (row.resolution > 0) present.add(row.resolution);
+        }
+        return matches == 0 ? null : present;
+    }
+
+    static java.util.Set<Integer> qualitiesFor(String json, int se, int ep) {
+        return qualitiesFor(rows(json), se, ep);
+    }
+
+    /** Same question against the live list (cached; a miss costs one call). */
+    static java.util.Set<Integer> availableQualities(String subjectId, int se, int ep) {
+        return qualitiesFor(rowsFor(subjectId, se, ep), se, ep);
+    }
+
+    static long knownSize(String subjectId, int se, int ep, int height) {
+        Row row = resolve(subjectId, se, ep, height);
+        return row != null && row.size > 1 ? row.size : 0L;
+    }
+
+    /** Rows for one coordinate, cached; a miss costs one list call. */
+    static java.util.List<Row> rowsFor(String subjectId, int se, int ep) {
+        return rowsFor(httpTransport(), subjectId, se, ep);
+    }
+
+    static java.util.List<Row> rowsFor(Transport transport, String subjectId, int se, int ep) {
+        if (subjectId == null || subjectId.isEmpty()) return java.util.Collections.emptyList();
         String key = subjectId + ":" + se + ":" + ep;
         long now = System.currentTimeMillis();
         CachedRows cached = CACHE.get(key);
-        if (cached != null && now - cached.at < CACHE_TTL_MS) return pick(cached.rows, height);
+        if (cached != null && now - cached.at < CACHE_TTL_MS) return cached.rows;
         java.util.List<Row> rows;
         try {
             String body = bodyOf(transport.get(PATH_V2 + "?" + resourceQuery(subjectId, 0, se, ep)));
@@ -343,8 +439,31 @@ final class DownloadResourceDoor {
             rows = new java.util.ArrayList<Row>();
         }
         CACHE.put(key, new CachedRows(rows, now));
-        return pick(rows, height);
+        return rows;
     }
+
+    /** Fill the cache in the background so the sheet has real sizes before it is opened. */
+    static void prefetch(final String subjectId, final int se, final int ep) {
+        if (subjectId == null || subjectId.isEmpty()) return;
+        final String key = subjectId + ":" + se + ":" + ep;
+        CachedRows cached = CACHE.get(key);
+        if (cached != null && System.currentTimeMillis() - cached.at < CACHE_TTL_MS) return;
+        if (!PREFETCHING.add(key)) return;
+        Thread worker = new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    rowsFor(subjectId, se, ep);
+                } finally {
+                    PREFETCHING.remove(key);
+                }
+            }
+        }, "mb-route-f");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    private static final java.util.Set<String> PREFETCHING = java.util.Collections.newSetFromMap(
+            new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
 
     /**
      * Spans of every `{...}` in the body, string-aware, so an item's fields can be read as a unit
@@ -404,6 +523,7 @@ final class DownloadResourceDoor {
     /** What one probe found. Every field is already a log-ready string. */
     static final class Result {
         String v2Log = "not tried";
+        String rowsLog = "not tried";
         String bodyLog = "not tried";
         String factsLog = "not tried";
         String url;
@@ -429,6 +549,7 @@ final class DownloadResourceDoor {
         result.url = firstMediaUrl(firstBody);
         result.urlLog = describe(result.url);
         result.bodyLog = bodyPreview(firstBody);
+        result.rowsLog = rowsLog(firstBody);
         result.factsLog = itemFacts(firstBody);
         result.v2Log = statusOf(first) + " " + (result.url == null
                 ? "no downloadable link" : result.urlLog + (looksLikeNotice(result.url) ? " (notice)" : ""));

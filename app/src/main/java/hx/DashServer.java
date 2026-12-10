@@ -130,9 +130,20 @@ public final class DashServer {
                 + (qualityFallback ? "&fallback=1" : "");
     }
 
+    /**
+     * The length the download sheet should print for one row.
+     *
+     * A DASH session is one answer; the catalogue's own download list is the other, and it is the
+     * one that decides what will actually be served - so it is asked second and wins whenever
+     * there is no session. That is what stops a series episode reporting 0 B: the list carries a
+     * per-episode size even when the manifest for that episode never opens.
+     */
     public static long knownLength(String subjectId, int se, int ep, int resolution) {
         DashFile cached = sessions.get(subjectId + ":" + se + ":" + ep + ":" + resolution);
-        return cached != null && cached.length > 1 && matchesExpectedDuration(subjectId, cached) ? cached.length : 0L;
+        if (cached != null && cached.length > 1 && matchesExpectedDuration(subjectId, cached)) {
+            return cached.length;
+        }
+        return DownloadResourceDoor.knownSize(subjectId, se, ep, resolution);
     }
 
     /** Never nest a loopback URL as another loopback server's fallback origin. */
@@ -164,6 +175,8 @@ public final class DashServer {
             if (resolution <= 0 || se < 0 || ep < 0) return 0L;
             long known = knownLength(cleanSid, se, ep, resolution);
             if (known > 1) return known;
+            long listed = DownloadResourceDoor.knownSize(cleanSid, se, ep, resolution);
+            if (listed > 1) return listed;
             try {
                 DashFile file = getOrOpen(cleanSid, se, ep, resolution);
                 if (file != null && file.length > 1) return file.length;
@@ -305,6 +318,13 @@ public final class DashServer {
             return createEmptyResponse(req, 503, "Service Unavailable", 0L);
         }
 
+        // The manifest opened, but not at the height that was asked for ("served 480p instead of
+        // 1080p"). If the catalogue's own list carries that height, serve it instead: that is the
+        // quality the row advertised and its size is the size the row printed.
+        Response atRequestedHeight = serveRouteFWhenTaller(chain, req, subjectId, se, ep, res,
+                rangeHeader, isHead);
+        if (atRequestedHeight != null) return atRequestedHeight;
+
         long total = file.length;
         if (total <= 1) return createEmptyResponse(req, 502, "Empty DASH stream", 0L);
         HttpByteRange range = HttpByteRange.parse(rangeHeader, total, isHead);
@@ -312,6 +332,41 @@ public final class DashServer {
         // Only HEAD is bodyless. GET bytes=0- must work for both players and download workers.
         InputStream stream = isHead ? new ByteArrayInputStream(new byte[0]) : lazyRange(file, range.start, range.end);
         return createStreamResponse(req, range, stream);
+    }
+
+    /**
+     * What the manifest actually served for a coordinate, when it was less than was asked for.
+     * Recorded by getOrOpen; absent means no substitution happened.
+     */
+    private static final java.util.Map<String, Integer> SERVED_HEIGHTS =
+            new java.util.concurrent.ConcurrentHashMap<String, Integer>();
+
+    /** One decision per coordinate, so a download never switches source between ranges. */
+    private static final java.util.Map<String, Boolean> ROUTE_F_CHOSEN =
+            new java.util.concurrent.ConcurrentHashMap<String, Boolean>();
+
+    private static Response serveRouteFWhenTaller(Interceptor.Chain chain, Request req,
+                                                  String subjectId, int se, int ep, int res,
+                                                  String rangeHeader, boolean isHead) {
+        if (res <= 0) return null;
+        String key = subjectId + ":" + se + ":" + ep + ":" + res;
+        Boolean chosen = ROUTE_F_CHOSEN.get(key);
+        if (Boolean.FALSE.equals(chosen)) return null;
+        Integer served = SERVED_HEIGHTS.get(key);
+        if (chosen == null) {
+            if (served == null || served <= 0 || served >= res) return null;   // nothing substituted
+            DownloadResourceDoor.Row row = DownloadResourceDoor.resolve(subjectId, se, ep, res);
+            if (row == null || row.resolution < served) {
+                ROUTE_F_CHOSEN.put(key, Boolean.FALSE);   // the list is no better: keep the manifest
+                return null;
+            }
+        }
+        Response response = serveRouteF(chain, req, subjectId, se, ep, res, rangeHeader, isHead);
+        if (response != null) {
+            ROUTE_F_CHOSEN.put(key, Boolean.TRUE);
+            return response;
+        }
+        return null;
     }
 
     /** Logged once per coordinate so a fifty-range download does not print fifty lines. */
@@ -727,6 +782,9 @@ public final class DashServer {
                 if (!matchesExpectedDuration(subjectId, opened)) {
                     throw new IOException("DASH duration does not match the selected movie");
                 }
+                if (servedHeight[0] > 0) {
+                    SERVED_HEIGHTS.put(subjectId + ":" + se + ":" + ep + ":" + resolution, servedHeight[0]);
+                }
                 sessions.put(key, opened);
                 return opened;
             }
@@ -815,6 +873,7 @@ public final class DashServer {
                     DownloadResourceDoor.httpTransport(), subjectId, se, ep);
             logI("DashServer routeF " + subjectId + ":" + se + ":" + ep + " v2 " + routeF.v2Log);
             logI("DashServer routeF row " + routeF.factsLog);
+            logI("DashServer routeF rows " + routeF.rowsLog);
             logI("DashServer routeF body " + routeF.bodyLog);
             logI("DashServer routeF claim " + routeF.claimLog);
             logI("DashServer routeF after-claim " + routeF.v2AfterClaimLog);

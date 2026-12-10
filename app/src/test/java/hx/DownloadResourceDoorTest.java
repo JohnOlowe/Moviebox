@@ -8,6 +8,7 @@ import java.util.List;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -210,15 +211,15 @@ public class DownloadResourceDoorTest {
 
     @Test
     public void theRequestedHeightWinsAndGaplesslyDegrades() {
-        assertEquals(1080, DownloadResourceDoor.resolveFrom(LIST_BODY, 1080).resolution);
-        assertEquals(2160, DownloadResourceDoor.resolveFrom(LIST_BODY, 2160).resolution);
+        assertEquals(1080, DownloadResourceDoor.resolveFrom(LIST_BODY, 0, 0, 1080).resolution);
+        assertEquals(2160, DownloadResourceDoor.resolveFrom(LIST_BODY, 0, 0, 2160).resolution);
         assertEquals("900p asks for the best below it", 720,
-                DownloadResourceDoor.resolveFrom(LIST_BODY, 900).resolution);
+                DownloadResourceDoor.resolveFrom(LIST_BODY, 0, 0, 900).resolution);
         assertEquals("300p asks for the nearest above", 360,
-                DownloadResourceDoor.resolveFrom(LIST_BODY, 300).resolution);
+                DownloadResourceDoor.resolveFrom(LIST_BODY, 0, 0, 300).resolution);
         assertEquals("no height at all stops at 1080p", 1080,
-                DownloadResourceDoor.resolveFrom(LIST_BODY, 0).resolution);
-        assertNull(DownloadResourceDoor.resolveFrom("{\"data\":{\"list\":[]}}", 1080));
+                DownloadResourceDoor.resolveFrom(LIST_BODY, 0, 0, 0).resolution);
+        assertNull(DownloadResourceDoor.resolveFrom("{\"data\":{\"list\":[]}}", 0, 0, 1080));
     }
 
     @Test
@@ -255,6 +256,76 @@ public class DownloadResourceDoorTest {
         assertNull(DownloadResourceDoor.resolve(empty, "1", 0, 0, 1080));
         assertEquals(1, calls[0]);
         DownloadResourceDoor.clearCache();
+    }
+
+    /** A series list is one row per episode; the coordinate, not the height, picks the file. */
+    private static final String SERIES_BODY = "{\"code\":0,\"data\":{\"pager\":{\"hasMore\":true,"
+            + "\"page\":\"1\",\"perPage\":10,\"totalCount\":22},\"list\":["
+            + "{\"episode\":101,\"se\":1,\"ep\":12,\"resolution\":360,\"size\":75891283,"
+            + "\"resourceLink\":\"https://bcdn.hakunaymatata.com/resource/h265/e12.mp4?sign=1&t=1\"},"
+            + "{\"episode\":102,\"se\":1,\"ep\":13,\"resolution\":360,\"size\":88123456,"
+            + "\"resourceLink\":\"https://bcdn.hakunaymatata.com/resource/h265/e13.mp4?sign=2&t=1\"},"
+            + "{\"episode\":103,\"se\":1,\"ep\":14,\"resolution\":720,\"size\":117139302,"
+            + "\"resourceLink\":\"https://bcdn.hakunaymatata.com/resource/h265/e14.mp4?sign=3&t=1\"}"
+            + "]}}";
+
+    @Test
+    public void anEpisodeGetsItsOwnRowAndNotTheFirstOne() {
+        DownloadResourceDoor.Row row = DownloadResourceDoor.resolveFrom(SERIES_BODY, 1, 13, 360);
+        assertEquals(88123456L, row.size);
+        assertTrue(row.url.endsWith("e13.mp4?sign=2&t=1"));
+        assertEquals("s1e13 360p 88123456B", row.brief());
+        DownloadResourceDoor.Row later = DownloadResourceDoor.resolveFrom(SERIES_BODY, 1, 14, 720);
+        assertEquals(117139302L, later.size);
+    }
+
+    @Test
+    public void anEpisodeWithNoRowIsRefusedRatherThanFilledWithAnotherEpisode() {
+        assertNull(DownloadResourceDoor.resolveFrom(SERIES_BODY, 1, 20, 360));
+        assertNull(DownloadResourceDoor.resolveFrom(SERIES_BODY, 2, 1, 1080));
+    }
+
+    @Test
+    public void aMovieStillResolvesWhenItsRowsCarryNoCoordinate() {
+        assertNotNull(DownloadResourceDoor.resolveFrom(LIST_BODY, 0, 0, 1080));
+        assertEquals(1080, DownloadResourceDoor.resolveFrom(LIST_BODY, 0, 0, 1080).resolution);
+    }
+
+    @Test
+    public void rowsLogNamesEveryQualityTheCatalogueOffers() {
+        String log = DownloadResourceDoor.rowsLog(LIST_BODY);
+        assertTrue(log, log.contains("360p 227102823B"));
+        assertTrue(log, log.contains("1080p 1000156881B"));
+        assertTrue(log, log.contains("2160p 3000000000B"));
+        assertTrue(DownloadResourceDoor.rowsLog(SERIES_BODY).contains("s1e12 360p 75891283B"));
+        assertEquals("no rows", DownloadResourceDoor.rowsLog("{}"));
+    }
+
+    @Test
+    public void theQualitiesTheCatalogueHasAreKnownPerCoordinate() {
+        java.util.Set<Integer> movie = DownloadResourceDoor.qualitiesFor(LIST_BODY, 0, 0);
+        assertEquals(java.util.Arrays.asList(360, 480, 720, 1080, 2160),
+                new java.util.ArrayList<Integer>(new java.util.TreeSet<Integer>(movie)));
+        assertEquals(java.util.Collections.singleton(360),
+                DownloadResourceDoor.qualitiesFor(SERIES_BODY, 1, 13));
+        assertEquals(java.util.Collections.singleton(720),
+                DownloadResourceDoor.qualitiesFor(SERIES_BODY, 1, 14));
+        assertNull("an episode this page does not cover is not evidence of anything",
+                DownloadResourceDoor.qualitiesFor(SERIES_BODY, 1, 20));
+    }
+
+    /** With no list to consult, nothing may be pruned: silence is not proof. */
+    @Test
+    public void anUnknownCoordinateLeavesTheRowsAlone() throws Exception {
+        DownloadResourceDoor.clearCache();
+        try {
+            org.json.JSONObject data = new org.json.JSONObject(
+                    "{\"list\":[{\"se\":9,\"ep\":9,\"resolution\":1080,\"size\":5,\"resourceLink\":\"https://x/y.mp4\"}]}");
+            assertEquals(0, DownloadResourceMetadata.pruneUnservable(data, "no-such-subject"));
+            assertEquals(1, data.optJSONArray("list").length());
+        } finally {
+            DownloadResourceDoor.clearCache();
+        }
     }
 
     /**
