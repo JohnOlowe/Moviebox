@@ -19,13 +19,24 @@ import okhttp3.ResponseBody;
  *   POST /wefeed-mobile-bff/subject-api/start-download-resource
  *        {"items":[{"subjectId":"..","resourceId":"..","episode":N}]}
  *
- * Three differences from what this client does today: the endpoint is v2 and not v1, the
- * query says resolution=0 and isVip=true, and the claim is never made at all. Both calls
- * answer 200 in the log within 30 ms of a download task being created.
+ * The first answer is a DownloadListBean. Its items are com.transsion.moviedetailapi.DownloadItem,
+ * whose Gson names are the ones that matter here:
  *
- * This class only asks the questions and reports the answers; it never decides that a URL is
- * good on the strength of a heuristic. looksLikeNotice() exists to make a log line readable,
- * not to gate behaviour.
+ *   resourceLink -> the download URL   (field `url` in the class)
+ *   sourceUrl    -> the source URL
+ *   resourceId   -> what the claim call needs
+ *   linkType, size, resolution, requireMemberType, episode, se, ep, extCaptions
+ *
+ * Read from the bean class in classes2.dex: `toDownloadBean()` puts `getUrl()` - i.e.
+ * `resourceLink` - into DownloadBean.url, and that is the URL the downloader then opens. The
+ * bean also carries a `cover` whose `url` is a poster jpg; taking the first "url" in the body is
+ * how an earlier build reported a .jpg as the film (field log 2026-12-10, four times). This
+ * class never returns an image.
+ *
+ * nextDlType: the claim answers {"code":0,"message":"ok","data":{"nextDlType":0}} and the app
+ * does not branch on it - StartDownloadHelper's collector emits the bean into a flow, sleeps
+ * 3000 ms and notifies the download manager - so the claim is a courtesy notification, and the
+ * list call is the part that carries the URL.
  */
 final class DownloadResourceDoor {
 
@@ -65,15 +76,35 @@ final class DownloadResourceDoor {
         return out.toString();
     }
 
-    /** First media URL anywhere in a resource response, preferring the shape the app uses. */
+    /**
+     * The download URL of the first item. `resourceLink` first, because that is the field the
+     * app's own toDownloadBean() copies into DownloadBean.url; `sourceUrl` next; any .mp4 link
+     * after that. An image is never a film, so a cover never wins.
+     */
     static String firstMediaUrl(String json) {
         if (json == null || json.isEmpty()) return null;
-        String[] preferred = {"downloadUrl", "resourceUrl", "playUrl", "playUrls", "mp4Url", "url"};
-        for (String key : preferred) {
-            String v = firstStringAfter(json, key);
-            if (v != null && v.startsWith("http")) return v;
+        String[] declared = {"resourceLink", "sourceUrl", "downloadUrl", "resourceUrl", "playUrl", "mp4Url"};
+        for (String key : declared) {
+            String value = firstStringAfter(json, key);
+            if (value != null && value.startsWith("http") && !looksLikeImage(value)) return value;
         }
-        return firstStringAfter(json, ".mp4");
+        String[] suffixes = {".mp4", ".m3u8", ".mpd"};
+        for (String suffix : suffixes) {
+            String value = firstLinkEndingIn(json, suffix);
+            if (value != null) return value;
+        }
+        return null;
+    }
+
+    /** True for something a player cannot open as a film. */
+    static boolean looksLikeImage(String url) {
+        if (url == null) return false;
+        String path = url.toLowerCase();
+        int query = path.indexOf('?');
+        if (query >= 0) path = path.substring(0, query);
+        return path.endsWith(".jpg") || path.endsWith(".jpeg") || path.endsWith(".png")
+                || path.endsWith(".webp") || path.endsWith(".gif") || path.endsWith(".avif")
+                || path.endsWith(".heic") || path.endsWith(".bmp");
     }
 
     /** resourceId of the first resource row, which the claim call needs. */
@@ -84,12 +115,50 @@ final class DownloadResourceDoor {
     }
 
     /**
+     * What the row says about itself: the numbers that decide whether a URL is usable as-is.
+     * Logged because "the list answered 200" says nothing on its own.
+     */
+    static String itemFacts(String json) {
+        if (json == null) return "no body";
+        StringBuilder facts = new StringBuilder();
+        appendFact(facts, "linkType", firstNumberAfter(json, "linkType"));
+        appendFact(facts, "size", firstNumberAfter(json, "size"));
+        appendFact(facts, "resolution", firstNumberAfter(json, "resolution"));
+        appendFact(facts, "episode", firstNumberAfter(json, "episode"));
+        appendFact(facts, "memberType", firstNumberAfter(json, "requireMemberType"));
+        appendFact(facts, "source", firstStringAfter(json, "source"));
+        return facts.length() == 0 ? "no item fields" : facts.toString();
+    }
+
+    private static void appendFact(StringBuilder out, String name, String value) {
+        if (value == null || value.isEmpty()) return;
+        if (out.length() > 0) out.append(' ');
+        out.append(name).append('=').append(value);
+    }
+
+    /** Reads `"key":123` or `"key":"123"`. Returns null when absent or null. */
+    private static String firstNumberAfter(String json, String key) {
+        int i = json.indexOf("\"" + key + "\"");
+        if (i < 0) return null;
+        int colon = json.indexOf(':', i);
+        if (colon < 0) return null;
+        int at = colon + 1;
+        while (at < json.length() && Character.isWhitespace(json.charAt(at))) at++;
+        if (at >= json.length() || json.charAt(at) == 'n') return null;   // absent or null
+        boolean quoted = json.charAt(at) == '"';
+        int start = quoted ? at + 1 : at;
+        int end = start;
+        while (end < json.length() && "0123456789-+.".indexOf(json.charAt(end)) >= 0) end++;
+        if (end == start) return null;
+        return json.substring(start, end);
+    }
+
+    /**
      * Reads `"key":"value"` without a JSON parser, so it also works on the trimmed bodies we get
      * to log. Returns null when the key is absent.
      */
     private static String firstStringAfter(String json, String key) {
         if (json == null) return null;
-        if (key.startsWith(".")) return firstLinkEndingIn(json, key);
         int i = json.indexOf("\"" + key + "\"");
         if (i < 0) return null;
         int colon = json.indexOf(':', i);
@@ -111,7 +180,7 @@ final class DownloadResourceDoor {
             int end = at;
             while (end < json.length() && URL_CHARS.indexOf(json.charAt(end)) >= 0) end++;
             String candidate = json.substring(at, end);
-            if (candidate.endsWith(suffix)) return candidate;
+            if (candidate.endsWith(suffix) && !looksLikeImage(candidate)) return candidate;
             at = json.indexOf("http", end);
         }
         return null;
@@ -142,9 +211,18 @@ final class DownloadResourceDoor {
         }
     }
 
+    /** Enough of the body to read the field names off, without pasting a whole catalogue page. */
+    static String bodyPreview(String body) {
+        if (body == null || body.isEmpty()) return "no body";
+        String flat = body.replace('\n', ' ').replace('\r', ' ').trim();
+        return flat.length() <= 400 ? flat : flat.substring(0, 400) + "…";
+    }
+
     /** What one probe found. Every field is already a log-ready string. */
     static final class Result {
         String v2Log = "not tried";
+        String bodyLog = "not tried";
+        String factsLog = "not tried";
         String url;
         String urlLog;
         String resourceId;
@@ -165,10 +243,12 @@ final class DownloadResourceDoor {
 
         String first = transport.get(PATH_V2 + "?" + resourceQuery(subjectId, 0, se, ep));
         String firstBody = bodyOf(first);
-        result.v2Log = statusOf(first) + " " + describe(firstMediaUrl(firstBody))
-                + (looksLikeNotice(firstMediaUrl(firstBody)) ? " (notice)" : "");
         result.url = firstMediaUrl(firstBody);
         result.urlLog = describe(result.url);
+        result.bodyLog = bodyPreview(firstBody);
+        result.factsLog = itemFacts(firstBody);
+        result.v2Log = statusOf(first) + " " + (result.url == null
+                ? "no downloadable link" : result.urlLog + (looksLikeNotice(result.url) ? " (notice)" : ""));
         result.resourceId = firstResourceId(firstBody);
         if (result.resourceId == null) {
             result.claimLog = "skipped, no resourceId in the v2 body";
@@ -181,8 +261,9 @@ final class DownloadResourceDoor {
         String again = transport.get(PATH_V2 + "?" + resourceQuery(subjectId, 0, se, ep));
         String againBody = bodyOf(again);
         String againUrl = firstMediaUrl(againBody);
-        result.v2AfterClaimLog = statusOf(again) + " " + describe(againUrl)
-                + (looksLikeNotice(againUrl) ? " (notice)" : "");
+        result.v2AfterClaimLog = statusOf(again) + " " + (againUrl == null
+                ? "no downloadable link" : describe(againUrl)
+                        + (looksLikeNotice(againUrl) ? " (notice)" : ""));
         if (againUrl != null && !againUrl.equals(result.url)) {
             result.url = againUrl;
             result.urlLog = describe(againUrl);

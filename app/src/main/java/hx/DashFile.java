@@ -663,11 +663,43 @@ final class DashFile {
         T send() throws IOException;
     }
 
+    /**
+     * A CDN answer that asking again will not change.
+     *
+     * Field log 2026-12-10, one session: 115 x "HTTP 404" from sbcdn7 and 237 x "HTTP 403" across
+     * the five sibling hosts. Every one of those was retried eight times with a 500 ms pause, and
+     * the retry loop is why a tap sat on 0.0 B for 45 seconds per episode and 108 seconds for a
+     * movie before the app gave up: 8 attempts x 0.7 s per URL, then the same again on each of six
+     * hosts. A 403 or a 404 is the server's decision, not a dropped packet - the identical URL
+     * answers the identical number a minute later. Only 5xx, 408, 429 and transport failures are
+     * worth a second try.
+     */
+    static final class CdnFailure extends IOException {
+        final int status;
+        final String url;
+
+        CdnFailure(int status, String url) {
+            super("HTTP " + status + " for " + url);
+            this.status = status;
+            this.url = url;
+        }
+
+        boolean permanent() {
+            return status == 400 || status == 401 || status == 403 || status == 404
+                    || status == 405 || status == 410 || status == 451;
+        }
+    }
+
     private static <T> T withRetries(CdnRequest<T> request) throws IOException {
         for (int attempt = 1; ; attempt++) {
             try {
                 return request.send();
             } catch (IOException failure) {
+                if (failure instanceof CdnFailure && ((CdnFailure) failure).permanent()) {
+                    // Same URL, same answer: hand it straight up so the caller can try somewhere
+                    // else instead of spending 5.6 s learning what the first answer already said.
+                    throw failure;
+                }
                 boolean cancelled = failure instanceof InterruptedIOException
                         && !(failure instanceof SocketTimeoutException);
                 if (attempt == CDN_ATTEMPTS || cancelled) throw failure;
@@ -1077,7 +1109,7 @@ final class DashFile {
         int code = active.response.code();
         if (code != HttpURLConnection.HTTP_OK && code != HttpURLConnection.HTTP_PARTIAL) {
             active.close();
-            throw new IOException("HTTP " + code + " for " + url);
+            throw new CdnFailure(code, url);
         }
         return active;
     }

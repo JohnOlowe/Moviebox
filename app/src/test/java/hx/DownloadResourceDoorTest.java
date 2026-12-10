@@ -2,6 +2,7 @@ package hx;
 
 import org.junit.Test;
 
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -13,9 +14,10 @@ import static org.junit.Assert.assertTrue;
 /**
  * Route F: /resource/v2 plus the start-download-resource claim.
  *
- * The strings here are the official app's own, taken from its APK and from the phone's HTTP
- * log. The tests that matter most are the ones that keep the request byte-identical to what
- * the app sends - the gate is a client check, so a stray parameter is a real risk.
+ * The strings are the official app's own - the query and the claim body from its APK and from the
+ * phone's HTTP log, the body shape from classes2.dex's DownloadItem (@SerializedName names).
+ * The test that matters most is resourceLinkBeatsTheCover: the previous build reported a poster
+ * jpg as the film, four times, because a body's first "url" is the cover.
  */
 public class DownloadResourceDoorTest {
 
@@ -24,13 +26,14 @@ public class DownloadResourceDoorTest {
             "subjectId=1749212037701322576&page=1&perPage=10&all=0&startPosition=1&endPosition=1"
                     + "&pagerMode=0&resolution=0&se=1&epFrom=1&epTo=1&isVip=true";
 
+    /** The real shape: a cover, then one item whose download link is `resourceLink`. */
     private static final String REAL_BODY = "{\"code\":0,\"data\":{\"subjectId\":\"7496591575569810240\","
-            + "\"items\":[{\"resourceId\":\"8023551764634945256\",\"episode\":3,"
-            + "\"downloadUrl\":\"https://bcdn.hakunaymatata.com/resource/h265/5522655757a105ff61e5c630a9e46c92.mp4?sign=cf7379&t=1796818464\","
-            + "\"size\":1056082745}]}}";
-
-    private static final String NOTICE_BODY = "{\"code\":0,\"data\":{\"items\":[{\"resourceId\":\"1\","
-            + "\"downloadUrl\":\"https://macdn.aoneroom.com/other/2026/10/10/80da52722ee7de7a4303290af6783424.mp4\"}]}}";
+            + "\"cover\":{\"url\":\"https://pbcdn.aoneroom.com/a567362bf84f4c7fa7bc341a4bd8c339.jpg\","
+            + "\"thumbnail\":\"https://pbcdn.aoneroom.com/t.jpg\"},"
+            + "\"items\":[{\"resourceId\":\"8023551764634945256\",\"title\":\"San Andreas\","
+            + "\"resourceLink\":\"https://bcdn.hakunaymatata.com/resource/h265/5522655757a105ff61e5c630a9e46c92.mp4?sign=cf7379&t=1796818464\","
+            + "\"linkType\":1,\"size\":1056082745,\"resolution\":1080,\"episode\":3,\"se\":0,\"ep\":0,"
+            + "\"sourceUrl\":\"https://bcdn.hakunaymatata.com/resource/h265/source.mp4\"}]}}";
 
     @Test
     public void resourceQueryIsByteIdenticalToTheOfficialCall() {
@@ -44,48 +47,71 @@ public class DownloadResourceDoorTest {
                 DownloadResourceDoor.claimBody("7496591575569810240", "8023551764634945256", 3));
     }
 
+    /** The bug from the field log: the cover's jpg is the first "url" in the body. */
     @Test
-    public void firstMediaUrlPrefersTheDownloadUrlOverAnyOtherUrlInTheBody() {
+    public void resourceLinkBeatsTheCover() {
         assertEquals("https://bcdn.hakunaymatata.com/resource/h265/5522655757a105ff61e5c630a9e46c92.mp4?sign=cf7379&t=1796818464",
                 DownloadResourceDoor.firstMediaUrl(REAL_BODY));
     }
 
     @Test
-    public void firstMediaUrlStillFindsAUrlWhenOnlyTheMp4SuffixGivesItAway() {
-        String body = "{\"data\":{\"hls\":\"https://x/y/index.mpd\","
-                + "\"files\":[\"https://bcdn.hakunaymatata.com/v1/39992901/1226268/index.mp4\"]}}";
-        assertEquals("https://bcdn.hakunaymatata.com/v1/39992901/1226268/index.mp4",
-                DownloadResourceDoor.firstMediaUrl(body));
+    public void aBodyWithOnlyACoverHasNoDownloadableLink() {
+        String onlyCover = "{\"data\":{\"cover\":{\"url\":\"https://pbcdn.aoneroom.com/a5673.jpg\"},"
+                + "\"items\":[{\"resourceId\":\"1\"}]}}";
+        assertNull(DownloadResourceDoor.firstMediaUrl(onlyCover));
     }
 
     @Test
-    public void firstMediaUrlIgnoresABodyWithNoUrlAtAll() {
-        assertNull(DownloadResourceDoor.firstMediaUrl("{\"code\":403,\"msg\":\"region\"}"));
-        assertNull(DownloadResourceDoor.firstMediaUrl(null));
-        assertNull(DownloadResourceDoor.firstMediaUrl(""));
+    public void sourceUrlIsUsedWhenResourceLinkIsEmpty() {
+        String empty = "{\"items\":[{\"resourceId\":\"1\",\"resourceLink\":\"\","
+                + "\"sourceUrl\":\"https://bcdn.hakunaymatata.com/v1/39992901/1226268/index.mp4\"}]}";
+        assertEquals("https://bcdn.hakunaymatata.com/v1/39992901/1226268/index.mp4",
+                DownloadResourceDoor.firstMediaUrl(empty));
+    }
+
+    @Test
+    public void bareLinkIsStillFoundWhenNoDeclaredFieldIsPresent() {
+        String bare = "{\"data\":{\"hls\":\"https://x/y/index.mpd\","
+                + "\"files\":[\"https://bcdn.hakunaymatata.com/v1/39992901/1226268/index.mp4\"]}}";
+        assertEquals("https://bcdn.hakunaymatata.com/v1/39992901/1226268/index.mp4",
+                DownloadResourceDoor.firstMediaUrl(bare));
+    }
+
+    @Test
+    public void imagesAreNeverFilms() {
+        assertTrue(DownloadResourceDoor.looksLikeImage("https://pbcdn.aoneroom.com/x.jpg?sign=1"));
+        assertTrue(DownloadResourceDoor.looksLikeImage("https://x/y.webp"));
+        assertFalse(DownloadResourceDoor.looksLikeImage(
+                "https://bcdn.hakunaymatata.com/resource/h265/5522.mp4?sign=cf7379"));
+        assertFalse(DownloadResourceDoor.looksLikeImage(null));
+        assertNull(DownloadResourceDoor.firstMediaUrl("{\"cover\":{\"url\":\"https://x/y.png\"}}"));
+    }
+
+    @Test
+    public void rowFactsCarryTheNumbersThatDecideUsability() {
+        String facts = DownloadResourceDoor.itemFacts(REAL_BODY);
+        assertTrue(facts, facts.contains("linkType=1"));
+        assertTrue(facts, facts.contains("size=1056082745"));
+        assertTrue(facts, facts.contains("resolution=1080"));
+        assertTrue(facts, facts.contains("episode=3"));
+        assertEquals("no body", DownloadResourceDoor.itemFacts(null));
+    }
+
+    @Test
+    public void bodyPreviewIsShortEnoughToLog() {
+        String preview = DownloadResourceDoor.bodyPreview(REAL_BODY);
+        assertTrue(preview, preview.length() <= 401);
+        assertTrue("the field names must survive the trim", preview.contains("\"resourceLink\""));
+        String longBody = "{\"x\":\"" + new String(new char[600]).replace('\0', 'a') + "\"}";
+        assertEquals(401, DownloadResourceDoor.bodyPreview(longBody).length());
+        assertEquals("no body", DownloadResourceDoor.bodyPreview(null));
+        assertEquals("no body", DownloadResourceDoor.bodyPreview(""));
     }
 
     @Test
     public void firstResourceIdReadsTheIdTheClaimNeeds() {
         assertEquals("8023551764634945256", DownloadResourceDoor.firstResourceId(REAL_BODY));
         assertNull(DownloadResourceDoor.firstResourceId("{\"code\":0}"));
-    }
-
-    @Test
-    public void noticeDetectionSeparatesTheGateClipFromARealDownload() {
-        assertTrue(DownloadResourceDoor.looksLikeNotice(
-                "https://macdn.aoneroom.com/other/2026/10/10/80da52722ee7de7a4303290af6783424.mp4"));
-        assertFalse(DownloadResourceDoor.looksLikeNotice(
-                "https://bcdn.hakunaymatata.com/resource/h265/5522655757a105ff61e5c630a9e46c92.mp4"));
-        assertFalse(DownloadResourceDoor.looksLikeNotice(null));
-    }
-
-    @Test
-    public void describeKeepsLogsReadableWithoutPastingASignedUrl() {
-        assertEquals("bcdn.hakunaymatata.com/5522655757a105ff61e5c630a9e46c92.mp4",
-                DownloadResourceDoor.describe(
-                        "https://bcdn.hakunaymatata.com/resource/h265/5522655757a105ff61e5c630a9e46c92.mp4?sign=cf7379&t=1796818464"));
-        assertEquals("none", DownloadResourceDoor.describe(null));
     }
 
     /** The whole sequence, with a transport that records what was asked for. */
@@ -96,40 +122,43 @@ public class DownloadResourceDoorTest {
         DownloadResourceDoor.Transport transport = new DownloadResourceDoor.Transport() {
             @Override public String get(String pathAndQuery) {
                 gets.add(pathAndQuery);
-                return gets.size() == 1 ? "200 " + REAL_BODY
-                        : "200 " + REAL_BODY.replace("sign=cf7379", "sign=after");
+                return "200 " + REAL_BODY;
             }
 
             @Override public String post(String path, String jsonBody) {
                 posts.add(path + " " + jsonBody);
-                return "200 {\"code\":0,\"data\":{\"nextDlType\":2}}";
+                return "200 {\"code\":0,\"data\":{\"nextDlType\":0}}";
             }
         };
 
         DownloadResourceDoor.Result result = DownloadResourceDoor.probe(
-                transport, "7496591575569810240", 1, 3);
+                transport, "7496591575569810240", 0, 0);
 
         assertEquals(2, gets.size());
         assertTrue(gets.get(0).startsWith(DownloadResourceDoor.PATH_V2 + "?"));
         assertTrue(gets.get(0).contains("isVip=true"));
         assertEquals(1, posts.size());
         assertTrue(posts.get(0).startsWith(DownloadResourceDoor.PATH_START + " "));
-        assertTrue(posts.get(0).contains("\"episode\":3"));
+        assertTrue(posts.get(0).contains("\"episode\":0"));
         assertEquals("200", result.claimLog.substring(0, 3));
-        assertTrue(result.urlLog.contains("bcdn.hakunaymatata.com"));
-        assertTrue("the after-claim answer should win", result.url.endsWith("t=1796818464")
-                || result.url.contains("sign=after"));
+        assertTrue(result.urlLog, result.urlLog.startsWith("bcdn.hakunaymatata.com/"));
+        assertTrue(result.v2Log, result.v2Log.contains("bcdn.hakunaymatata.com"));
+        assertTrue(result.factsLog, result.factsLog.contains("size=1056082745"));
+        assertFalse(result.bodyLog.contains("\n"));
     }
 
     @Test
-    public void probeDoesNotClaimWhenTheBodyCarriesNoResourceId() {
+    public void probeSaysSoWhenThereIsNoLinkRatherThanBlamingTheNetwork() {
         DownloadResourceDoor.Transport transport = new DownloadResourceDoor.Transport() {
-            @Override public String get(String pathAndQuery) { return "200 {\"code\":0,\"data\":{}}"; }
+            @Override public String get(String pathAndQuery) {
+                return "200 {\"code\":0,\"data\":{\"cover\":{\"url\":\"https://x/y.jpg\"}}}";
+            }
             @Override public String post(String path, String jsonBody) {
                 throw new AssertionError("must not claim without a resourceId");
             }
         };
         DownloadResourceDoor.Result result = DownloadResourceDoor.probe(transport, "123", 0, 0);
+        assertEquals("200 no downloadable link", result.v2Log);
         assertEquals("skipped, no resourceId in the v2 body", result.claimLog);
         assertNull(result.url);
     }
@@ -141,7 +170,29 @@ public class DownloadResourceDoorTest {
             @Override public String post(String path, String jsonBody) { return null; }
         };
         DownloadResourceDoor.Result result = DownloadResourceDoor.probe(dead, "123", 1, 1);
-        assertEquals("no answer none", result.v2Log);
+        assertEquals("no answer no downloadable link", result.v2Log);
         assertEquals("skipped, no resourceId in the v2 body", result.claimLog);
+    }
+
+    /**
+     * The distinction behind the 45-second tap: a 403/404 is a decision, a 503 is a bad minute.
+     * This is what keeps the retry loop from spending 5.6 s per dead URL and 34 s per host sweep.
+     */
+    @Test
+    public void aDecisionIsNotWorthRetrying() {
+        assertTrue(new DashFile.CdnFailure(403, "u").permanent());
+        assertTrue(new DashFile.CdnFailure(404, "u").permanent());
+        assertTrue(new DashFile.CdnFailure(410, "u").permanent());
+        assertFalse(new DashFile.CdnFailure(500, "u").permanent());
+        assertFalse(new DashFile.CdnFailure(503, "u").permanent());
+        assertFalse(new DashFile.CdnFailure(408, "u").permanent());
+        assertFalse(new DashFile.CdnFailure(429, "u").permanent());
+    }
+
+    /** DashServer.isManifestMissing() reads this message; the wording is part of the contract. */
+    @Test
+    public void theFailureStillReadsLikeAnHttpStatus() {
+        IOException failure = new DashFile.CdnFailure(404, "https://sbcdn7.hakunaymatata.com/hls/x/index.mpd");
+        assertEquals("HTTP 404 for https://sbcdn7.hakunaymatata.com/hls/x/index.mpd", failure.getMessage());
     }
 }

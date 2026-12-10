@@ -758,6 +758,8 @@ public final class DashServer {
             DownloadResourceDoor.Result routeF = DownloadResourceDoor.probe(
                     DownloadResourceDoor.httpTransport(), subjectId, se, ep);
             logI("DashServer routeF " + subjectId + ":" + se + ":" + ep + " v2 " + routeF.v2Log);
+            logI("DashServer routeF row " + routeF.factsLog);
+            logI("DashServer routeF body " + routeF.bodyLog);
             logI("DashServer routeF claim " + routeF.claimLog);
             logI("DashServer routeF after-claim " + routeF.v2AfterClaimLog);
             if (routeF.url != null) {
