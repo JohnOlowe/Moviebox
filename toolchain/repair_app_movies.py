@@ -12,9 +12,17 @@ Two ways to run it.
 From the app's own log (what to use now - no table to maintain, and it handles a series):
 
     python3 repair_app_movies.py --log logcat.txt . --plan          # what the log names
+    python3 repair_app_movies.py --log logcat.txt --lengths           # disk vs log vs the server
     python3 repair_app_movies.py --log logcat.txt /path/to/Download/d  # fetch, then write
     python3 repair_app_movies.py --log logcat.txt --fetch-only ...     # phase 1 only, then unplug
     python3 repair_app_movies.py --log logcat.txt --write-only ...     # phase 2, no network at all
+    python3 repair_app_movies.py --write-only --restore ...            # undo an accidental growth
+    python3 repair_app_movies.py --log logcat.txt --check-middle ...   # is this really that episode?
+
+The length of every file comes from the server's own Content-Range, not from the log: when the app
+queues two episodes at once its log can attach one episode's length to the other, and a file that
+is then "too long" or "grown" is not damaged - the log's pairing is. `--lengths` shows all three
+numbers side by side, and nothing is ever grown unless `--extend` is given.
 
 Everything goes to `<dir>/.repair_cache` (the bytes) and `<dir>/.repair_state.json` (what was
 fetched, its md5, what was written), so a rerun costs nothing and a half-finished run resumes.
@@ -380,13 +388,32 @@ def plan_windows(size, edges):
     return [(0, edges), (size - edges, edges)]
 
 
+def probe_length(url, timeout=60):
+    """The whole object's length, in one byte of traffic - or 0 if the server will not say."""
+    req = urllib.request.Request(url, headers={
+        "Range": "bytes=0-0", "User-Agent": USER_AGENT, "Accept": "*/*"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            crange = resp.headers.get("Content-Range", "")
+            if "/" in crange:
+                return int(crange.rsplit("/", 1)[1])
+            return int(resp.headers.get("Content-Length", 0) or 0)
+    except Exception:                                  # noqa: BLE001 - a report, not a repair
+        return 0
+
+
 def _chunk_name(url, offset, length):
     h = hashlib.sha1(("%s|%d|%d" % (url, offset, length)).encode("utf-8"))
     return h.hexdigest() + ".bin"
 
 
-def http_range(url, offset, length, retries=3, timeout=60):
-    """Fetch exactly `length` bytes at `offset`. Returns the bytes."""
+def http_range(url, offset, length, retries=3, timeout=60, total_out=None):
+    """Fetch exactly `length` bytes at `offset`. Returns the bytes.
+
+    The server's own length for the whole object comes back in every Content-Range, so it is
+    reported through `total_out` (a list) whenever the caller asks for it - the log's number is a
+    hint, this one is the object that is actually being served.
+    """
     end = offset + length - 1
     last = None
     for attempt in range(retries):
@@ -405,6 +432,11 @@ def http_range(url, offset, length, retries=3, timeout=60):
                         raise IOError("asked for %d, got %r" % (offset, crange))
                     if len(body) != length:
                         raise IOError("short read: %d of %d" % (len(body), length))
+                    if total_out is not None and "/" in crange:
+                        try:
+                            total_out.append(int(crange.rsplit("/", 1)[1]))
+                        except ValueError:
+                            pass
                     return body
                 if status == 200:
                     # The server ignored Range. Only usable if it sent the whole object.
@@ -492,22 +524,39 @@ def fetch_phase(targets, directories, store, workers=8, quiet=False):
         # The log knows how long the file should be, so the ends can be fetched with the file
         # absent, somewhere else, or under another name. That is the point: get the bytes now,
         # find the files later, write offline.
-        size = target.size or real
+        #
+        # But the log is not the authority on that number. The app queues a season's episodes
+        # together and logs two tasks at once, and a size line can then be attached to the wrong
+        # episode - so two episodes end up "short" and "too long" while both files are perfectly
+        # good. One byte of traffic settles it: the server's Content-Range says how long the
+        # object it is about to serve really is, and that is what gets planned and written.
+        log_size = target.size or 0
+        size = log_size or real
+        origin = probe_length(target.url)
+        if origin > 1:
+            size = origin
         if not size:
-            print("  no length      %s (absent, and the log has no size for it) - cannot plan"
+            print("  no length      %s (absent, the origin would not say, and the log has no size)"
                   % target.name)
             continue
+        if origin <= 1:
+            print("  no answer      %-42s the origin would not say; planning from the %s's %d bytes"
+                  % (target.name[:42], "log" if log_size else "file", size))
         if path and real != size:
-            print("  size differs   %s: %d on disk, %d in the log - planning from the log"
+            print("  size differs   %s: %d on disk, %d in the origin - planning from the origin"
                   % (target.name, real, size))
         if not path:
-            print("  absent         %-42s planning from the log's %d bytes"
+            print("  absent         %-42s planning from the origin's %d bytes"
                   % (target.name[:42], size))
         windows = plan_windows(size, EDGES)
         entry = store.entry(target.name)
         entry.update({"path": os.path.abspath(path) if path else None, "size": size,
                       "url": target.url, "subject_id": target.subject_id, "ep": target.ep,
                       "name": target.name})
+        if origin > 1:
+            entry["origin_size"] = origin
+        if log_size:
+            entry["log_size"] = log_size
         needed = []
         for offset, length in windows:
             if store.have(target.name, offset, length):
@@ -521,6 +570,7 @@ def fetch_phase(targets, directories, store, workers=8, quiet=False):
     total = sum(length for _, _, length in jobs)
     print("\nfetch: %d window(s), %d file(s), %.1f MiB to get"
           % (len(jobs), len(plan), total / 2 ** 20))
+    _record_origin_lengths(store)
     if not jobs:
         print("  every window is already cached - nothing to fetch")
         return 0
@@ -530,14 +580,22 @@ def fetch_phase(targets, directories, store, workers=8, quiet=False):
 
     def work(job):
         target, offset, length = job
+        seen = []
         try:
-            body = http_range(target.url, offset, length)
+            body = http_range(target.url, offset, length, total_out=seen)
         except Exception as exc:                  # noqa: BLE001 - reported per window
-            return (target, offset, length, None, str(exc))
-        return (target, offset, length, body, None)
+            return (target, offset, length, None, str(exc), seen)
+        return (target, offset, length, body, None, seen)
 
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        for target, offset, length, body, error in pool.map(work, jobs):
+        for target, offset, length, body, error, seen in pool.map(work, jobs):
+            if seen:
+                entry = store.entry(target.name)
+                if entry.get("origin_size") not in (None, seen[0]):
+                    print("  length         %s: the server says %d now and %d a moment ago"
+                          % (target.name, seen[0], entry.get("origin_size")))
+                entry["origin_size"] = seen[0]
+                store.save()
             if body is None:
                 print("  FAILED  %s @%d: %s" % (target.name, offset, error))
                 continue
@@ -562,7 +620,210 @@ def fetch_phase(targets, directories, store, workers=8, quiet=False):
     return 0 if done[0] == len(jobs) else 1
 
 
-def write_phase(targets, store, directories=None, extend=True, quiet=False):
+def zero_bytes_in(path, start, end, block=4 << 20):
+    """How many of the bytes in [start, end) are zero - used to recognise our own zero-fill."""
+    zeros = 0
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(start)
+            left = max(0, end - start)
+            while left > 0:
+                chunk = fh.read(min(block, left))
+                if not chunk:
+                    break
+                left -= len(chunk)
+                zeros += chunk.count(0)
+    except OSError:
+        return 0
+    return zeros
+
+
+def _record_origin_lengths(store):
+    """Say it out loud when the log and the server disagree about how long an episode is."""
+    for name, entry in store.data["files"].items():
+        origin = entry.get("origin_size") or 0
+        log_size = entry.get("log_size") or 0
+        if origin > 1 and log_size and origin != log_size:
+            print("  length         %-42s the log says %d, the origin says %d - using the origin"
+                  % (name[:42], log_size, origin))
+
+
+def lengths_report(targets, directories=None):
+    """One byte per file: what the log says, what is on disk, and what the server serves.
+
+    This is the check that settles an episode whose repair went wrong: a file that is "too long"
+    is not damaged, it is a different length than the log claims - and when two episodes' lengths
+    are swapped, the log is what is wrong, not the video.
+    """
+    rows = []
+    for target in targets:
+        path = None
+        for directory in (directories or []):
+            path = find_local(directory, target.name)
+            if path:
+                break
+        disk = os.path.getsize(path) if path else 0
+        rows.append((target, disk, target.size or 0, probe_length(target.url)))
+
+    print("%-44s %12s %12s %12s  %s"
+          % ("file", "on disk", "log says", "origin says", "verdict"))
+    for target, disk, log_size, origin in rows:
+        if disk and origin:
+            if disk == origin:
+                verdict = "ok - the right episode at the right length"
+            elif disk < origin:
+                verdict = "SHORT by %d B" % (origin - disk)
+            else:
+                verdict = "LONG by %d B (zeros? run --restore)" % (disk - origin)
+        elif origin:
+            verdict = "absent - the origin serves %d B" % origin
+        elif disk:
+            verdict = "the origin would not say (log says %d)" % log_size
+        else:
+            verdict = "absent, and the origin would not say"
+        print("%-44s %12s %12s %12s  %s"
+              % (target.name[:44], disk or "-", log_size or "-", origin or "?", verdict))
+
+    by_origin = {}
+    for target, disk, log_size, origin in rows:
+        if origin:
+            by_origin.setdefault(origin, []).append(target.name)
+    crossed = []
+    for target, disk, log_size, origin in rows:
+        if not log_size or not origin or log_size == origin:
+            continue
+        for other in by_origin.get(log_size, []):
+            if other != target.name:
+                crossed.append((target.name, log_size, other))
+    if crossed:
+        print("\nthe log's lengths are attached to the wrong episodes:")
+        for mine, log_size, other in crossed:
+            print("  %s is given %d B by the log - which is what the server serves for %s"
+                  % (mine, log_size, other))
+        print("  the video is fine; the pairing is not. The fetch phase takes every length from"
+              " the server's own Content-Range and ignores the log's, so just run it.")
+    return 0
+
+
+def restore_phase(targets, store, directories=None, write=True, quiet=False):
+    """Trim back a file an earlier run grew with zeros.
+
+    Growing a short file fills the tail with zeros, and those bytes are not the film. When the file
+    is longer than the object it came from and everything past the object's length is zero, the
+    trim is exactly undo - and it is refused when any of those bytes are real.
+    """
+    trimmed = 0
+    tidy = 0
+    refused = 0
+    for target in targets:
+        entry = store.data["files"].get(target.name)
+        if not entry:
+            print("  not planned    %s (run the fetch phase first)" % target.name)
+            refused += 1
+            continue
+        size = entry.get("origin_size") or 0
+        if size <= 1:
+            print("  no length      %s: the origin's length is unknown - run the fetch phase (online)"
+                  % target.name)
+            refused += 1
+            continue
+        path = entry.get("path")
+        if not path or not os.path.isfile(path):
+            path = None
+            for directory in (directories or []):
+                path = find_local(directory, target.name)
+                if path:
+                    break
+        if not path:
+            print("  gone           %s" % target.name)
+            refused += 1
+            continue
+        real = os.path.getsize(path)
+        if real <= size:
+            print("  nothing to undo %-42s %d bytes, the origin serves %d"
+                  % (target.name[:42], real, size))
+            tidy += 1
+            continue
+        extra = real - size
+        zeros = zero_bytes_in(path, size, real)
+        if zeros != extra:
+            print("  not zeros      %s: %d of the %d extra bytes are not zeros - refusing to cut"
+                  " real data" % (target.name, extra - zeros, extra))
+            refused += 1
+            continue
+        if not write:
+            print("  would restore  %-42s %d -> %d bytes" % (target.name[:42], real, size))
+            continue
+        with open(path, "r+b") as fh:
+            fh.truncate(size)
+        entry["bytes_trimmed"] = extra
+        entry["restored_at"] = int(time.time())
+        entry.pop("gap_bytes", None)
+        store.save()
+        print("  restored       %-42s %d -> %d bytes (%d zero bytes trimmed)"
+              % (target.name[:42], real, size, extra))
+        trimmed += 1
+    print("\nrestore: %d trimmed, %d already the right length, %d skipped"
+          % (trimmed, tidy, refused))
+    return 0 if refused == 0 else 1
+
+
+def check_middle(targets, store, directories=None, windows=3, quiet=False):
+    """Sample the middle of every repaired file against the object it was repaired from.
+
+    The ends are the only bytes the tool writes, so a file whose middle belongs to another episode
+    would pass every check the write phase makes. Three 1 MiB windows spread through the middle
+    settle it, and cost 3 MiB of traffic.
+    """
+    print("\nmiddle check (online): does the middle of each file match the object it was written from?")
+    bad_total = 0
+    for target in targets:
+        entry = store.data["files"].get(target.name) or {}
+        size = entry.get("origin_size") or entry.get("size") or 0
+        path = entry.get("path")
+        if not path or not os.path.isfile(path):
+            path = None
+            for directory in (directories or []):
+                path = find_local(directory, target.name)
+                if path:
+                    break
+        if not path or not size or not target.url:
+            continue
+        real = os.path.getsize(path)
+        if real < size:
+            print("  cannot check   %s: %d of %d bytes" % (target.name, real, size))
+            bad_total += 1
+            continue
+        lo = min(EDGES, size // 3)
+        hi = max(size - EDGES, size // 3)
+        offsets = sorted({lo + (hi - lo) * i // max(windows - 1, 1) for i in range(windows)})
+        bad = 0
+        checked = 0
+        for offset in offsets:
+            length = min(1 << 20, size - offset)
+            if length <= 0:
+                continue
+            try:
+                theirs = http_range(target.url, offset, length)
+            except Exception as exc:              # noqa: BLE001 - reported, not fatal
+                print("  unreadable     %s @%d: %s" % (target.name, offset, exc))
+                continue
+            with open(path, "rb") as fh:
+                fh.seek(offset)
+                mine = fh.read(length)
+            differ = sum(1 for a, b in zip(mine, theirs) if a != b) + abs(len(mine) - len(theirs))
+            checked += 1
+            if differ:
+                print("  differs        %s @%d: %d B" % (target.name, offset, differ))
+                bad += 1
+        if not bad and checked:
+            print("  ok             %-42s %d window(s) sampled, none differ"
+                  % (target.name[:42], checked))
+        bad_total += bad
+    return 0 if bad_total == 0 else 1
+
+
+def write_phase(targets, store, directories=None, extend=False, quiet=False):
     """Phase 2: no network. Compare with the cached windows and write the differences.
 
     The file is looked for again here, in the directories given to this run - so the fetch phase
@@ -579,7 +840,10 @@ def write_phase(targets, store, directories=None, extend=True, quiet=False):
             print("  not planned    %s (run the fetch phase first)" % target.name)
             missing += 1
             continue
-        size = entry.get("size") or 0
+        # The server's own length is the object that is being repaired; the log's number is only
+        # a hint, and it is the one that is wrong when two episodes are queued together.
+        size = entry.get("origin_size") or entry.get("size") or 0
+        origin_known = bool(entry.get("origin_size"))
         path = entry.get("path")
         if not path or not os.path.isfile(path):
             found = None
@@ -615,8 +879,12 @@ def write_phase(targets, store, directories=None, extend=True, quiet=False):
             if gap:
                 entry["gap_bytes"] = gap
         elif size and real > size:
-            print("  too long       %s: %d bytes on disk, %d in the log - not touching it"
-                  % (target.name, real, size))
+            extra = real - size
+            print("  too long       %s: %d bytes on disk, %d in the %s - not touching it"
+                  % (target.name, real, size, "origin" if origin_known else "log"))
+            if zero_bytes_in(path, size, real) == extra:
+                print("                 the %d extra bytes are all zeros: an earlier run grew this"
+                      " file. Run --restore to trim it back to %d bytes." % (extra, size))
             missing += 1
             continue
         windows = plan_windows(size, EDGES)
@@ -688,8 +956,20 @@ def main(argv):
     ap.add_argument("--plan", action="store_true", help="show what the log says, fetch nothing")
     ap.add_argument("--list-log", action="store_true", help="print every target the log names")
     ap.add_argument("--verify", action="store_true", help="report only, never write")
+    ap.add_argument("--extend", action="store_true",
+                    help="grow a short file to the length the origin serves (off by default: the"
+                         " bytes it fills with are zeros, not film)")
     ap.add_argument("--no-extend", action="store_true", dest="no_extend",
-                    help="never grow a short file to the length the log gives")
+                    help="kept for compatibility; not growing is now the default")
+    ap.add_argument("--restore", action="store_true",
+                    help="trim back a file an earlier run grew with zeros (needs the origin's"
+                         " length, so run the fetch phase first)")
+    ap.add_argument("--check-middle", action="store_true", dest="check_middle",
+                    help="after writing, sample 3 MiB from the middle of each file against the"
+                         " origin - the only way to know the file is this episode, not another")
+    ap.add_argument("--lengths", action="store_true",
+                    help="online, read-only: what the log says, what is on disk, and what the"
+                         " server actually serves - the first thing to run when a repair goes wrong")
     args = ap.parse_args(argv)
 
     if not args.log:
@@ -706,7 +986,7 @@ def main(argv):
                 print("state: %d file(s) in %s" % (len(targets), store.state_path))
                 return write_phase(targets, store,
                                    directories=[os.path.abspath(d) for d in (args.directory or ["."])],
-                                   extend=not args.no_extend)
+                                   extend=args.extend and not args.no_extend)
             print("no state file at %s - pass --log to say what to repair" % store.state_path)
             return 2
         return legacy_main(argv)
@@ -724,6 +1004,9 @@ def main(argv):
                                                       target.ep or "-",
                                                       target.url.rsplit("?", 1)[0]))
         return 0
+
+    if args.lengths:
+        return lengths_report(targets, directories)
 
     base = directories[0]
     store = Store(args.state or os.path.join(base, DEFAULT_STATE),
@@ -753,8 +1036,13 @@ def main(argv):
     if not args.write_only:
         rc |= fetch_phase(targets, directories, store, workers=args.workers)
         print("\nphase 1 done. The bytes are in %s - you can go offline now." % store.cache_dir)
+    if args.restore:
+        return restore_phase(targets, store, directories=directories, write=not args.verify) | rc
     if not args.fetch_only and not args.verify:
-        rc |= write_phase(targets, store, directories=directories, extend=not args.no_extend)
+        rc |= write_phase(targets, store, directories=directories,
+                          extend=args.extend and not args.no_extend)
+        if args.check_middle:
+            rc |= check_middle(targets, store, directories=directories)
     return rc
 
 
