@@ -369,6 +369,11 @@ public final class DashServer {
         return null;
     }
 
+    /** How many times one range is asked of one URL before that source is declared unavailable. */
+    private static final int RANGE_ATTEMPTS = 3;
+    /** Small pause between those attempts; the origin is usually busy, not broken. */
+    private static final long RANGE_RETRY_BACKOFF_MS = 150L;
+
     /** Logged once per coordinate so a fifty-range download does not print fifty lines. */
     private static final java.util.Set<String> ROUTE_F_ANNOUNCED = java.util.Collections.newSetFromMap(
             new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
@@ -385,6 +390,30 @@ public final class DashServer {
                                         int se, int ep, int res, String rangeHeader, boolean isHead) {
         if (chain == null) return null;
         String key = subjectId + ":" + se + ":" + ep;
+        String pinKey = DownloadPins.key(subjectId, se, ep, res);
+
+        // Once a byte of this coordinate has been served, the rest of the file has to come from
+        // the same object. Falling through to another door here is how a download ends up with a
+        // correct length, mostly-correct bytes and garbage seams.
+        DownloadPins.Pin pinned = DownloadPins.get(pinKey);
+        if (pinned != null) {
+            Response held = serveUrl(chain, req, pinned.url, pinned.total, rangeHeader, isHead,
+                    "DashServer keeping " + key + " on the source that started this download: "
+                            + pinned.describe(), key);
+            if (held != null) return held;
+            boolean released = DownloadPins.miss(pinKey);
+            if (ROUTE_F_ANNOUNCED.add("pinned-miss:" + key + ":" + (released ? "released" : "held"))) {
+                logI("DashServer pinned source missed a range for " + key + " (" + pinned.describe()
+                        + ")" + (released
+                        ? "; dropped the pin - the next range may resolve this coordinate again, "
+                          + "and bytes already written belong to the old file"
+                        : "; refusing to answer this range from a different file"));
+            }
+            // 503, not null: the download worker retries this coordinate instead of the request
+            // being answered from another rendition by the fall-through below.
+            return createEmptyResponse(req, 503, "Pinned source unavailable", 0L);
+        }
+
         DownloadResourceDoor.Row row;
         try {
             row = DownloadResourceDoor.resolve(subjectId, se, ep, res);
@@ -395,7 +424,10 @@ public final class DashServer {
             Response served = serveUrl(chain, req, row.url, row.size, rangeHeader, isHead,
                     "DashServer serving " + key + " from Route F: " + row.describe()
                             + " (asked " + (res > 0 ? res + "p" : "no height") + ")", key);
-            if (served != null) return served;
+            if (served != null) {
+                DownloadPins.pin(pinKey, row.url, row.size, res);
+                return served;
+            }
         }
         // The list has nothing for this coordinate (Land Shark: 0 rows in all three shapes), so
         // ask the two other doors that name a real file for a subject: its own detail's
@@ -420,13 +452,19 @@ public final class DashServer {
             Response served = serveUrl(chain, req, stored.url, 0L, rangeHeader, isHead,
                     "DashServer serving " + key + " from storage: 1080p-equivalent link the app "
                             + "received earlier (" + stored.brief() + ")", key);
-            if (served != null) return served;
+            if (served != null) {
+                DownloadPins.pin(pinKey, stored.url, 0L, res);
+                return served;
+            }
         }
         if (alternate != null && alternate.usable()) {
             Response served = serveUrl(chain, req, alternate.origin, alternate.size, rangeHeader,
                     isHead, "DashServer serving " + key + " from " + alternate.how + ": "
                             + alternate.resolution + "p " + alternate.size + "B", key);
-            if (served != null) return served;
+            if (served != null) {
+                DownloadPins.pin(pinKey, alternate.origin, alternate.size, res);
+                return served;
+            }
         }
         String missing = key + ":" + res;
         if (ROUTE_F_ANNOUNCED.add("none:" + missing)) {
@@ -455,20 +493,51 @@ public final class DashServer {
         if (isHead) return createEmptyResponse(req, 200, "OK", total);
         HttpByteRange wanted = HttpByteRange.parse(rangeHeader, total, false);
         if (wanted == null) return unsatisfied(req, total);
+        // Ask for the window explicitly, even when the client wrote an open-ended "bytes=0-":
+        // a worker's chunk must arrive as that chunk, and an origin that answers 200 for the whole
+        // object is a wrong-offset write waiting to happen. The range is bounded against the known
+        // total, so the answer can be checked byte for byte.
         Request.Builder forward = new Request.Builder().url(url)
                 .header("Accept-Encoding", "identity")
-                .header("Range", rangeHeader != null ? rangeHeader : "bytes=0-" + (total - 1));
+                .header("Range", wanted.partial ? "bytes=" + wanted.start + "-" + wanted.end
+                        : "bytes=0-" + (total - 1));
         Response response = null;
-        try {
-            response = chain.proceed(forward.build());
-            if (validOriginResponse(response, wanted)) {
-                if (ROUTE_F_ANNOUNCED.add(announceKey)) logI(announce);
-                return response.newBuilder().request(req).build();
+        for (int attempt = 1; attempt <= RANGE_ATTEMPTS; attempt++) {
+            response = null;
+            try {
+                response = chain.proceed(forward.build());
+                if (validOriginResponse(response, wanted)) {
+                    if (ROUTE_F_ANNOUNCED.add(announceKey)) logI(announce);
+                    return response.newBuilder().request(req).build();
+                }
+                String why = response.code() + " "
+                        + (response.header("Content-Range") == null ? "no Content-Range"
+                        : response.header("Content-Range"))
+                        + " / body " + (response.body() == null ? -1 : response.body().contentLength())
+                        + " for " + wanted.contentRange();
+                if (attempt < RANGE_ATTEMPTS) {
+                    logI("DashServer range " + attempt + " bad from " + announceKey + ": " + why);
+                } else {
+                    logI("DashServer range gave up for " + announceKey + ": " + why);
+                }
+            } catch (Throwable failed) {
+                if (attempt < RANGE_ATTEMPTS) {
+                    logI("DashServer range " + attempt + " failed for " + announceKey + ": " + failed);
+                } else {
+                    logI("DashServer range gave up for " + announceKey + ": " + failed);
+                }
             }
-        } catch (Throwable failed) {
-            logI("DashServer range failed for " + announceKey + ": " + failed);
+            if (response != null) {
+                try { response.close(); } catch (Throwable ignored) {}
+                response = null;
+            }
+            if (attempt < RANGE_ATTEMPTS) {
+                try { Thread.sleep(RANGE_RETRY_BACKOFF_MS); } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
         }
-        if (response != null) response.close();
         return null;
     }
 
