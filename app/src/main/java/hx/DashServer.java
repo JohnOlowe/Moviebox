@@ -307,10 +307,15 @@ public final class DashServer {
                 if (isHead) return createEmptyResponse(req, 200, "OK", probed);
                 HttpByteRange wanted = HttpByteRange.parse(rangeHeader, probed, false);
                 if (wanted == null) return unsatisfied(req, probed);
-                Request.Builder originRequest = new Request.Builder().url(origin).header("Accept-Encoding", "identity");
-                if (rangeHeader != null) originRequest.header("Range", rangeHeader);
+                // Same rule as Route F: ask for the exact window, so an origin that ignores Range
+                // (or answers an open-ended range with the whole file) cannot be spliced in.
+                Request.Builder originRequest = new Request.Builder().url(origin)
+                        .header("Accept-Encoding", "identity")
+                        .header("Range", "bytes=" + wanted.start + "-" + wanted.end);
                 Response response = chain.proceed(originRequest.build());
-                if (validOriginResponse(response, wanted)) return response.newBuilder().request(req).build();
+                if (validOriginResponse(response, wanted)) {
+                    return guardLength(response, wanted).newBuilder().request(req).build();
+                }
                 response.close();
                 return createEmptyResponse(req, 502, "Invalid origin range", 0L);
             }
@@ -373,18 +378,47 @@ public final class DashServer {
     private static final int RANGE_ATTEMPTS = 3;
     /** Small pause between those attempts; the origin is usually busy, not broken. */
     private static final long RANGE_RETRY_BACKOFF_MS = 150L;
+    /**
+     * How long a worker waits for another worker that is choosing this coordinate's source.
+     *
+     * The wait ends as soon as the chooser pins a URL, which happens when the origin's response
+     * headers arrive - not when the body has been transferred - so this is a time-to-first-byte
+     * budget, not a download budget.
+     */
+    private static final long FIRST_RESOLVE_WAIT_MS = 8_000L;
 
     /** Logged once per coordinate so a fifty-range download does not print fifty lines. */
     private static final java.util.Set<String> ROUTE_F_ANNOUNCED = java.util.Collections.newSetFromMap(
             new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
 
+    /** One place Route F could take this coordinate's bytes from, and how to describe it. */
+    static final class Source {
+        final String url;
+        final long total;
+        final String announce;
+
+        Source(String url, long total, String announce) {
+            this.url = url;
+            this.total = total;
+            this.announce = announce;
+        }
+    }
+
     /**
-     * Answer one range request from the URL Route F found.
+     * Answer one range request for a coordinate, from one file.
      *
-     * The list row carries the size, so the response is complete without a probe; the range is
-     * forwarded as the client asked for it, and the answer is only passed on when its
-     * Content-Range and length actually match the row - a 200 that ignores Range is not an
-     * acceptable substitute for the middle of a film.
+     * Two things must hold for every range of a download:
+     *
+     *   1. all of them come from the same object, and
+     *   2. the length the downloader was promised is the length it gets.
+     *
+     * The pin in {@link DownloadPins} is (1). It is taken by exactly one worker - the first range
+     * of a download arrives as eight concurrent requests, and if eight of them resolved
+     * independently they could pick eight different renditions - and once taken it is the only
+     * source this coordinate may use. A pinned source that stops answering produces a retryable
+     * 503, never bytes from the second door Route F would otherwise fall through to. Only after
+     * {@link DownloadPins#MISS_LIMIT} misses in a row is the pin dropped, and even then a
+     * replacement must be the same length as the file already being written.
      */
     private static Response serveRouteF(Interceptor.Chain chain, Request req, String subjectId,
                                         int se, int ep, int res, String rangeHeader, boolean isHead) {
@@ -392,88 +426,147 @@ public final class DashServer {
         String key = subjectId + ":" + se + ":" + ep;
         String pinKey = DownloadPins.key(subjectId, se, ep, res);
 
-        // Once a byte of this coordinate has been served, the rest of the file has to come from
-        // the same object. Falling through to another door here is how a download ends up with a
-        // correct length, mostly-correct bytes and garbage seams.
-        DownloadPins.Pin pinned = DownloadPins.get(pinKey);
-        if (pinned != null) {
-            Response held = serveUrl(chain, req, pinned.url, pinned.total, rangeHeader, isHead,
-                    "DashServer keeping " + key + " on the source that started this download: "
-                            + pinned.describe(), key);
-            if (held != null) return held;
-            boolean released = DownloadPins.miss(pinKey);
-            if (ROUTE_F_ANNOUNCED.add("pinned-miss:" + key + ":" + (released ? "released" : "held"))) {
-                logI("DashServer pinned source missed a range for " + key + " (" + pinned.describe()
-                        + ")" + (released
-                        ? "; dropped the pin - the next range may resolve this coordinate again, "
-                          + "and bytes already written belong to the old file"
-                        : "; refusing to answer this range from a different file"));
+        long sameLengthOnly = 0L;
+        for (int pass = 0; pass < 2; pass++) {
+            DownloadPins.Pin pinned = DownloadPins.get(pinKey);
+            if (pinned == null && !DownloadPins.claim(pinKey)) {
+                pinned = DownloadPins.awaitPin(pinKey, FIRST_RESOLVE_WAIT_MS);
+                if (pinned == null) {
+                    if (ROUTE_F_ANNOUNCED.add("choosing:" + key + ":" + res)) {
+                        logI("DashServer still choosing a source for " + key
+                                + "; this range is refused rather than answered from a second file");
+                    }
+                    return retryable(req, "Pinned source unavailable");
+                }
             }
-            // 503, not null: the download worker retries this coordinate instead of the request
-            // being answered from another rendition by the fall-through below.
-            return createEmptyResponse(req, 503, "Pinned source unavailable", 0L);
-        }
-
-        DownloadResourceDoor.Row row;
-        try {
-            row = DownloadResourceDoor.resolve(subjectId, se, ep, res);
-        } catch (Throwable unavailable) {
-            row = null;
-        }
-        if (row != null) {
-            Response served = serveUrl(chain, req, row.url, row.size, rangeHeader, isHead,
-                    "DashServer serving " + key + " from Route F: " + row.describe()
-                            + " (asked " + (res > 0 ? res + "p" : "no height") + ")", key);
-            if (served != null) {
-                DownloadPins.pin(pinKey, row.url, row.size, res);
-                return served;
+            if (pinned != null) {
+                Response held = serveUrl(chain, req, pinned.url, pinned.total, rangeHeader, isHead,
+                        "DashServer keeping " + key + " on the source that started this download: "
+                                + pinned.describe(), key);
+                if (held != null) {
+                    DownloadPins.hit(pinKey);
+                    return held;
+                }
+                boolean released = DownloadPins.miss(pinKey);
+                if (ROUTE_F_ANNOUNCED.add("pinned-miss:" + key + ":" + (released ? "released" : "held"))) {
+                    logI("DashServer pinned source missed a range for " + key + " (" + pinned.describe()
+                            + ")" + (released
+                            ? "; dropped the pin after " + DownloadPins.MISS_LIMIT
+                              + " misses - the next range may resolve this coordinate again, but only"
+                              + " to a file of the same " + pinned.total + "B length"
+                            : "; refusing to answer this range from a different file"));
+                }
+                if (!released) return retryable(req, "Pinned source unavailable");
+                sameLengthOnly = pinned.total;
+                continue;   // the pin is gone: choose a new source, of that length only
             }
-        }
-        // The list has nothing for this coordinate (Land Shark: 0 rows in all three shapes), so
-        // ask the two other doors that name a real file for a subject: its own detail's
-        // resourceDetectors, and the same-title subject that owns files. That path already exists
-        // for the download sheet; here it is used for the bytes themselves.
-        AlternateSubjectLinker.Link alternate = null;
-        try {
-            alternate = AlternateSubjectLinker.resolve(subjectId, se, ep, res);
-        } catch (Throwable ignored) {
-            alternate = null;
-        }
-        // Last door: a link the app itself received earlier and still has on disk - an OkHttp
-        // cache entry, a downloader row, a prefs blob. Only for this subject, only at this height.
-        LearnedLinks.Found stored = null;
-        try {
-            LearnedLinks.harvestAsync(DownloadHistoryManager.getAppContext());
-            stored = res > 0 ? LearnedLinks.best(subjectId, res) : null;
-        } catch (Throwable ignored) {
-            stored = null;
-        }
-        if (stored != null) {
-            Response served = serveUrl(chain, req, stored.url, 0L, rangeHeader, isHead,
-                    "DashServer serving " + key + " from storage: 1080p-equivalent link the app "
-                            + "received earlier (" + stored.brief() + ")", key);
-            if (served != null) {
-                DownloadPins.pin(pinKey, stored.url, 0L, res);
-                return served;
+            try {
+                Response served = serveFromDoors(chain, req, subjectId, se, ep, res, rangeHeader,
+                        isHead, key, pinKey, sameLengthOnly);
+                if (served != null) return served;
+            } finally {
+                DownloadPins.unclaim(pinKey);
             }
-        }
-        if (alternate != null && alternate.usable()) {
-            Response served = serveUrl(chain, req, alternate.origin, alternate.size, rangeHeader,
-                    isHead, "DashServer serving " + key + " from " + alternate.how + ": "
-                            + alternate.resolution + "p " + alternate.size + "B", key);
-            if (served != null) {
-                DownloadPins.pin(pinKey, alternate.origin, alternate.size, res);
-                return served;
+            if (sameLengthOnly > 1) {
+                // Bytes of this file have already been written: an unanswered range here must not
+                // fall through to a different rendition further up the chain.
+                return retryable(req, "Pinned source unavailable");
             }
+            break;
         }
         String missing = key + ":" + res;
         if (ROUTE_F_ANNOUNCED.add("none:" + missing)) {
             logI("DashServer routeF nothing for " + missing
-                    + (row == null && alternate == null
-                        ? " (no row in the list, no detector, no twin: this title has no source we can see)"
-                        : " (a row was found but it did not serve bytes)"));
+                    + " (no door served bytes: the list, the same-title twin and the links the app"
+                    + " learned earlier were all asked)");
         }
         return null;
+    }
+
+    /** The doors Route F tries, in order, for one coordinate. Rebuilt per download, not cached. */
+    private static java.util.List<Source> sourcesFor(String subjectId, int se, int ep, int res, String key) {
+        java.util.List<Source> sources = new java.util.ArrayList<Source>(3);
+        String quality = res > 0 ? res + "p" : "no height";
+        try {
+            DownloadResourceDoor.Row row = DownloadResourceDoor.resolve(subjectId, se, ep, res);
+            if (row != null) {
+                sources.add(new Source(row.url, row.size,
+                        "DashServer serving " + key + " from Route F: " + row.describe()
+                                + " (asked " + quality + ")"));
+            }
+        } catch (Throwable unavailable) {
+            // Door one is a network call; a failure here is a reason to try door two, not to fail.
+        }
+        // A link the app itself received earlier and still has on disk - an OkHttp cache entry, a
+        // downloader row, a prefs blob. Only for this subject, only at this height.
+        try {
+            LearnedLinks.harvestAsync(DownloadHistoryManager.getAppContext());
+            LearnedLinks.Found stored = res > 0 ? LearnedLinks.best(subjectId, res) : null;
+            if (stored != null) {
+                sources.add(new Source(stored.url, 0L,
+                        "DashServer serving " + key + " from storage: 1080p-equivalent link the app"
+                                + " received earlier (" + stored.brief() + ")"));
+            }
+        } catch (Throwable ignored) {
+            // No app context (a test) or nothing learned yet: that door simply is not there.
+        }
+        // And the same-title subject that owns files, from the detail's resourceDetectors.
+        try {
+            AlternateSubjectLinker.Link alternate = AlternateSubjectLinker.resolve(subjectId, se, ep, res);
+            if (alternate != null && alternate.usable()) {
+                sources.add(new Source(alternate.origin, alternate.size,
+                        "DashServer serving " + key + " from " + alternate.how + ": "
+                                + alternate.resolution + "p " + alternate.size + "B"));
+            }
+        } catch (Throwable ignored) {
+            // Same idea: this door exists only for titles the list does not name.
+        }
+        return sources;
+    }
+
+    /**
+     * Serve one range from the first door that can, and pin whatever answered.
+     *
+     * When a download is already in progress ({@code sameLengthOnly > 0}) a door is skipped unless
+     * it names the same length - and a door that does not name a length is judged by that length,
+     * so an origin holding a different file fails its own Content-Range check instead of being
+     * written into the middle of this one.
+     */
+    private static Response serveFromDoors(Interceptor.Chain chain, Request req, String subjectId,
+                                           int se, int ep, int res, String rangeHeader, boolean isHead,
+                                           String key, String pinKey, long sameLengthOnly) {
+        return serveSources(chain, req, sourcesFor(subjectId, se, ep, res, key), res, rangeHeader,
+                isHead, key, pinKey, sameLengthOnly);
+    }
+
+    /** The body of {@link #serveFromDoors} over an explicit list of doors, so it can be tested. */
+    static Response serveSources(Interceptor.Chain chain, Request req,
+                                 java.util.List<Source> sources, int res, String rangeHeader,
+                                 boolean isHead, String key, String pinKey, long sameLengthOnly) {
+        if (sources == null) return null;
+        for (Source source : sources) {
+            long total = source.total > 1 ? source.total : sameLengthOnly;
+            if (sameLengthOnly > 1 && total > 1 && total != sameLengthOnly) {
+                if (ROUTE_F_ANNOUNCED.add("length:" + key + ":" + total)) {
+                    logI("DashServer refusing " + key + " from a different file: " + source.announce
+                            + " is " + total + "B, this download already has " + sameLengthOnly + "B");
+                }
+                continue;
+            }
+            Response served = serveUrl(chain, req, source.url, total, rangeHeader, isHead,
+                    source.announce, key);
+            if (served != null) {
+                DownloadPins.pin(pinKey, source.url, total, res);
+                return served;
+            }
+        }
+        return null;
+    }
+
+    /** A range that could not be answered safely. Retryable, so the worker asks again. */
+    private static Response retryable(Request req, String message) {
+        return createEmptyResponse(req, 503, message, 0L).newBuilder()
+                .header("Retry-After", "1").build();
     }
 
     /**
@@ -508,7 +601,7 @@ public final class DashServer {
                 response = chain.proceed(forward.build());
                 if (validOriginResponse(response, wanted)) {
                     if (ROUTE_F_ANNOUNCED.add(announceKey)) logI(announce);
-                    return response.newBuilder().request(req).build();
+                    return guardLength(response, wanted).newBuilder().request(req).build();
                 }
                 String why = response.code() + " "
                         + (response.header("Content-Range") == null ? "no Content-Range"
@@ -539,6 +632,29 @@ public final class DashServer {
             }
         }
         return null;
+    }
+
+    /**
+     * Give the answer the length the worker asked for.
+     *
+     * An origin that streams a range chunked declares no length, and a body that stops early then
+     * looks like a successful short range - which the worker writes into the middle of the file
+     * and nobody notices until the player reaches it. Declaring the length makes that a failed
+     * response instead of a quiet short write.
+     */
+    private static Response guardLength(Response response, final HttpByteRange wanted) {
+        final ResponseBody original = response.body();
+        if (original == null || !wanted.partial) return response;
+        if (original.contentLength() == wanted.length()) return response;
+        ResponseBody exact = new ResponseBody() {
+            @Override public MediaType contentType() { return original.contentType(); }
+            @Override public long contentLength() { return wanted.length(); }
+            @Override public BufferedSource source() { return original.source(); }
+        };
+        return response.newBuilder()
+                .header("Content-Length", String.valueOf(wanted.length()))
+                .body(exact)
+                .build();
     }
 
     private static InputStream lazyRange(final DashFile file, final long start, final long end) {
