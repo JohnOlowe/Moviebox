@@ -663,6 +663,121 @@ def _declared_end_from(head):
     return end if seen >= 2 else 0
 
 
+IDENTITY_START = 8192          # past the damaged header, whatever the app did to the first bytes
+IDENTITY_SAMPLE = 1 << 20      # one MiB is enough to tell two episodes apart
+IDENTITY_LIMIT = 0.05          # a damaged window inside the sample is still only ~1% of it
+
+
+def identity_mismatch(path, chunk_path, real, edges=EDGES):
+    """What fraction of one MiB of a file differs from a cached window - None if it cannot tell.
+
+    The app damages fixed windows and nothing else, so any MiB of a file that is not one of those
+    windows is the object's own bytes. Comparing one of them is how a file is recognised: a file
+    under the wrong name shows a completely different MiB, an honest file shows a few damaged bytes
+    at most.
+    """
+    start = IDENTITY_START
+    # Stay clear of both damaged ends: the sample must be bytes nobody ever overwrote.
+    length = min(IDENTITY_SAMPLE, real - edges - start)
+    if length < 8192:
+        return None
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(start)
+            mine = fh.read(length)
+        with open(chunk_path, "rb") as fh:
+            fh.seek(start)
+            theirs = fh.read(length)
+    except OSError:
+        return None
+    n = min(len(mine), len(theirs))
+    if n <= 0:
+        return None
+    differ = sum(1 for x, y in zip(mine[:n], theirs[:n]) if x != y)
+    return differ / float(n)
+
+
+def rename_phase(targets, store, directories=None, write=True, quiet=False):
+    """Put each episode's file under its own name, proved by a sampled window - not by size.
+
+    Two downloads of one season can be written with their names exchanged, and then no amount of
+    size checking will find it: both files are complete and both lengths belong to *some* episode.
+    One MiB of each file, compared with the cached window of each URL, says exactly which is which.
+    """
+    dirs = directories or []
+    found = []
+    for target in targets:
+        entry = store.data["files"].get(target.name) or {}
+        path = entry.get("path")
+        if not path or not os.path.isfile(path):
+            path = None
+            for directory in dirs:
+                path = find_local(directory, target.name)
+                if path:
+                    break
+        if not path:
+            print("  gone           %s" % target.name)
+            continue
+        found.append((target.name, path, os.path.getsize(path)))
+    if not found:
+        return 1
+
+    wanted = {}
+    problems = 0
+    for current, path, real in found:
+        best_score = None
+        best_name = None
+        for target in targets:
+            chunk = store.have(target.name, 0, EDGES)
+            if not chunk:
+                continue
+            score = identity_mismatch(path, chunk, real, store.data.get("edges") or EDGES)
+            if score is None:
+                continue
+            if best_score is None or score < best_score:
+                best_score, best_name = score, target.name
+        if best_score is None:
+            print("  cannot tell    %s: no cached window to compare it with" % current)
+            problems += 1
+            continue
+        if best_score > IDENTITY_LIMIT:
+            print("  unknown        %s: it matches no episode (closest %.1f%% of a MiB differs)"
+                  % (current, best_score * 100))
+            problems += 1
+            continue
+        wanted[path] = (current, best_name, best_score)
+        print("  %-14s %-42s is %s (%.2f%% of a MiB differs)"
+              % ("ok" if current == best_name else "misnamed", current, best_name,
+                 best_score * 100))
+
+    moves = [(path, current, target) for path, (current, target, _) in wanted.items()
+             if current != target]
+    if not moves:
+        print("  every file is already under its own name")
+        return 0
+    if not write:
+        for path, current, target in moves:
+            print("  would rename   %s -> %s" % (current, target))
+        return 0
+
+    # Two steps, so a swap cannot collide with itself.
+    staged = []
+    for path, current, target in moves:
+        temporary = path + ".renaming"
+        os.replace(path, temporary)
+        staged.append((temporary, current, target))
+    for temporary, current, target in staged:
+        destination = os.path.join(os.path.dirname(temporary), target)
+        os.replace(temporary, destination)
+        entry = store.data["files"].get(target)
+        if entry is not None:
+            entry["path"] = destination
+            entry["renamed_from"] = current
+        store.save()
+        print("  renamed        %s -> %s" % (current, target))
+    return 0
+
+
 def declared_end_offline(store, name, path, real):
     """Where the file ends, from the MP4 boxes in it - or in the cached first window.
 
@@ -963,8 +1078,22 @@ def write_phase(targets, store, directories=None, extend=False, quiet=False):
             if zero_bytes_in(path, size, real) == extra:
                 print("                 the %d extra bytes are all zeros: an earlier run grew this"
                       " file. Run --restore to trim it back to %d bytes." % (extra, size))
+            else:
+                print("                 the extra bytes are real video: this file is very likely"
+                      " another episode's, saved under this name. Run --repair-names to check"
+                      " (it compares one MiB of each file with each episode's own bytes).")
             missing += 1
             continue
+        head_chunk = store.have(target.name, 0, EDGES)
+        if head_chunk:
+            score = identity_mismatch(path, head_chunk, real, store.data.get("edges") or EDGES)
+            if score is not None and score > IDENTITY_LIMIT:
+                print("  wrong file     %s: %.1f%% of its first MiB is not this episode - writing"
+                      " these ends into it would leave one file with two episodes in it."
+                      " Run --repair-names to put the files under their own names."
+                      % (target.name, score * 100))
+                missing += 1
+                continue
         windows = plan_windows(size, EDGES)
         chunks = []
         for offset, length in windows:
@@ -1068,6 +1197,9 @@ def main(argv):
     ap.add_argument("--check-middle", action="store_true", dest="check_middle",
                     help="after writing, sample 3 MiB from the middle of each file against the"
                          " origin - the only way to know the file is this episode, not another")
+    ap.add_argument("--repair-names", action="store_true", dest="repair_names",
+                    help="put each episode's file under its own name, proved by comparing one MiB"
+                         " with the cached window - for two downloads written the wrong way round")
     ap.add_argument("--lengths", action="store_true",
                     help="online, read-only: what the log says, what is on disk, and what the"
                          " server actually serves - the first thing to run when a repair goes wrong")
@@ -1087,6 +1219,14 @@ def main(argv):
                            for name, entry in store.data["files"].items()]
                 print("state: %d file(s) in %s" % (len(targets), store.state_path))
                 directories = [os.path.abspath(d) for d in (args.directory or ["."])]
+                if args.repair_names:
+                    rc = rename_phase(targets, store, directories=directories,
+                                      write=not args.verify)
+                    if not args.restore and not args.verify:
+                        return rc | write_phase(targets, store, directories=directories,
+                                                extend=args.extend and not args.no_extend)
+                    if rc:
+                        return rc
                 if args.restore:
                     # Offline, with no log: the file itself (or the cached first window) says
                     # where the object ends, which is all a trim needs.

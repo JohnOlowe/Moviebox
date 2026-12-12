@@ -615,5 +615,102 @@ class RepairAppMoviesTest(unittest.TestCase):
         with open(self.path, "rb") as fh:
             self.assertEqual(hashlib.md5(self.original).hexdigest(), hashlib.md5(fh.read()).hexdigest())
 
+
+    # ------------------------------------------------------- two files, wrong names
+
+    PAIR_EDGES = 65536            # 64 KiB windows, so the identity sample has clean bytes in it
+
+    def build_pair(self):
+        """Two episodes of the same length, damaged the way the app really damages them
+        (8 KiB at each end), plus a store that has their real heads and tails."""
+        self.tool.set_edges(self.PAIR_EDGES)
+        size = 2 << 20
+        a = bytes((i * 17 + 5) % 256 for i in range(size))
+        b = bytes((i * 53 + 11) % 256 for i in range(size))
+        store = self.tool.Store(self.state_path(), os.path.join(self.dir, ".cache"))
+        os.makedirs(store.cache_dir, exist_ok=True)
+        entries = {}
+        for name, body in (("The_Order_E08.mp4", a), ("The_Order_E10.mp4", b)):
+            filler = (b"NOTICE-CLIP-BYTES" * 700)[:8192]
+            damaged = bytearray(body)
+            damaged[:8192] = filler
+            damaged[-8192:] = filler
+            entry = store.entry(name)
+            entry.update({"path": None, "size": size, "origin_size": size,
+                          "log_size": size, "url": "http://127.0.0.1:1/" + name, "name": name})
+            entry["chunks"] = {}
+            for offset, length in ((0, self.PAIR_EDGES), (size - self.PAIR_EDGES, self.PAIR_EDGES)):
+                chunk = bytes(body[offset:offset + length])
+                chunk_name = "%s.%d.bin" % (name, offset)
+                with open(os.path.join(store.cache_dir, chunk_name), "wb") as fh:
+                    fh.write(chunk)
+                entry["chunks"][str(offset)] = {"length": length, "file": chunk_name,
+                                                "md5": hashlib.md5(chunk).hexdigest()}
+            entries[name] = (body, bytes(damaged))
+        store.save()
+        return store, entries
+
+    def pair_targets(self, entries):
+        return [self.tool.Target(name, "http://127.0.0.1:1/" + name, "", "1", len(body))
+                for name, (body, _) in entries.items()]
+
+    def test_files_under_each_others_names_are_put_right(self):
+        store, entries = self.build_pair()
+        _, a_damaged = entries["The_Order_E08.mp4"]
+        _, b_damaged = entries["The_Order_E10.mp4"]
+        # the swap: E10's video sits under E08's name and the other way round
+        with open(os.path.join(self.dir, "The_Order_E08.mp4"), "wb") as fh:
+            fh.write(b_damaged)
+        with open(os.path.join(self.dir, "The_Order_E10.mp4"), "wb") as fh:
+            fh.write(a_damaged)
+        buffer = io.StringIO()
+        stdout, os.sys.stdout = os.sys.stdout, buffer
+        try:
+            rc = self.tool.rename_phase(self.pair_targets(entries), store, directories=[self.dir])
+        finally:
+            os.sys.stdout = stdout
+        said = buffer.getvalue()
+        self.assertEqual(0, rc)
+        self.assertIn("misnamed", said)
+        self.assertIn("renamed", said)
+        with open(os.path.join(self.dir, "The_Order_E08.mp4"), "rb") as fh:
+            self.assertEqual(a_damaged, fh.read(), "E08 must end up holding E08's video")
+        with open(os.path.join(self.dir, "The_Order_E10.mp4"), "rb") as fh:
+            self.assertEqual(b_damaged, fh.read())
+
+    def test_a_file_that_is_already_right_is_left_alone(self):
+        store, entries = self.build_pair()
+        for name, (_, damaged) in entries.items():
+            with open(os.path.join(self.dir, name), "wb") as fh:
+                fh.write(damaged)
+        buffer = io.StringIO()
+        stdout, os.sys.stdout = os.sys.stdout, buffer
+        try:
+            rc = self.tool.rename_phase(self.pair_targets(entries), store, directories=[self.dir])
+        finally:
+            os.sys.stdout = stdout
+        self.assertEqual(0, rc)
+        self.assertIn("already under its own name", buffer.getvalue())
+        self.assertNotIn("renamed", buffer.getvalue())
+
+    def test_the_write_phase_refuses_to_write_into_another_episodes_video(self):
+        """The guard that stops one file ending up with two episodes inside it."""
+        store, entries = self.build_pair()
+        _, b_damaged = entries["The_Order_E10.mp4"]
+        path = os.path.join(self.dir, "The_Order_E08.mp4")
+        with open(path, "wb") as fh:
+            fh.write(b_damaged)               # E10's video under E08's name
+        before = open(path, "rb").read()
+        targets = [t for t in self.pair_targets(entries) if t.name == "The_Order_E08.mp4"]
+        buffer = io.StringIO()
+        stdout, os.sys.stdout = os.sys.stdout, buffer
+        try:
+            self.tool.write_phase(targets, store, directories=[self.dir], quiet=True)
+        finally:
+            os.sys.stdout = stdout
+        self.assertIn("wrong file", buffer.getvalue())
+        self.assertEqual(before, open(path, "rb").read(),
+                         "not one byte may be written into the wrong file")
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
