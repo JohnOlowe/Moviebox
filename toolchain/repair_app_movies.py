@@ -620,6 +620,72 @@ def fetch_phase(targets, directories, store, workers=8, quiet=False):
     return 0 if done[0] == len(jobs) else 1
 
 
+def declared_end(path, real=None, head_bytes=64 << 20):
+    """Where the file's own MP4 box structure says it ends - offline, and without guessing.
+
+    Every top-level box declares its length, so the last one's offset plus its size is how long the
+    object was when the app wrote it. That answers "how long is this episode really" with no
+    network - which is exactly what is needed to undo a zero-fill when the log's number is the one
+    that is wrong.
+    """
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(head_bytes)
+    except OSError:
+        return 0
+    end = _declared_end_from(head)
+    if end <= 0:
+        return 0
+    if real and end > real:
+        return 0                           # the boxes point past the file: not trustworthy
+    return end
+
+
+def _declared_end_from(head):
+    """Walk the top-level boxes until they stop making sense; return where the last one ends."""
+    off = 0
+    end = 0
+    seen = 0
+    while off + 8 <= len(head) and seen < 64:
+        size = int.from_bytes(head[off:off + 4], "big")
+        typ = head[off + 4:off + 8]
+        if typ.strip(b"\x00") == b"" or size < 8:
+            break                          # padding, or junk after the last real box
+        if size == 1:
+            if off + 16 > len(head):
+                return 0
+            size = int.from_bytes(head[off + 8:off + 16], "big")
+            if size < 16:
+                return 0
+        end = off + size
+        seen += 1
+        off += size
+    return end if seen >= 2 else 0
+
+
+def declared_end_offline(store, name, path, real):
+    """Where the file ends, from the MP4 boxes in it - or in the cached first window.
+
+    The app damages the first bytes of every file, so the file's own ftyp/moov are usually garbage
+    and say nothing. The repair cache, however, already holds the *real* first window for this URL,
+    fetched before anything was written - and that says exactly where the object ends. No network.
+    """
+    end = declared_end(path, real)
+    if end > 0:
+        return end, "its own boxes"
+    chunk = store.have(name, 0, EDGES)
+    if chunk:
+        try:
+            with open(chunk, "rb") as fh:
+                head = fh.read(64 << 20)
+        except OSError:
+            head = b""
+        end = _declared_end_from(head)
+        if 0 < end <= real:
+            return end, "the boxes in the cached first window"
+    return 0, ""
+
+
 def zero_bytes_in(path, start, end, block=4 << 20):
     """How many of the bytes in [start, end) are zero - used to recognise our own zero-fill."""
     zeros = 0
@@ -722,11 +788,6 @@ def restore_phase(targets, store, directories=None, write=True, quiet=False):
             refused += 1
             continue
         size = entry.get("origin_size") or 0
-        if size <= 1:
-            print("  no length      %s: the origin's length is unknown - run the fetch phase (online)"
-                  % target.name)
-            refused += 1
-            continue
         path = entry.get("path")
         if not path or not os.path.isfile(path):
             path = None
@@ -739,6 +800,23 @@ def restore_phase(targets, store, directories=None, write=True, quiet=False):
             refused += 1
             continue
         real = os.path.getsize(path)
+        from_boxes = 0
+        if size <= 1:
+            # No network and no length in the state: the file's own boxes still say where it ends.
+            from_boxes, where = declared_end_offline(store, target.name, path, real)
+            if from_boxes <= 0:
+                print("  no length      %s: the origin's length is unknown, the file's first bytes"
+                      " are the app's damage, and no cached window can say either - run the fetch"
+                      " phase (online)" % target.name)
+                refused += 1
+                continue
+            size = from_boxes
+            # The boxes are the object's own words about its length, so the state can learn it
+            # offline - and every later phase then plans from the truth instead of the log.
+            entry["origin_size"] = size
+            store.save()
+            print("  from the boxes %-42s %s end it at %d bytes"
+                  % (target.name[:42], where, size))
         if real <= size:
             print("  nothing to undo %-42s %d bytes, the origin serves %d"
                   % (target.name[:42], real, size))
@@ -892,7 +970,8 @@ def write_phase(targets, store, directories=None, extend=False, quiet=False):
         for offset, length in windows:
             chunk = store.have(target.name, offset, length)
             if not chunk:
-                print("  no bytes       %s @%d - rerun the fetch phase (online)" % (target.name, offset))
+                print("  no bytes       %s @%d (%.1f MiB) - rerun the fetch phase (online)"
+                      % (target.name, offset, length / 2 ** 20))
                 chunks = None
                 break
             chunks.append((offset, length, chunk))
@@ -984,8 +1063,13 @@ def main(argv):
                                   entry.get("ep", ""), entry.get("size", 0))
                            for name, entry in store.data["files"].items()]
                 print("state: %d file(s) in %s" % (len(targets), store.state_path))
-                return write_phase(targets, store,
-                                   directories=[os.path.abspath(d) for d in (args.directory or ["."])],
+                directories = [os.path.abspath(d) for d in (args.directory or ["."])]
+                if args.restore:
+                    # Offline, with no log: the file itself (or the cached first window) says
+                    # where the object ends, which is all a trim needs.
+                    return restore_phase(targets, store, directories=directories,
+                                         write=not args.verify)
+                return write_phase(targets, store, directories=directories,
                                    extend=args.extend and not args.no_extend)
             print("no state file at %s - pass --log to say what to repair" % store.state_path)
             return 2

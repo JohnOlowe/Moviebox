@@ -32,6 +32,15 @@ def load_tool():
     return module
 
 
+def boxes(total):
+    """A file that looks like an MP4: ftyp, a moov, and an mdat that says how long it is."""
+    ftyp = (24).to_bytes(4, "big") + b"ftyp" + b"isom0000isomiso2"
+    moov = (1000).to_bytes(4, "big") + b"moov" + bytes((i * 7) % 256 for i in range(992))
+    rest = total - len(ftyp) - len(moov)
+    mdat = rest.to_bytes(4, "big") + b"mdat" + bytes((i * 31 + 9) % 256 for i in range(rest - 8))
+    return ftyp + moov + mdat
+
+
 class RangeHandler(http.server.BaseHTTPRequestHandler):
     """Serves `served` bytes with Range support, counting what it hands out."""
 
@@ -531,6 +540,64 @@ class RepairAppMoviesTest(unittest.TestCase):
         self.stop_server()
         self.assertEqual(1, rc)
         self.assertIn("differs", buffer.getvalue())
+
+
+    def test_restore_can_run_offline_from_the_files_own_boxes(self):
+        """No network and no length in the state: the boxes at the front of the file say where it
+        ends, so a zero-fill can be undone with the machine unplugged."""
+        body = boxes(BODY)
+        damaged = bytearray(body)
+        damaged[:EDGES] = self.clip
+        damaged[-EDGES:] = self.clip
+        pad = 7000
+        with open(self.path, "wb") as fh:
+            fh.write(bytes(damaged) + b"\0" * pad)
+
+        store = self.tool.Store(self.state_path(), os.path.join(self.dir, ".cache"))
+        os.makedirs(store.cache_dir, exist_ok=True)
+        chunk_name = "head.bin"                    # the real first window, as a fetch would leave it
+        chunk_path = os.path.join(store.cache_dir, chunk_name)
+        with open(chunk_path, "wb") as fh:
+            fh.write(body[:EDGES])
+        entry = store.entry(self.name)
+        entry.update({"path": self.path, "size": BODY + 12345,   # the log's number, crossed
+                      "url": "http://127.0.0.1:1/x", "name": self.name})
+        entry["chunks"] = {"0": {"length": EDGES, "file": chunk_name,
+                                 "md5": hashlib.md5(body[:EDGES]).hexdigest()}}
+        store.save()
+        targets = [self.tool.Target(self.name, entry["url"], "", "1", entry["size"])]
+
+        buffer = io.StringIO()
+        stdout, os.sys.stdout = os.sys.stdout, buffer
+        try:
+            rc = self.tool.restore_phase(targets, store, directories=[self.dir])
+        finally:
+            os.sys.stdout = stdout
+        said = buffer.getvalue()
+        self.assertEqual(0, rc)
+        self.assertIn("from the boxes", said)
+        self.assertIn("cached first window", said)
+        self.assertEqual(BODY, os.path.getsize(self.path))
+        with open(self.path, "rb") as fh:
+            self.assertEqual(bytes(damaged), fh.read())
+
+    def test_restore_offline_refuses_a_file_whose_structure_does_not_parse(self):
+        with open(self.path, "ab") as fh:
+            fh.write(b"\0" * 4096)
+        grown = os.path.getsize(self.path)
+        store = self.tool.Store(self.state_path(), os.path.join(self.dir, ".cache"))
+        entry = store.entry(self.name)
+        entry.update({"path": self.path, "size": BODY, "url": "http://127.0.0.1:1/x"})
+        store.save()
+        targets = [self.tool.Target(self.name, entry["url"], "", "1", BODY)]
+        buffer = io.StringIO()
+        stdout, os.sys.stdout = os.sys.stdout, buffer
+        try:
+            self.tool.restore_phase(targets, store, directories=[self.dir])
+        finally:
+            os.sys.stdout = stdout
+        self.assertIn("no cached window can say either", buffer.getvalue())
+        self.assertEqual(grown, os.path.getsize(self.path))
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
