@@ -599,5 +599,21 @@ class RepairAppMoviesTest(unittest.TestCase):
         self.assertIn("no cached window can say either", buffer.getvalue())
         self.assertEqual(grown, os.path.getsize(self.path))
 
+    def test_the_write_phase_uses_the_window_the_state_was_fetched_with(self):
+        """--write-only has no --edges to go on, so the state's own window must be the one used.
+
+        Writing with a different window asks for chunk lengths that were never fetched, and every
+        window reports "no bytes" on a perfectly complete cache.
+        """
+        log = self.write_log(self.start_server())
+        rc = self.tool.main(["--log", log, "--edges", str(EDGES), "--fetch-only", self.dir])
+        self.assertEqual(0, rc)
+        self.stop_server()                        # offline from here on
+        self.tool.set_edges(3 << 20)              # a fresh process would have the 3 MiB default
+        rc = self.tool.main(["--write-only", self.dir])
+        self.assertEqual(0, rc)
+        with open(self.path, "rb") as fh:
+            self.assertEqual(hashlib.md5(self.original).hexdigest(), hashlib.md5(fh.read()).hexdigest())
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

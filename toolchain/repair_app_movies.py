@@ -1021,6 +1021,25 @@ def write_phase(targets, store, directories=None, extend=False, quiet=False):
     return 0 if missing == 0 else 1
 
 
+def resolve_edges(args, store=None):
+    """Which window size to use: the flag, else what the state was fetched with, else the default.
+
+    A state file records the window it was fetched for. Writing with a different one looks for
+    chunk lengths that were never fetched, and every window then reports "no bytes" - so the
+    state's own value is used whenever the flag is not given.
+    """
+    if args.edges:
+        set_edges(args.edges)
+        return EDGES
+    if store is not None:
+        stored = store.data.get("edges")
+        if isinstance(stored, int) and stored > 0:
+            set_edges(stored)
+            return EDGES
+    set_edges(EDGES)
+    return EDGES
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description="Repair what the app wrote: fetch first, write after.")
     ap.add_argument("directory", nargs="*", default=[], help="where the app wrote the files")
@@ -1028,7 +1047,10 @@ def main(argv):
                     help="the app's logcat dump; repeat for more than one")
     ap.add_argument("--state", default=None, help="state file (default: <dir>/%s)" % DEFAULT_STATE)
     ap.add_argument("--cache", default=None, help="chunk cache (default: <dir>/%s)" % DEFAULT_CACHE)
-    ap.add_argument("--edges", type=int, default=EDGES, help="bytes at each end (default 3 MiB)")
+    ap.add_argument("--edges", type=int, default=None,
+                    help="bytes at each end (default: whatever the state was fetched with, else"
+                         " 3 MiB) - the window the bytes were fetched for is the window that must"
+                         " be written, so the state wins unless this is given")
     ap.add_argument("--workers", type=int, default=8, help="parallel fetches (default 8)")
     ap.add_argument("--fetch-only", action="store_true", help="phase 1 only: download, write nothing")
     ap.add_argument("--write-only", action="store_true", help="phase 2 only: no network at all")
@@ -1058,6 +1080,7 @@ def main(argv):
             base = os.path.abspath((args.directory or ["."])[0])
             store = Store(args.state or os.path.join(base, DEFAULT_STATE),
                           args.cache or os.path.join(base, DEFAULT_CACHE)).load()
+            resolve_edges(args, store)
             if store.data["files"]:
                 targets = [Target(name, entry.get("url", ""), entry.get("subject_id", ""),
                                   entry.get("ep", ""), entry.get("size", 0))
@@ -1075,7 +1098,6 @@ def main(argv):
             return 2
         return legacy_main(argv)
 
-    set_edges(args.edges)
     directories = [os.path.abspath(d) for d in (args.directory or ["."])]
     targets = parse_logs(args.log)
     if not targets:
@@ -1095,6 +1117,7 @@ def main(argv):
     base = directories[0]
     store = Store(args.state or os.path.join(base, DEFAULT_STATE),
                   args.cache or os.path.join(base, DEFAULT_CACHE)).load()
+    resolve_edges(args, store)
     store.data["edges"] = EDGES
     if args.plan:
         total = 0
