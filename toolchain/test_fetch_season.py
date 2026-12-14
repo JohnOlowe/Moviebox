@@ -417,6 +417,46 @@ class RepairTest(unittest.TestCase):
         self.assertEqual(hashlib.md5(open(self.path, "rb").read()).hexdigest(),
                          hashlib.md5(self.body).hexdigest())
 
+    def test_only_works_on_the_episodes_named(self):
+        # two episodes on disk and two links; --only E04 must leave E05 completely alone
+        other = os.path.join(self.dir, "Test_Show_1080P_S01_E05.mp4")
+        with open(other, "wb") as handle:
+            handle.write(b"\0" * len(self.body))          # hollow, and not selected
+        open(self.links, "a").write("E05\t1080P\t%d\t%s\r\n"
+                                    % (len(self.body), self.url.replace("t=1", "t=2")))
+        self.hole_it()
+        before = open(other, "rb").read(1024)
+        out = io.StringIO()
+        old_stdout = mod.sys.stdout
+        mod.sys.stdout = out
+        try:
+            code = mod.main(["--from-links", self.links, "--show", "Test Show", "--out", self.dir,
+                             "--no-probe", "--episodes", "1", "--only", "E04"])
+        finally:
+            mod.sys.stdout = old_stdout
+        self.assertEqual(code, 0)
+        self.assertIn("working on: E04", out.getvalue())
+        self.assertFalse(os.path.exists(other + ".progress.json"))   # E05 was not touched
+        self.assertEqual(open(other, "rb").read(1024), before)
+        self.assertEqual(hashlib.md5(open(self.path, "rb").read()).hexdigest(),
+                         hashlib.md5(self.body).hexdigest())         # E04 was repaired
+
+    def test_trust_skips_reading_without_lying_about_it(self):
+        Server.served = 0
+        out = io.StringIO()
+        old = mod.sys.stdout
+        mod.sys.stdout = out
+        try:
+            code = mod.main(["--from-links", self.links, "--show", "Test Show", "--out", self.dir,
+                             "--no-probe", "--episodes", "1", "--trust"])
+        finally:
+            mod.sys.stdout = old
+        self.assertEqual(code, 0)
+        self.assertEqual(Server.served, 0)
+        self.assertIn("taken on trust", out.getvalue())
+        stamp = mod._load(self.path)
+        self.assertEqual(stamp["verified"]["how"], "trusted")
+
     def test_the_size_alone_is_not_taken_as_complete(self):
         self.hole_it()
         code, text = self.run_cli()

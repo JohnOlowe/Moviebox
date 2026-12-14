@@ -704,9 +704,26 @@ def main(argv=None):
     ap.add_argument("--segment", type=int, default=SEGMENT, help="work unit in bytes")
     ap.add_argument("--overwrite", action="store_true", help="download again even if the file is complete")
     ap.add_argument("--plan", action="store_true", help="show the file names it would write, then stop")
+    ap.add_argument("--only", default="",
+                    help="comma separated episodes to work on, e.g. --only E18,E19,E20 - others untouched")
+    ap.add_argument("--trust", action="store_true",
+                    help="take files that already have the right size on trust, without reading them")
+    ap.add_argument("--md5", action="store_true",
+                    help="hash each file when it is done (reads the whole file again - slow on a hard disk)")
     ap.add_argument("--verify", action="store_true",
                     help="scan every file for holes even when a previous run recorded it complete")
     args = ap.parse_args(argv)
+
+    selected = set()
+    if args.only:
+        for piece in args.only.replace(" ", "").split(","):
+            piece = piece.strip()
+            if not piece:
+                continue
+            found = re.search(r"(\d+)$", piece)
+            if not found:
+                raise SystemExit("--only wants episode numbers, e.g. --only E18,E19,E20")
+            selected.add(int(found.group(1)))
 
     if args.from_links:
         records = read_links(args.from_links, args.season, args.show)
@@ -717,6 +734,13 @@ def main(argv=None):
         label = args.show or os.path.basename(args.from_links)
         print("%s - season %d, episodes %d..%d" % (label, args.season, first, last))
         usable = show(records, first, last, probe_links=not args.no_probe)
+        if selected:
+            usable = [item for item in usable if item[0] in selected]
+            if usable:
+                print("  working on: %s" % ", ".join("E%02d" % ep for ep, _, _ in usable))
+            else:
+                print("  none of the selected episodes is in range - nothing to do")
+                return 0
         if args.check:
             missing = [ep for ep in range(first, last + 1) if ep not in records]
             print("  %d of %d episodes have a link; missing: %s"
@@ -816,6 +840,13 @@ def main(argv=None):
              args.season, first, last))
 
     usable = show(records, first, last, probe_links=not args.no_probe)
+    if selected:
+        usable = [item for item in usable if item[0] in selected]
+        if usable:
+            print("  working on: %s" % ", ".join("E%02d" % ep for ep, _, _ in usable))
+        else:
+            print("  none of the selected episodes is in range - nothing to do")
+            return 0
     if args.check:
         missing = [ep for ep in range(first, last + 1) if ep not in records]
         print("  %d of %d episodes have a link in this log; missing: %s"
@@ -852,7 +883,18 @@ def fetch_plan(args, records, usable):
                 print("  E%02d confirmed good (%s): %s" % (episode, how, path))
                 tally["confirmed"] += 1
                 continue
+        if args.trust:
+            mark_complete(path, url, size)
+            mark_verified(path, url, "trusted")
+            print("  E%02d taken on trust, not read: %s" % (episode, path))
+            tally["confirmed"] += 1
+            continue
+        print("  E%02d scanning %.0f MB: %s" % (episode, size / 1e6, path), flush=True)
+        began_scan = time.time()
         runs = holes_in(path)
+        print("  E%02d scanned in %.0f s (%.0f MB/s)" % (episode, time.time() - began_scan,
+                                                        size / 1e6 / max(time.time() - began_scan, 0.01)),
+              flush=True)
         if runs:
             missing = sum(length for _, length in runs)
             started = len(known.get("spans") or [])
@@ -893,19 +935,24 @@ def fetch_plan(args, records, usable):
         episode, url, path, size, mode, runs = item
         board.begin(episode)
         try:
+            began = time.time()
             if mode == "fill":
                 fill_holes(url, path, runs, segment=args.segment, workers=args.workers,
                            report=lambda n, ep=episode: board.progress(ep, n))
                 got = os.path.getsize(path)
-                note = "holes filled"
+                note = "holes filled in %.0f s" % (time.time() - began)
             else:
                 got = download(url, path, segment=args.segment, workers=args.workers,
                                report=lambda n, ep=episode: board.progress(ep, n))
-                note = "downloaded"
-            digest = md5_of(path)
+                note = "downloaded in %.0f s" % (time.time() - began)
             board.finish(episode)
-            board.log("  E%02d  %s  %d B  %s  md5 %s"
-                      % (episode, os.path.basename(path), got, note, digest))
+            if args.md5:
+                digest = md5_of(path)
+                board.log("  E%02d  %s  %d B  %s  md5 %s"
+                          % (episode, os.path.basename(path), got, note, digest))
+            else:
+                board.log("  E%02d  %s  %d B  %s"
+                          % (episode, os.path.basename(path), got, note))
             return episode, None
         except Expired as exc:
             board.fail(episode, "link expired")
