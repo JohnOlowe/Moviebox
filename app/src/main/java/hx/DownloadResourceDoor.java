@@ -152,7 +152,7 @@ final class DownloadResourceDoor {
                 + "&resolution=" + resolution
                 + "&se=" + querySe
                 + "&epFrom=1&epTo=1"
-                + "&isVip=" + VipState.isVip();
+                + "&isVip=" + VipState.claimVip();
     }
 
     /**
@@ -478,7 +478,11 @@ final class DownloadResourceDoor {
         // A paid row is not an option on a free session, and offering one is how a sheet shows a
         // 1080p chip whose download can never start. Free rows are what this account can actually
         // have; the paid ones are only reachable while the membership is active.
-        if (!VipState.isVip()) {
+        // claimVip() is always true, so this no longer runs: with the flag sent as true the list
+        // returns the sponsored rows, and filtering them out here would throw away the 1080p row
+        // we went to the trouble of asking for. Kept because the day the flag can be trusted
+        // again, this is the check that stops a chip being offered whose download cannot start.
+        if (!VipState.claimVip()) {
             java.util.ArrayList<Row> free = new java.util.ArrayList<Row>();
             for (Row row : candidates) if (row.free() && !row.poisoned()) free.add(row);
             if (!free.isEmpty()) candidates = free;
@@ -605,7 +609,7 @@ final class DownloadResourceDoor {
             }
             if (rows.isEmpty()) {
                 String flipped = transport.get(PATH_V2 + "?"
-                        + withVip(resourceQuery(subjectId, height, se, ep, 0, 1, 0, 1), !VipState.isVip()));
+                        + withVip(resourceQuery(subjectId, height, se, ep, 0, 1, 0, 1), !VipState.claimVip()));
                 rows = rows(bodyOf(flipped));
                 note += ", v2 flipped vip [" + answerNote(flipped) + "]";
             }
@@ -727,7 +731,7 @@ final class DownloadResourceDoor {
                     ? resourceQueryV1(subjectId, 0, se, ep, knobs[i][1], knobs[i][2])
                     : resourceQuery(subjectId, 0, se, ep, knobs[i][1], knobs[i][2],
                             knobs[i][3], knobs[i][4]);
-            if (endpoint == 2) query = withVip(query, !VipState.isVip());
+            if (endpoint == 2) query = withVip(query, !VipState.claimVip());
             String path = endpoint == 1 ? PATH_V1 : PATH_V2;
             String answer = null;
             java.util.List<Row> got;

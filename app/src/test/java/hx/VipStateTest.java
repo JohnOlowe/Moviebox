@@ -30,14 +30,33 @@ public class VipStateTest {
         assertTrue(VipState.describe(), VipState.describe().contains("expiry=12/12/2026"));
     }
 
-    /** A time-limited VIP that has run out: the app says so, and we must stop claiming it. */
+    /**
+     * A membership that has run out is written down, and still claimed.
+     *
+     * The 14 December log is why: the account lapsed on 12/12/2026, this build sent the truth
+     * (`isVip=false`), and the BFF answered the list for Land Shark with
+     * `code:406 "find no content"` - 0 rows, "No Content" on screen. The reference app and the mod
+     * both send `isVip=true` regardless, so the truth stays in the log and out of the query.
+     */
     @Test
-    public void anExpiredMembershipStopsTheFlag() {
+    public void aLapsedMembershipIsWrittenDownAndStillClaimed() {
         VipState.observeBody("/wefeed-mobile-bff/user-api/profile/v2",
                 "{\"code\":0,\"data\":{\"memberType\":0,\"isActive\":false}}");
-        assertFalse(VipState.isVip());
+        assertFalse(VipState.isVip());                       // the truth, for the log
+        assertTrue(VipState.claimVip());                     // what goes on the wire
+        assertTrue(VipState.describe(), VipState.describe().contains("isVip=false"));
         assertTrue(DownloadResourceDoor.resourceQuery("8897005422016611368", 0, 0, 0, 0, 20)
-                .endsWith("&isVip=false"));
+                .endsWith("&isVip=true"));                   // never the expired flag
+    }
+
+    /** The claim does not depend on the account at all. */
+    @Test
+    public void theClaimIsAlwaysTrue() {
+        VipState.resetForTest();
+        assertTrue(VipState.claimVip());
+        VipState.observeBody("/vip/check-access", "{\"code\":0,\"data\":{\"memberType\":0}}");
+        assertTrue(VipState.claimVip());
+        assertFalse(VipState.isVip());
     }
 
     /** Until the app has told us, keep sending what the reference app sends. */

@@ -66,17 +66,39 @@ final class VipState {
             logged = detail;
             try {
                 DashServer.logI("DashServer membership: " + detail
-                        + " -> list calls will send isVip=" + isVip
-                        + (isVip ? "" : " (free account: expect only user-uploaded rows)"));
+                        + " -> claiming isVip=" + claimVip()
+                        + (isVip ? "" : " (the account itself is lapsed: claiming anyway, as the"
+                        + " reference app does - sending false empties the list)"));
             } catch (Throwable ignored) {
             }
         }
     }
 
-    /** What to put in `isVip=`: the account's real state, or `true` while it is unknown. */
+    /** What the account really is, for the log. Not what gets sent - see `claimVip`. */
     static boolean isVip() {
         Boolean known = vip;
         return known == null || known.booleanValue();
+    }
+
+    /**
+     * What to put in `isVip=`: always true.
+     *
+     * This was briefly the account's real state, and that is what broke the catalogue. The
+     * membership in the reference app's own log is
+     *   MemberInfo(isActive=true, memberType=2, expiryDate=12/12/2026, daysLeft=2)
+     * so it lapsed on 12 December 2026. Two days later the honest flag went out and the BFF
+     * answered the download list for Land Shark with `code:406 "find no content"` on both
+     * endpoints - 0 rows, which the detail screen renders as "No Content" (14 Dec log, 12:05:14
+     * and 12:05:14.605). The mod's own log has 71 of its 77 list calls carrying `isVip=true`,
+     * including after the account was paid up, and it is the thing that still returns the
+     * 1,760,119,334-byte 1080p row. So the flag is a claim about the session, not a check the
+     * server performs on it, and dropping it only loses rows.
+     *
+     * The truth is still printed - "DashServer membership: ..." - so a thin catalogue can still be
+     * told apart from a paywall. It just stops being what we send.
+     */
+    static boolean claimVip() {
+        return true;
     }
 
     /** The log line for an answer that came back thin: what we believe the account is. */

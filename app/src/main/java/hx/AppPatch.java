@@ -427,6 +427,7 @@ public final class AppPatch {
             MediaType contentType = body.contentType();
             String raw = body.string();
             Capture.body(path, raw);
+            Capture.status(path, resp.code(), raw);
             if (isSearch) {
                 String out = rewriteSubjectResponse(req, raw, false);
                 try {
