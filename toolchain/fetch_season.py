@@ -467,6 +467,7 @@ def download(url, path, segment=SEGMENT, workers=WORKERS, show_progress=True, re
         for future in as_completed(futures):
             future.result()
     state["complete"] = True
+    state["verified"] = dict(fingerprint(path) or {}, how="downloaded")
     _save(path, state)
     return total
 
@@ -507,6 +508,7 @@ def fill_holes(url, path, runs, segment=SEGMENT, workers=WORKERS, report=None):
         for future in as_completed(futures):
             future.result()
     mark_complete(path, url, os.path.getsize(path))
+    mark_verified(path, url, "repaired")
     return sum(length for _, length in runs)
 
 
@@ -532,6 +534,35 @@ def _fill_piece(url, path, offset, length, report, lock, retries=RETRIES):
             if attempt == retries - 1:
                 raise
             time.sleep(1.5 * (attempt + 1))
+
+
+def fingerprint(path):
+    try:
+        info = os.stat(path)
+    except OSError:
+        return None
+    return {"size": info.st_size, "mtime": getattr(info, "st_mtime_ns", int(info.st_mtime * 1e9))}
+
+
+def mark_verified(path, url, how):
+    """Remember that this exact file was proved complete, so the next run need not read it again."""
+    state = _load(path)
+    state.update({"url": url, "total": os.path.getsize(path), "complete": True})
+    state["verified"] = dict(fingerprint(path) or {}, how=how)
+    _save(path, state)
+
+
+def already_verified(path, url, known=None):
+    known = _load(path) if known is None else known
+    stamp = known.get("verified")
+    if not stamp:
+        return None
+    if known.get("url", "").split("?")[0] != url.split("?")[0]:
+        return None
+    current = fingerprint(path)
+    if not current or stamp.get("size") != current["size"] or stamp.get("mtime") != current["mtime"]:
+        return None            # the file changed since it was proved good
+    return stamp.get("how") or "earlier run"
 
 
 def mark_complete(path, url, total, segment=SEGMENT):
@@ -805,33 +836,40 @@ def fetch_plan(args, records, usable):
     out = os.path.abspath(args.out)
     os.makedirs(out, exist_ok=True)
     plan = []
+    tally = {"confirmed": 0, "clean": 0, "repaired": 0, "downloaded": 0}
     for episode, url, size in usable:
         name = records[episode].get("path") or args.pattern.format(
             show=safe(args.show or "episode"), season=args.season, episode=episode)
         path = os.path.join(out, name)
-        if os.path.exists(path) and size and os.path.getsize(path) == size and not args.overwrite:
-            known = _load(path)
-            if (known.get("complete") and known.get("url", "").split("?")[0] == url.split("?")[0]
-                    and not args.verify):
-                print("  E%02d already complete: %s" % (episode, path))
-                continue
-            runs = holes_in(path)
-            if runs:
-                missing = sum(length for _, length in runs)
-                started = len(known.get("spans") or [])
-                print("  E%02d on disk but %d hole(s), %.1f MB missing%s: %s"
-                      % (episode, len(runs), missing / 1e6,
-                         (", %d span(s) recorded from an interrupted run" % started) if started else "",
-                         path))
-                plan.append((episode, url, path, missing, "fill", runs))
-            else:
-                print("  E%02d checked, no holes: %s" % (episode, path))
-                mark_complete(path, url, size)
+        present = os.path.exists(path)
+        if not present or args.overwrite or not size or os.path.getsize(path) != size:
+            plan.append((episode, url, path, size, "full", None))
             continue
-        plan.append((episode, url, path, size, "full", None))
+        known = _load(path)
+        if not args.verify:
+            how = already_verified(path, url, known)
+            if how:
+                print("  E%02d confirmed good (%s): %s" % (episode, how, path))
+                tally["confirmed"] += 1
+                continue
+        runs = holes_in(path)
+        if runs:
+            missing = sum(length for _, length in runs)
+            started = len(known.get("spans") or [])
+            print("  E%02d on disk but %d hole(s), %.1f MB missing%s: %s"
+                  % (episode, len(runs), missing / 1e6,
+                     (", %d span(s) recorded from an interrupted run" % started) if started else "",
+                     path))
+            plan.append((episode, url, path, missing, "fill", runs))
+        else:
+            print("  E%02d scanned, no holes - now confirmed good: %s" % (episode, path))
+            mark_complete(path, url, size)
+            mark_verified(path, url, "scanned")
+            tally["clean"] += 1
 
     if not plan:
-        print("nothing to do - every episode in range is already on disk.")
+        print("\nnothing to fetch: %d file(s) already confirmed good, %d scanned and clean just now."
+              % (tally["confirmed"], tally["clean"]))
         return 0
 
     if args.plan:
@@ -883,7 +921,11 @@ def fetch_plan(args, records, usable):
                 board.log("  E%02d FAILED  %s" % (episode, error))
 
     board.stop()
+    repaired = sum(1 for item in plan if item[4] == "fill")
     print()
+    print("  %d file(s) confirmed good without reading them, %d scanned and clean, "
+          "%d repaired, %d downloaded."
+          % (tally["confirmed"], tally["clean"], repaired, len(plan) - repaired))
     if failures:
         print("finished with %d failure(s):" % len(failures))
         for episode, error in failures:

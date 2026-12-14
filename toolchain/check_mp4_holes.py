@@ -223,7 +223,7 @@ def zero_spans(path, min_len=MIN_HOLE, start=0, end=None):
         else:
             spans.append((first, last - first))
 
-    with open(path, "rb") as fh:
+    with open(path, "rb", buffering=READ_CHUNK) as fh:
         fh.seek(start)
         while pos < end:
             data = fh.read(min(ZERO_BLOCK, end - pos))

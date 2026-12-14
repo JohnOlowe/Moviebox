@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import shutil
 import socketserver
 import tempfile
 import threading
@@ -60,6 +61,7 @@ class ParseLogTest(unittest.TestCase):
             % url("99999999999999999999999999999999", t=1797252700),
         ])
         self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
         self.log = os.path.join(self.dir, "logcat.txt")
         open(self.log, "w").write(self.text)
 
@@ -139,6 +141,7 @@ class DownloadTest(unittest.TestCase):
         Server.forbidden = False
         Server.served = 0
         self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
         self.body = bytes((i * 37 + i // 251) % 256 for i in range(3 << 20))
         Server.data = self.body
         self.url = "http://127.0.0.1:%d/x.mp4?sign=a&t=1" % self.port
@@ -184,6 +187,7 @@ class DownloadTest(unittest.TestCase):
 class CliTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
         self.log = os.path.join(self.dir, "logcat.txt")
         open(self.log, "w").write("".join([
             block("The Secret Circle S01 E04", "4605052806511349552", "1",
@@ -298,6 +302,7 @@ class RepairTest(unittest.TestCase):
         Server.forbidden = False
         Server.served = 0
         self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
         self.body = bytes((i * 37 + i // 251) % 256 for i in range(8 << 20))
         Server.data = self.body
         self.url = "http://127.0.0.1:%d/resource/%s.mp4?sign=a&t=1" % (self.port, "b" * 32)
@@ -342,7 +347,7 @@ class RepairTest(unittest.TestCase):
         code, text = self.run_cli()
         self.assertEqual(code, 0)
         self.assertEqual(Server.served, 0)
-        self.assertIn("already complete", text)
+        self.assertIn("confirmed good", text)
 
     def test_a_good_file_is_checked_once_and_then_trusted(self):
         Server.served = 0
@@ -365,13 +370,40 @@ class RepairTest(unittest.TestCase):
         self.assertIn("hole", text)
         self.assertEqual(Server.served, self.hole[1])
 
-    def test_verify_rescans_a_file_a_previous_run_called_complete(self):
-        # a completed run then damage from outside: only --verify looks again
-        self.run_cli()                       # clean download, sidecar says complete
+    def test_a_file_that_changes_after_being_confirmed_is_scanned_again(self):
+        self.run_cli()                            # scanned, no holes, stamped
+        self.assertEqual(Server.served, 0)
         self.hole_it()
+        import time as _time
+        later = _time.time() + 60                 # a different mtime: the stamp no longer applies
+        os.utime(self.path, (later, later))
         Server.served = 0
         code, text = self.run_cli()
-        self.assertEqual(Server.served, 0)   # trusted, as designed
+        self.assertEqual(code, 0)
+        self.assertEqual(Server.served, self.hole[1])
+        self.assertEqual(hashlib.md5(open(self.path, "rb").read()).hexdigest(),
+                         hashlib.md5(self.body).hexdigest())
+
+    def test_a_confirmed_file_is_not_read_again(self):
+        self.run_cli()
+        stamp = mod._load(self.path)
+        self.assertEqual(stamp["verified"]["how"], "scanned")
+        Server.served = 0
+        code, text = self.run_cli()
+        self.assertIn("confirmed good (scanned)", text)
+        self.assertEqual(Server.served, 0)
+
+    def test_verify_rescans_even_when_the_file_looks_untouched(self):
+        # damage that leaves size and mtime alone is what a stamp cannot see; --verify catches it
+        self.run_cli()                            # scan, no holes, stamp
+        before = os.stat(self.path)
+        self.hole_it()
+        os.utime(self.path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        Server.served = 0
+        code, text = self.run_cli()
+        self.assertEqual(code, 0)
+        self.assertIn("confirmed good", text)
+        self.assertEqual(Server.served, 0)        # trusted, by design
         out = io.StringIO()
         old = mod.sys.stdout
         mod.sys.stdout = out
