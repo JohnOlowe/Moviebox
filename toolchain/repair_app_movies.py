@@ -289,6 +289,56 @@ def _first_json(text):
     return None
 
 
+def _flat(text):
+    """Lower-case, letters and digits only - so "The_Secret Circle" and "the secret circle" match."""
+    return "".join(ch for ch in str(text).lower() if ch.isalnum())
+
+
+def select_targets(targets, wanted):
+    """Keep only the targets the user named. Returns (kept, unmatched selectors).
+
+    A selector matches when its flattened form appears in the flattened file name, or when it is
+    the subject_id. So all of these pick the same file:
+
+        --only "the secret circle"      --only The_Secret_Circle_1080P_S01_E14
+        --only e14                      --only 1080P_E14.mp4
+    """
+    if not wanted:
+        return targets, []
+    kept, matched = [], set()
+    for target in targets:
+        haystack = _flat(target.name)
+        for want in wanted:
+            needle = _flat(want)
+            if needle and (needle in haystack or (target.subject_id and
+                                                  needle == _flat(target.subject_id))):
+                kept.append(target)
+                matched.add(want)
+                break
+    unmatched = [want for want in wanted if want not in matched]
+    return kept, unmatched
+
+
+def read_log_lines(path):
+    """Every line of a log, whatever Notepad or PowerShell did to its encoding.
+
+    A log that has been opened and saved on Windows comes back as UTF-8 with a BOM, or as
+    UTF-16LE / UTF-16BE, and read as UTF-8 it is half NUL bytes and no matches at all - which
+    looks exactly like "the app logged nothing". This sniffs the encoding first.
+    """
+    with open(path, "rb") as handle:
+        raw = handle.read()
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        text = raw.decode("utf-16", "replace")
+    elif raw[:3] == b"\xef\xbb\xbf":
+        text = raw[3:].decode("utf-8", "replace")
+    elif raw.count(b"\x00") > len(raw) // 4:          # UTF-16 without a BOM
+        text = raw.decode("utf-16-le" if raw[1:2] == b"\x00" else "utf-16-be", "replace")
+    else:
+        text = raw.decode("utf-8", "replace")
+    return text.splitlines(True)
+
+
 def parse_logs(paths):
     r"""Every completed download the app logged, with its own signed URL and byte length.
 
@@ -315,8 +365,7 @@ def parse_logs(paths):
 
     for path in paths:
         try:
-            with open(path, "r", errors="replace") as fh:
-                lines = fh.readlines()
+            lines = read_log_lines(path)
         except OSError as exc:
             print("  cannot read %s: %s" % (path, exc))
             continue
@@ -1185,6 +1234,11 @@ def main(argv):
     ap.add_argument("--write-only", action="store_true", help="phase 2 only: no network at all")
     ap.add_argument("--plan", action="store_true", help="show what the log says, fetch nothing")
     ap.add_argument("--list-log", action="store_true", help="print every target the log names")
+    ap.add_argument("--only", action="append", nargs="+", default=[], metavar="NAME",
+                    help="repair only the files named here, and leave every other file in the log"
+                         " alone; repeat or separate with commas. A fragment of the name is"
+                         " enough (--only e14, --only \"the secret circle\"), and a subject_id"
+                         " works too. Use --list-log to see the names.")
     ap.add_argument("--verify", action="store_true", help="report only, never write")
     ap.add_argument("--extend", action="store_true",
                     help="grow a short file to the length the origin serves (off by default: the"
@@ -1204,6 +1258,11 @@ def main(argv):
                     help="online, read-only: what the log says, what is on disk, and what the"
                          " server actually serves - the first thing to run when a repair goes wrong")
     args = ap.parse_args(argv)
+    _flat_only = []
+    for chunk in args.only:
+        for piece in (chunk if isinstance(chunk, list) else [chunk]):
+            _flat_only.extend(p.strip() for p in str(piece).split(",") if p.strip())
+    args.only = _flat_only
 
     if not args.log:
         # Offline repair with no log at hand: the state file already names every file, its
@@ -1218,6 +1277,14 @@ def main(argv):
                                   entry.get("ep", ""), entry.get("size", 0))
                            for name, entry in store.data["files"].items()]
                 print("state: %d file(s) in %s" % (len(targets), store.state_path))
+                if args.only:
+                    targets, unmatched = select_targets(targets, args.only)
+                    for want in unmatched:
+                        print("  nothing in the state matches: %s" % want)
+                    if not targets:
+                        print("  nothing selected, so nothing was touched.")
+                        return 2
+                    print("  only: %d selected" % len(targets))
                 directories = [os.path.abspath(d) for d in (args.directory or ["."])]
                 if args.repair_names:
                     rc = rename_phase(targets, store, directories=directories,
@@ -1244,6 +1311,21 @@ def main(argv):
         print("no downloads in %s - is this the app's logcat dump?" % ", ".join(args.log))
         return 2
     print("log: %d download(s) in %s" % (len(targets), ", ".join(args.log)))
+    if args.only:
+        found, unmatched = select_targets(targets, args.only)
+        if unmatched:
+            print("  nothing in the log matches: %s" % ", ".join(unmatched))
+            print("  the log names these - copy one of them, or a fragment of one:")
+            for target in targets:
+                print("    %s" % target.name)
+        if not found:
+            print("  nothing selected, so nothing was touched.")
+            return 2
+        targets = found
+        print("  only: %d of them selected - the other files in the log are not read, fetched or"
+              " written:" % len(targets))
+        for target in targets:
+            print("    %s" % target.name)
     if args.list_log:
         for target in targets:
             print("  %-46s size=%-12s ep=%-3s %s" % (target.name, target.size or "?",

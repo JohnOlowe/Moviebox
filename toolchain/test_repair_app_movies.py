@@ -712,5 +712,71 @@ class RepairAppMoviesTest(unittest.TestCase):
         self.assertEqual(before, open(path, "rb").read(),
                          "not one byte may be written into the wrong file")
 
+    def write_two_entry_log(self, port):
+        """A log that names two finishes, so --only has something to leave alone."""
+        other = "The_Secret_Circle_1080P_S01_E23.mp4"
+        lines = []
+        for name in (self.name, other):
+            url = "http://127.0.0.1:%d/%s" % (port, name)
+            lines.append(
+                "12-10 12:14:35.100 I/MB_download: [DownloadTaskImpl 新任务, set download path, "
+                "path = /storage/emulated/0/x/d/%s]\n" % name)
+            lines.append(
+                "12-10 12:14:36.200 D/MB_download: [-------try_update_download_size, net size = %d, "
+                "real size = %d]\n" % (BODY, BODY))
+            lines.append(
+                "12-10 12:14:40.300 I/MB_download: [{\"subject_id\":\"4605052806511349552\","
+                "\"ep\":\"22\",\"url\":\"%s\",\"path\":\"\\/storage\\/emulated\\/0"
+                "\\/x\\/%s\"}]\n" % (url.replace("/", "\\/"), name))
+        log = os.path.join(self.dir, "logcat.txt")
+        with open(log, "w") as fh:
+            fh.writelines(lines)
+        return log, other
+
+    def test_only_fetches_the_files_named_and_asks_about_no_other(self):
+        port = self.start_server()
+        log, other = self.write_two_entry_log(port)
+        self.assertEqual(2, len(self.tool.parse_logs([log])))
+        code = self.tool.main(["--log", log, "--only", "e22", "--fetch-only", self.dir,
+                               "--workers", "1"])
+        self.assertEqual(0, code)
+        self.stop_server()
+        with open(self.state_path()) as fh:
+            state = json.load(fh)
+        self.assertEqual([self.name], list(state["files"]),
+                         "the file that was not named must not appear in the state")
+        self.assertEqual(3, RangeHandler.requests,
+                         "one length probe and two windows for the one file, and nothing for the other")
+        self.assertFalse(os.path.exists(os.path.join(self.dir, ".repair_cache", other)))
+
+    def test_only_says_so_when_the_name_is_not_in_the_log(self):
+        log = self.write_log(self.start_server())
+        self.stop_server()
+        buffer = io.StringIO()
+        stdout, os.sys.stdout = os.sys.stdout, buffer
+        try:
+            code = self.tool.main(["--log", log, "--only", "no such film", "--fetch-only", self.dir])
+        finally:
+            os.sys.stdout = stdout
+        self.assertEqual(2, code)
+        self.assertIn("nothing in the log matches: no such film", buffer.getvalue())
+        self.assertIn(self.name, buffer.getvalue(), "it should list the names that do exist")
+        self.assertFalse(os.path.exists(self.state_path()), "nothing may be fetched or written")
+
+    def test_a_log_saved_as_utf16_or_with_a_bom_still_parses(self):
+        """Notepad can save the log as UTF-16; read as UTF-8 that is half NULs and no matches."""
+        log = self.write_log(self.start_server())
+        self.stop_server()
+        text = open(log, encoding="utf-8").read()
+        for raw in (b"\xff\xfe" + text.encode("utf-16-le"),
+                    b"\xef\xbb\xbf" + text.encode("utf-8"),
+                    text.encode("utf-16-le")):
+            with open(log, "wb") as fh:
+                fh.write(raw)
+            targets = self.tool.parse_logs([log])
+            self.assertEqual(1, len(targets), "encoding %r lost the target" % raw[:2])
+            self.assertEqual(self.name, targets[0].name)
+            self.assertEqual(22, int(targets[0].ep))
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
