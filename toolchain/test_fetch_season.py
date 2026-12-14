@@ -222,5 +222,63 @@ class CliTest(unittest.TestCase):
             self.run_cli("--show", "Some Other Show", "--check")
 
 
+class FakeConsole:
+    def __init__(self):
+        self.buf = []
+
+    def write(self, text):
+        self.buf.append(text)
+
+    def flush(self):
+        pass
+
+    def isatty(self):
+        return True
+
+    def text(self):
+        return "".join(self.buf)
+
+
+class DashboardTest(unittest.TestCase):
+    def setUp(self):
+        self.console = FakeConsole()
+        self.board = mod.Dashboard(stream=self.console, ansi=False)
+        self.board.add(4, "E04", 1_000_000_000)
+        self.board.add(5, "E05", 500_000_000)
+
+    def feed(self, episode, steps):
+        for step in range(steps):
+            self.board.progress(episode, 10_000_000)
+
+    def test_a_running_episode_shows_percent_size_speed_and_eta(self):
+        self.feed(4, 30)
+        self.board.render()
+        line = [row for row in self.console.text().splitlines() if "E04" in row][0]
+        self.assertIn("%", line)
+        self.assertIn("MB/s", line)
+        self.assertIn("ETA", line)
+        self.assertIn("300 / 1000 MB", line)
+
+    def test_a_queued_episode_says_waiting(self):
+        self.board.render()
+        line = [row for row in self.console.text().splitlines() if "E05" in row][0]
+        self.assertIn("waiting", line)
+
+    def test_the_total_line_adds_the_episodes_up(self):
+        self.feed(4, 10)
+        self.feed(5, 10)
+        self.board.render()
+        line = [row for row in self.console.text().splitlines() if "all:" in row][0]
+        self.assertIn("200 of 1500 MB", line)
+
+    def test_a_finished_episode_reports_its_time_and_average(self):
+        self.board.begin(4)
+        self.feed(4, 100)
+        self.board.finish(4)
+        line = [row for row in self.console.text().splitlines() if "E04" in row][-1]
+        self.assertIn("100.0%", line)
+        self.assertIn("done in", line)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

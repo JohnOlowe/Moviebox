@@ -17,6 +17,7 @@ good for a few hours after the app asked for it - if the check says 403, take a 
 """
 
 import argparse
+import collections
 import hashlib
 import json
 import os
@@ -174,7 +175,8 @@ def probe(url):
     return int(match.group(1))
 
 
-def fetch_span(url, offset, length, path, state, total, done, lock):
+def fetch_span(url, offset, length, path, state, total, done, lock, report=None,
+               counter=None, save_every=32 << 20):
     headers = {"Range": "bytes=%d-%d" % (offset, offset + length - 1), "User-Agent": UA}
     for attempt in range(RETRIES):
         try:
@@ -189,9 +191,13 @@ def fetch_span(url, offset, length, path, state, total, done, lock):
             with lock:
                 done[0] += length
                 state["spans"] = sorted(set(state.get("spans", [])) | {offset})
-                if done[0] % (64 << 20) < length:
-                    _save(path, state)
-                    _progress(done[0], total)
+                if counter is not None:
+                    counter[0] += length
+                    if counter[0] >= save_every:
+                        counter[0] = 0
+                        _save(path, state)
+                if report is not None:
+                    report(length)
             return length
         except (urllib.error.HTTPError, urllib.error.URLError, IOError, TimeoutError) as exc:
             if isinstance(exc, urllib.error.HTTPError) and exc.code in (401, 403, 410):
@@ -221,14 +227,216 @@ def _load(path):
         return {}
 
 
-def _progress(done, total):
-    if total:
-        sys.stdout.write("\r      %.1f%%  %s / %s MiB   " % (100.0 * done / total,
-                                                            done >> 20, total >> 20))
-        sys.stdout.flush()
+def _enable_ansi():
+    """Turn on VT sequences in a Windows console so the block can be redrawn in place."""
+    if not sys.stdout.isatty():
+        return False
+    if os.name != "nt":
+        return True
+    try:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.GetStdHandle(-11)
+        mode = ctypes.c_uint32()
+        if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
+            kernel32.SetConsoleMode(handle, mode.value | 0x0004)
+            return True
+    except Exception:  # noqa: BLE001 - an old console just gets the line-by-line fallback
+        pass
+    return False
 
 
-def download(url, path, segment=SEGMENT, workers=WORKERS, show_progress=True):
+class Dashboard:
+    """A live block, one line per episode: bar, percent, MiB, speed and ETA, plus a total line."""
+
+    def __init__(self, stream=None, ansi=None, bar=22, window=4.0):
+        self.stream = stream or sys.stdout
+        self.ansi = _enable_ansi() if ansi is None else ansi
+        self.bar = bar
+        self.window = window
+        self.rows = {}
+        self.order = []
+        self.lock = threading.RLock()
+        self.lines = 0
+        self.tty = bool(getattr(self.stream, "isatty", lambda: False)())
+        self.drawn = False
+        self._stop = threading.Event()
+        self._thread = None
+
+    # -- bookkeeping
+    def add(self, key, label, total):
+        with self.lock:
+            self.rows[key] = {"label": label, "total": total, "done": 0, "state": "queued",
+                              "samples": collections.deque([(time.time(), 0)], maxlen=200),
+                              "began": None, "ended": None, "decile": -1}
+            self.order.append(key)
+
+    def progress(self, key, delta):
+        with self.lock:
+            row = self.rows.get(key)
+            if row is None:
+                return
+            row["done"] += delta
+            row["samples"].append((time.time(), row["done"]))
+            if row["began"] is None:
+                row["began"] = time.time()
+            row["state"] = "running"
+        if not self.tty:
+            self._line_mode(key)
+
+    def begin(self, key):
+        with self.lock:
+            row = self.rows.get(key)
+            if row and row["began"] is None:
+                row["began"] = time.time()
+            if row:
+                row["state"] = "running"
+
+    def finish(self, key, note=""):
+        with self.lock:
+            row = self.rows.get(key)
+            if row:
+                row["state"] = "done"
+                row["ended"] = time.time()
+                row["note"] = note
+                if row["total"]:
+                    row["done"] = max(row["done"], row["total"]) if note else row["done"]
+        self.render()
+
+    def fail(self, key, note):
+        with self.lock:
+            row = self.rows.get(key)
+            if row:
+                row["state"] = "failed"
+                row["note"] = note
+        self.render()
+
+    # -- output
+    def log(self, message):
+        """A message above the block (finished files, md5s, errors)."""
+        with self.lock:
+            self._erase()
+            self.stream.write(message + "\n")
+            self.stream.flush()
+            self.lines = 0
+        self.render()
+
+    def _erase(self):
+        if self.ansi and self.lines:
+            self.stream.write("\x1b[%dA\x1b[J" % self.lines)
+            self.lines = 0
+
+    def _speed(self, row):
+        if row["state"] in ("done", "failed"):
+            return 0.0
+        samples = row["samples"]
+        if len(samples) < 2:
+            return 0.0
+        end_t, end_b = samples[-1]
+        start_t, start_b = samples[0]
+        for stamp, count in reversed(samples):
+            if end_t - stamp > self.window:
+                break
+            start_t, start_b = stamp, count
+        elapsed = end_t - start_t
+        if elapsed <= 0.05:
+            return 0.0
+        return (end_b - start_b) / elapsed
+
+    @staticmethod
+    def _hms(seconds):
+        if seconds is None or seconds == float("inf") or seconds < 0:
+            return "--:--"
+        seconds = int(seconds)
+        if seconds >= 3600:
+            return "%d:%02d:%02d" % (seconds // 3600, seconds % 3600 // 60, seconds % 60)
+        return "%02d:%02d" % (seconds // 60, seconds % 60)
+
+    def _row_text(self, key):
+        row = self.rows[key]
+        total = row["total"] or 0
+        done = min(row["done"], total) if total else row["done"]
+        fraction = (done / total) if total else 0.0
+        filled = int(round(self.bar * fraction))
+        meter = "=" * filled + ">" + "-" * (self.bar - filled) if filled < self.bar else "=" * self.bar
+        if row["state"] in ("queued",):
+            return "  %-4s [%s]  waiting" % (row["label"], "-" * self.bar)
+        if row["state"] == "failed":
+            return "  %-4s [%s]  FAILED  %s" % (row["label"], "!" * self.bar, row.get("note", ""))[:120]
+        speed = self._speed(row)
+        left = (total - done) / speed if speed > 0.01 and total else float("inf")
+        if row["state"] == "done":
+            took = (row["ended"] - row["began"]) if row["ended"] and row["began"] else 0
+            average = (total / took) if took > 0.05 else 0
+            return ("  %-4s [%s] 100.0%%  %s / %s MB  done in %s  (%.1f MB/s)"
+                    % (row["label"], "=" * self.bar, (done or total) // 10**6, total // 10**6,
+                       self._hms(took), average / 1e6))
+        return ("  %-4s [%s] %5.1f%%  %s / %s MB  %5.1f MB/s  ETA %s"
+                % (row["label"], meter, 100.0 * fraction, done // 10**6, total // 10**6,
+                   speed / 1e6, self._hms(left)))
+
+    def _total_text(self):
+        total = sum(r["total"] or 0 for r in self.rows.values())
+        done = sum(min(r["done"], r["total"] or r["done"]) for r in self.rows.values())
+        speed = sum(self._speed(r) for r in self.rows.values())
+        if self.rows and all(r["state"] == "done" for r in self.rows.values()):
+            return "  %-4s %s of %s MB  complete" % ("all:", done // 10**6, total // 10**6)
+        left = (total - done) / speed if speed > 0.01 and total else float("inf")
+        return ("  %-4s %s of %s MB  %5.1f MB/s  ETA %s"
+                % ("all:", "%d" % (done // 10**6), "%d" % (total // 10**6),
+                   speed / 1e6, self._hms(left)))
+
+    def render(self):
+        if not self.tty:
+            return
+        with self.lock:
+            if not self.order:
+                return
+            body = [self._row_text(key) for key in self.order]
+            body.append(self._total_text())
+            if self.ansi:
+                self._erase()
+                self.stream.write("\n".join(body) + "\n")
+                self.lines = len(body)
+            else:                       # cannot redraw: one fresh block, less often
+                self.stream.write("\n".join(body) + "\n")
+            self.stream.flush()
+
+    def _line_mode(self, key):
+        """No console: print a line at every 10% instead."""
+        with self.lock:
+            row = self.rows.get(key)
+            if not row or not row["total"]:
+                return
+            decile = int(10 * row["done"] / row["total"])
+            if decile <= row["decile"]:
+                return
+            row["decile"] = decile
+            message = self._row_text(key).strip()
+        self.stream.write(message + "\n")
+        self.stream.flush()
+
+    # -- ticking
+    def start(self):
+        if self.tty and self._thread is None:
+            self._thread = threading.Thread(target=self._loop, daemon=True)
+            self._thread.start()
+        return self
+
+    def _loop(self):
+        while not self._stop.wait(0.5):
+            self.render()
+
+    def stop(self):
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+        self.render()
+        if self.ansi and self.lines:
+            self.stream.flush()
+
+
+def download(url, path, segment=SEGMENT, workers=WORKERS, show_progress=True, report=None):
     """Fetch the whole object into path, resuming whatever a previous run left."""
     total = probe(url)
     state = _load(path)
@@ -241,22 +449,18 @@ def download(url, path, segment=SEGMENT, workers=WORKERS, show_progress=True):
         state["spans"] = []
     have = set(state.get("spans", []))
     todo = [off for off in range(0, total, segment) if off not in have]
-    if show_progress:
+    done = [min(len(have) * segment, total)]
+    counter = [0]
+    lock = threading.Lock()
+    if show_progress and report is None:
         print("      %d of %d spans to fetch, %s MiB total"
               % (len(todo), (total + segment - 1) // segment, total >> 20))
-    done = [len(have) * segment]
-    lock = threading.Lock()
-    started = time.time()
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = [pool.submit(fetch_span, url, off, min(segment, total - off), path,
-                               state, total, done, lock) for off in todo]
+                               state, total, done, lock, report, counter) for off in todo]
         for future in as_completed(futures):
             future.result()
     _save(path, state)
-    if show_progress:
-        elapsed = max(time.time() - started, 0.001)
-        print("\r      done: %s MiB in %.0f s (%.1f MiB/s)%s" %
-              (total >> 20, elapsed, (total / 2**20) / elapsed, " " * 12))
     return total
 
 
@@ -544,27 +748,37 @@ def fetch_plan(args, records, usable):
     total = sum(size or 0 for _, _, _, size in plan)
     print("\n%d episode(s), %.1f GB to fetch, %d at a time\n" % (len(plan), total / 1e9, args.episodes))
 
+    board = Dashboard().start()
+    for episode, url, path, size in plan:
+        board.add(episode, "E%02d" % episode, size or 0)
+    board.render()
+
     failures = []
 
     def one(item):
         episode, url, path, size = item
-        print("  E%02d -> %s" % (episode, path))
+        board.begin(episode)
         try:
-            got = download(url, path, segment=args.segment, workers=args.workers)
+            got = download(url, path, segment=args.segment, workers=args.workers,
+                           report=lambda n, ep=episode: board.progress(ep, n))
             digest = md5_of(path)
-            print("  E%02d finished: %d B  md5 %s" % (episode, got, digest))
+            board.finish(episode)
+            board.log("  E%02d  %s  %d B  md5 %s" % (episode, os.path.basename(path), got, digest))
             return episode, None
         except Expired as exc:
+            board.fail(episode, "link expired")
             return episode, "link expired (%s) - take a fresh logcat" % exc
         except Exception as exc:  # noqa: BLE001 - report, keep going
+            board.fail(episode, type(exc).__name__)
             return episode, "%s: %s" % (type(exc).__name__, exc)
 
     with ThreadPoolExecutor(max_workers=max(1, args.episodes)) as pool:
         for episode, error in pool.map(one, plan):
             if error:
                 failures.append((episode, error))
-                print("  E%02d FAILED  %s" % (episode, error))
+                board.log("  E%02d FAILED  %s" % (episode, error))
 
+    board.stop()
     print()
     if failures:
         print("finished with %d failure(s):" % len(failures))
