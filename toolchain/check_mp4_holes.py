@@ -21,11 +21,14 @@ Usage:
 
 import argparse
 import os
+import re
 import struct
 import sys
 
 MIN_HOLE = 64 << 10
 CHUNK = 4 << 20
+READ_CHUNK = 8 << 20
+ZERO_BLOCK = 512 << 10
 RANGE = 512 << 10  # the downloader's own range size, used only to recognise the pattern
 
 
@@ -195,37 +198,77 @@ def sample_layout(fh):
 # ---------------------------------------------------------------- holes
 
 def zero_spans(path, min_len=MIN_HOLE, start=0, end=None):
-    """[(offset, length)] for every run of zero bytes at least min_len long, in file order."""
+    """[(offset, length)] for every run of zero bytes at least min_len long, in file order.
+
+    Fast path: an all-zero block is one memcmp, which runs at disk speed.  A block that only *might*
+    hold a long run (its zero count is at least min_len) is searched properly.  The earlier
+    byte-by-byte version took minutes per episode, because compressed video is full of single zero
+    bytes and every one of them cost interpreter steps.
+    """
     size = os.path.getsize(path)
     if end is None:
         end = size
+    pattern = re.compile(rb"\x00{%d,}" % max(1, min_len))
+    zeros = bytes(ZERO_BLOCK)
     spans = []
-    run_start = None
+    open_run = None
     pos = start
+
+    def record(first, last):
+        if last - first < min_len:
+            return
+        if spans and first <= spans[-1][0] + spans[-1][1]:
+            previous = spans[-1]
+            spans[-1] = (previous[0], max(previous[1], last - previous[0]))
+        else:
+            spans.append((first, last - first))
+
     with open(path, "rb") as fh:
         fh.seek(start)
         while pos < end:
-            data = fh.read(min(CHUNK, end - pos))
+            data = fh.read(min(ZERO_BLOCK, end - pos))
             if not data:
                 break
-            i = 0
-            while i < len(data):
-                if run_start is None:
-                    found = data.find(b"\0", i)
-                    if found < 0:
-                        break
-                    run_start = pos + found
-                    i = found
-                nz = first_nonzero(data, i)
-                if nz < 0:
-                    break  # the run carries on into the next chunk
-                spans.append((run_start, pos + nz - run_start))
-                run_start = None
-                i = nz
+            if data == zeros[:len(data)]:
+                if open_run is None:
+                    open_run = pos
+                pos += len(data)
+                continue
+            leading = len(data) - len(data.lstrip(b"\0"))
+            if open_run is not None:
+                record(open_run, pos + leading)
+                open_run = None
+            elif leading >= min_len:
+                # a long run that starts and ends inside this block, at its very beginning
+                record(pos, pos + leading)
+            if data.count(0) >= min_len:
+                for match in pattern.finditer(data, leading):
+                    if match.end() == len(data):        # may carry on into the next block
+                        open_run = pos + match.start()
+                    else:
+                        record(pos + match.start(), pos + match.end())
+            else:
+                trailing = len(data) - len(data.rstrip(b"\0"))
+                if trailing:                            # small here, it may grow in the next block
+                    open_run = pos + len(data) - trailing
             pos += len(data)
-    if run_start is not None:
-        spans.append((run_start, end - run_start))
-    return [(offset, length) for offset, length in spans if length >= min_len]
+    if open_run is not None:
+        record(open_run, end)
+    return spans
+
+
+def data_end(path):
+    """Offset just past the last sample, when the file has a readable sample table."""
+    try:
+        with open(path, "rb") as fh:
+            result = sample_layout(fh)
+    except (OSError, ValueError):
+        return None
+    layout = result[0] if isinstance(result, tuple) else result
+    if not layout:
+        return None
+    offset, length = layout[-1][0], layout[-1][1]
+    return offset + length
 
 
 def first_nonzero(data, start):

@@ -29,6 +29,12 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
+try:                                        # shipped next to this file
+    from check_mp4_holes import zero_spans, data_end, MIN_HOLE
+except ImportError:                         # pragma: no cover - checker missing
+    zero_spans = data_end = None
+    MIN_HOLE = 64 << 10
+
 UA = "okhttp/4.9.3"
 SEGMENT = 8 << 20          # work unit per range request
 WORKERS = 6                # range requests inside one episode
@@ -460,8 +466,79 @@ def download(url, path, segment=SEGMENT, workers=WORKERS, show_progress=True, re
                                state, total, done, lock, report, counter) for off in todo]
         for future in as_completed(futures):
             future.result()
+    state["complete"] = True
     _save(path, state)
     return total
+
+
+def holes_in(path, minimum=MIN_HOLE):
+    """Byte runs of the file that are empty, ignoring the padding after the last sample."""
+    if zero_spans is None:
+        return []
+    runs = zero_spans(path, min_len=minimum)
+    end = data_end(path)
+    if end is None:
+        return runs
+    trimmed = []
+    for offset, length in runs:
+        if offset >= end:
+            continue
+        trimmed.append((offset, min(end, offset + length) - offset))
+    return [(offset, length) for offset, length in trimmed if length >= minimum]
+
+
+def fill_holes(url, path, runs, segment=SEGMENT, workers=WORKERS, report=None):
+    """Fetch only the empty runs of an existing file and write them in place."""
+    lock = threading.Lock()
+    state = {"url": url, "total": os.path.getsize(path), "spans": []}
+    pieces = []
+    for offset, length in runs:
+        cursor = offset
+        end = offset + length
+        while cursor < end:
+            take = min(segment, end - cursor)
+            pieces.append((cursor, take))
+            cursor += take
+    if report:
+        report(0)
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [pool.submit(_fill_piece, url, path, offset, length, report, lock)
+                   for offset, length in pieces]
+        for future in as_completed(futures):
+            future.result()
+    mark_complete(path, url, os.path.getsize(path))
+    return sum(length for _, length in runs)
+
+
+def _fill_piece(url, path, offset, length, report, lock, retries=RETRIES):
+    headers = {"Range": "bytes=%d-%d" % (offset, offset + length - 1), "User-Agent": UA}
+    for attempt in range(retries):
+        try:
+            request = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(request, timeout=120) as response:
+                body = response.read()
+            if len(body) != length:
+                raise IOError("short piece: %d of %d" % (len(body), length))
+            with open(path, "r+b") as handle:
+                handle.seek(offset)
+                handle.write(body)
+            if report:
+                with lock:
+                    report(length)
+            return length
+        except (urllib.error.HTTPError, urllib.error.URLError, IOError, TimeoutError) as exc:
+            if isinstance(exc, urllib.error.HTTPError) and exc.code in (401, 403, 410):
+                raise Expired("HTTP %d" % exc.code)
+            if attempt == retries - 1:
+                raise
+            time.sleep(1.5 * (attempt + 1))
+
+
+def mark_complete(path, url, total, segment=SEGMENT):
+    """Record in the sidecar that every span of this file is present, so the next run is instant."""
+    state = {"url": url, "total": total, "complete": True,
+             "spans": list(range(0, total, max(1, segment)))}
+    _save(path, state)
 
 
 def md5_of(path):
@@ -497,7 +574,7 @@ def show(records, first, last, probe_links=True):
                 note = "unusable (%s)" % exc
         text = ("%d B (%.0f MB)" % (size, size / 1e6)) if size else "?"
         print("  E%-3d %-8s %-19s %s" % (episode, record.get("quality") or "-", text, note or "not probed"))
-        if note in ("alive", "not probed"):
+        if not probe_links or note == "alive":
             usable.append((episode, record["url"], size))
     print()
     return usable
@@ -525,7 +602,7 @@ def read_links(path, season=1, series=""):
         if not line or line.startswith("#") or "http" not in line:
             continue
         fields = [field.strip() for field in line.split("\t")]
-        match = re.search(r"https://\S+", line)
+        match = re.search(r"https?://\S+", line)
         if not match:
             continue
         url = match.group(0)
@@ -596,6 +673,8 @@ def main(argv=None):
     ap.add_argument("--segment", type=int, default=SEGMENT, help="work unit in bytes")
     ap.add_argument("--overwrite", action="store_true", help="download again even if the file is complete")
     ap.add_argument("--plan", action="store_true", help="show the file names it would write, then stop")
+    ap.add_argument("--verify", action="store_true",
+                    help="scan every file for holes even when a previous run recorded it complete")
     args = ap.parse_args(argv)
 
     if args.from_links:
@@ -731,39 +810,64 @@ def fetch_plan(args, records, usable):
             show=safe(args.show or "episode"), season=args.season, episode=episode)
         path = os.path.join(out, name)
         if os.path.exists(path) and size and os.path.getsize(path) == size and not args.overwrite:
-            print("  E%02d already complete: %s" % (episode, path))
+            known = _load(path)
+            if (known.get("complete") and known.get("url", "").split("?")[0] == url.split("?")[0]
+                    and not args.verify):
+                print("  E%02d already complete: %s" % (episode, path))
+                continue
+            runs = holes_in(path)
+            if runs:
+                missing = sum(length for _, length in runs)
+                started = len(known.get("spans") or [])
+                print("  E%02d on disk but %d hole(s), %.1f MB missing%s: %s"
+                      % (episode, len(runs), missing / 1e6,
+                         (", %d span(s) recorded from an interrupted run" % started) if started else "",
+                         path))
+                plan.append((episode, url, path, missing, "fill", runs))
+            else:
+                print("  E%02d checked, no holes: %s" % (episode, path))
+                mark_complete(path, url, size)
             continue
-        plan.append((episode, url, path, size))
+        plan.append((episode, url, path, size, "full", None))
 
     if not plan:
         print("nothing to do - every episode in range is already on disk.")
         return 0
 
     if args.plan:
-        for episode, url, path, size in plan:
-            print("  E%02d -> %s  (%.0f MB)" % (episode, path, (size or 0) / 1e6))
+        for episode, url, path, size, mode, runs in plan:
+            verb = "fill" if mode == "fill" else "get "
+            print("  E%02d %s %-58s %6.0f MB" % (episode, verb, path, (size or 0) / 1e6))
         print("\nnothing downloaded (--plan).")
         return 0
 
-    total = sum(size or 0 for _, _, _, size in plan)
+    total = sum(size or 0 for _, _, _, size, _, _ in plan)
     print("\n%d episode(s), %.1f GB to fetch, %d at a time\n" % (len(plan), total / 1e9, args.episodes))
 
     board = Dashboard().start()
-    for episode, url, path, size in plan:
+    for episode, url, path, size, mode, runs in plan:
         board.add(episode, "E%02d" % episode, size or 0)
     board.render()
 
     failures = []
 
     def one(item):
-        episode, url, path, size = item
+        episode, url, path, size, mode, runs = item
         board.begin(episode)
         try:
-            got = download(url, path, segment=args.segment, workers=args.workers,
+            if mode == "fill":
+                fill_holes(url, path, runs, segment=args.segment, workers=args.workers,
                            report=lambda n, ep=episode: board.progress(ep, n))
+                got = os.path.getsize(path)
+                note = "holes filled"
+            else:
+                got = download(url, path, segment=args.segment, workers=args.workers,
+                               report=lambda n, ep=episode: board.progress(ep, n))
+                note = "downloaded"
             digest = md5_of(path)
             board.finish(episode)
-            board.log("  E%02d  %s  %d B  md5 %s" % (episode, os.path.basename(path), got, digest))
+            board.log("  E%02d  %s  %d B  %s  md5 %s"
+                      % (episode, os.path.basename(path), got, note, digest))
             return episode, None
         except Expired as exc:
             board.fail(episode, "link expired")

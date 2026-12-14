@@ -280,5 +280,116 @@ class DashboardTest(unittest.TestCase):
         self.assertIn("done in", line)
 
 
+class RepairTest(unittest.TestCase):
+    """A file that is the right size can still be hollow - that is what the app's own downloader does."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Server)
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.port = cls.server.server_address[1]
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+
+    def setUp(self):
+        Server.forbidden = False
+        Server.served = 0
+        self.dir = tempfile.mkdtemp()
+        self.body = bytes((i * 37 + i // 251) % 256 for i in range(8 << 20))
+        Server.data = self.body
+        self.url = "http://127.0.0.1:%d/resource/%s.mp4?sign=a&t=1" % (self.port, "b" * 32)
+        self.links = os.path.join(self.dir, "links.txt")
+        open(self.links, "w").write("# ep\tquality\tsize\turl\r\nE04\t1080P\t%d\t%s\r\n"
+                                    % (len(self.body), self.url))
+        self.path = os.path.join(self.dir, "Test_Show_1080P_S01_E04.mp4")
+        with open(self.path, "wb") as handle:
+            handle.write(self.body)
+        self.hole = (2 << 20, 4 << 20)          # 4 MiB missing in the middle
+
+    def hole_it(self):
+        with open(self.path, "r+b") as handle:
+            handle.seek(self.hole[0])
+            handle.write(b"\0" * self.hole[1])
+
+    def run_cli(self):
+        out = io.StringIO()
+        old = mod.sys.stdout
+        mod.sys.stdout = out
+        try:
+            code = mod.main(["--from-links", self.links, "--show", "Test Show",
+                             "--out", self.dir, "--no-probe", "--episodes", "1"])
+        finally:
+            mod.sys.stdout = old
+        return code, out.getvalue()
+
+    def test_a_hollow_file_is_filled_not_downloaded_again(self):
+        self.hole_it()
+        Server.served = 0
+        code, text = self.run_cli()
+        self.assertEqual(code, 0)
+        self.assertIn("hole", text)
+        self.assertEqual(Server.served, self.hole[1])
+        self.assertEqual(hashlib.md5(open(self.path, "rb").read()).hexdigest(),
+                         hashlib.md5(self.body).hexdigest())
+
+    def test_after_repair_the_next_run_fetches_nothing(self):
+        self.hole_it()
+        self.run_cli()
+        Server.served = 0
+        code, text = self.run_cli()
+        self.assertEqual(code, 0)
+        self.assertEqual(Server.served, 0)
+        self.assertIn("already complete", text)
+
+    def test_a_good_file_is_checked_once_and_then_trusted(self):
+        Server.served = 0
+        code, text = self.run_cli()
+        self.assertEqual(code, 0)
+        self.assertEqual(Server.served, 0)
+        self.assertIn("no holes", text)
+        self.assertTrue(os.path.exists(self.path + ".progress.json"))
+
+    def test_a_half_written_sidecar_is_not_complete(self):
+        # an interrupted run leaves a few spans recorded; the rest of the file is still zeros
+        self.hole_it()
+        import json as _json
+        _json.dump({"url": self.url, "total": len(self.body),
+                    "spans": list(range(0, self.hole[0], 8 << 20))},
+                   open(self.path + ".progress.json", "w"))
+        Server.served = 0
+        code, text = self.run_cli()
+        self.assertEqual(code, 0)
+        self.assertIn("hole", text)
+        self.assertEqual(Server.served, self.hole[1])
+
+    def test_verify_rescans_a_file_a_previous_run_called_complete(self):
+        # a completed run then damage from outside: only --verify looks again
+        self.run_cli()                       # clean download, sidecar says complete
+        self.hole_it()
+        Server.served = 0
+        code, text = self.run_cli()
+        self.assertEqual(Server.served, 0)   # trusted, as designed
+        out = io.StringIO()
+        old = mod.sys.stdout
+        mod.sys.stdout = out
+        try:
+            code = mod.main(["--from-links", self.links, "--show", "Test Show", "--out", self.dir,
+                             "--no-probe", "--episodes", "1", "--verify"])
+        finally:
+            mod.sys.stdout = old
+        self.assertEqual(code, 0)
+        self.assertEqual(Server.served, self.hole[1])
+        self.assertEqual(hashlib.md5(open(self.path, "rb").read()).hexdigest(),
+                         hashlib.md5(self.body).hexdigest())
+
+    def test_the_size_alone_is_not_taken_as_complete(self):
+        self.hole_it()
+        code, text = self.run_cli()
+        self.assertNotIn("already complete: %s" % self.path, text.split("hole")[0])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
