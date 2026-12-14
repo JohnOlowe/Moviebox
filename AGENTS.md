@@ -37,6 +37,9 @@ built using the toolchain from [`JohnOlowe/GhostHand`](https://github.com/JohnOl
 2. **Always commit and push completed work:** Commit source changes to the session's
    working branch and push that same branch to GitHub. Do not finish with source changes
    only saved in the workspace. Never switch to or publish another branch in a branch-fixed session.
+   **The working branch is `check`, and `main` is off limits by the user's own instruction
+   (14 Dec 2026): never merge into `main`, never push to `main`, never open a pull request
+   into it - "no matter what". Deliverables go on `check`.**
 3. **Never publish an APK to GitHub.** Built APKs stay in the session workspace and are
    handed to the user from there (e.g. `/home/user/MovieBox-debug-fixN.apk`); `.gitignore`
    keeps `*.apk` out of the index. `publish-apk.sh` is retired for this project - do not run

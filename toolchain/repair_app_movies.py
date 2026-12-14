@@ -951,7 +951,10 @@ def restore_phase(targets, store, directories=None, write=True, quiet=False):
             print("  not planned    %s (run the fetch phase first)" % target.name)
             refused += 1
             continue
-        size = entry.get("origin_size") or 0
+        # Only trust the fetched tail when a length was written down and may be wrong; with no
+        # length at all, the boxes path below is the better answer.
+        stored = entry.get("origin_size") or 0
+        size = object_end(entry, 0)[0] if stored else 0
         path = entry.get("path")
         if not path or not os.path.isfile(path):
             path = None
@@ -1065,6 +1068,31 @@ def check_middle(targets, store, directories=None, windows=3, quiet=False):
     return 0 if bad_total == 0 else 1
 
 
+def object_end(entry, fallback=0):
+    """How long the object is, according to the bytes already fetched, else the stored numbers.
+
+    The tail window was fetched at `length - window`, so the window's own end IS the object's end.
+    That beats any number written down earlier: a state file from an older run can carry a length
+    from a different URL for the same name (the app serves two different E03s), and planning the
+    tail from that stale length asks for a window that was never fetched - which reads as
+    "no bytes, rerun the fetch phase" when the bytes have in fact been sitting in the cache all
+    along. Returns (length, source) where source is "tail" or "stored".
+    """
+    chunks = entry.get("chunks") or {}
+    best_offset, best_end = -1, 0
+    for offset, chunk in chunks.items():
+        try:
+            start = int(offset)
+            end = start + int(chunk.get("length") or 0)
+        except (TypeError, ValueError):
+            continue
+        if start > best_offset:
+            best_offset, best_end = start, end
+    if best_offset > 0 and best_end > 0:
+        return best_end, "tail"
+    return (entry.get("origin_size") or entry.get("size") or fallback), "stored"
+
+
 def write_phase(targets, store, directories=None, extend=False, quiet=False):
     """Phase 2: no network. Compare with the cached windows and write the differences.
 
@@ -1084,7 +1112,14 @@ def write_phase(targets, store, directories=None, extend=False, quiet=False):
             continue
         # The server's own length is the object that is being repaired; the log's number is only
         # a hint, and it is the one that is wrong when two episodes are queued together.
-        size = entry.get("origin_size") or entry.get("size") or 0
+        size, source = object_end(entry)
+        stored = entry.get("origin_size") or entry.get("size") or 0
+        if source == "tail" and stored and size != stored:
+            print("  length         %s: the fetched tail ends at %d bytes, not the %d recorded"
+                  " earlier - planning from the fetched bytes" % (target.name, size, stored))
+            entry["origin_size"] = size
+            entry["length_from"] = "tail"
+            store.save()
         origin_known = bool(entry.get("origin_size"))
         path = entry.get("path")
         if not path or not os.path.isfile(path):
@@ -1148,8 +1183,13 @@ def write_phase(targets, store, directories=None, extend=False, quiet=False):
         for offset, length in windows:
             chunk = store.have(target.name, offset, length)
             if not chunk:
-                print("  no bytes       %s @%d (%.1f MiB) - rerun the fetch phase (online)"
-                      % (target.name, offset, length / 2 ** 20))
+                if size and real > size:
+                    print("  no bytes       %s @%d (%.1f MiB) - this file is %d bytes longer"
+                          " than the object; run again with --restore-first to trim it"
+                          % (target.name, offset, length / 2 ** 20, real - size))
+                else:
+                    print("  no bytes       %s @%d (%.1f MiB) - rerun the fetch phase (online)"
+                          % (target.name, offset, length / 2 ** 20))
                 chunks = None
                 break
             chunks.append((offset, length, chunk))
@@ -1245,6 +1285,9 @@ def main(argv):
                          " bytes it fills with are zeros, not film)")
     ap.add_argument("--no-extend", action="store_true", dest="no_extend",
                     help="kept for compatibility; not growing is now the default")
+    ap.add_argument("--restore-first", action="store_true", dest="restore_first",
+                    help="trim a file an earlier run grew with zeros, then carry on and write the"
+                         " ends in the same run - the one command for a file that is too long")
     ap.add_argument("--restore", action="store_true",
                     help="trim back a file an earlier run grew with zeros (needs the origin's"
                          " length, so run the fetch phase first)")
@@ -1286,6 +1329,7 @@ def main(argv):
                         return 2
                     print("  only: %d selected" % len(targets))
                 directories = [os.path.abspath(d) for d in (args.directory or ["."])]
+                rc = 0
                 if args.repair_names:
                     rc = rename_phase(targets, store, directories=directories,
                                       write=not args.verify)
@@ -1294,13 +1338,15 @@ def main(argv):
                                                 extend=args.extend and not args.no_extend)
                     if rc:
                         return rc
-                if args.restore:
-                    # Offline, with no log: the file itself (or the cached first window) says
-                    # where the object ends, which is all a trim needs.
-                    return restore_phase(targets, store, directories=directories,
-                                         write=not args.verify)
-                return write_phase(targets, store, directories=directories,
-                                   extend=args.extend and not args.no_extend)
+                if args.restore or args.restore_first:
+                    # Offline, with no log: the cached tail (or the file's own boxes) says where
+                    # the object ends, which is all a trim needs.
+                    rc = restore_phase(targets, store, directories=directories,
+                                       write=not args.verify)
+                    if args.restore and not args.restore_first:
+                        return rc
+                return rc | write_phase(targets, store, directories=directories,
+                                        extend=args.extend and not args.no_extend)
             print("no state file at %s - pass --log to say what to repair" % store.state_path)
             return 2
         return legacy_main(argv)
@@ -1365,8 +1411,10 @@ def main(argv):
     if not args.write_only:
         rc |= fetch_phase(targets, directories, store, workers=args.workers)
         print("\nphase 1 done. The bytes are in %s - you can go offline now." % store.cache_dir)
-    if args.restore:
-        return restore_phase(targets, store, directories=directories, write=not args.verify) | rc
+    if args.restore or args.restore_first:
+        rc |= restore_phase(targets, store, directories=directories, write=not args.verify)
+        if args.restore and not args.restore_first:
+            return rc
     if not args.fetch_only and not args.verify:
         rc |= write_phase(targets, store, directories=directories,
                           extend=args.extend and not args.no_extend)

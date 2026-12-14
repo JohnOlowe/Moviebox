@@ -778,5 +778,44 @@ class RepairAppMoviesTest(unittest.TestCase):
             self.assertEqual(self.name, targets[0].name)
             self.assertEqual(22, int(targets[0].ep))
 
+    def test_a_stale_length_in_the_state_is_corrected_by_the_tail_already_fetched(self):
+        """His case: the state carried a length from another URL, so the tail was never found."""
+        log = self.write_log(self.start_server())
+        targets = self.tool.parse_logs([log])
+        store = self.tool.Store(self.state_path(), os.path.join(self.dir, ".cache"))
+        self.tool.fetch_phase(targets, [self.dir], store, workers=2, quiet=True)
+        self.stop_server()
+
+        store = self.tool.Store(self.state_path(), os.path.join(self.dir, ".cache")).load()
+        store.data["files"][self.name]["origin_size"] = BODY + 999999      # the stale number
+        store.save()
+
+        store = self.tool.Store(self.state_path(), os.path.join(self.dir, ".cache")).load()
+        buffer = io.StringIO()
+        stdout, os.sys.stdout = os.sys.stdout, buffer
+        try:
+            self.tool.write_phase(targets, store, quiet=True)
+        finally:
+            os.sys.stdout = stdout
+        with open(self.path, "rb") as fh:
+            self.assertEqual(hashlib.md5(self.original).hexdigest(), hashlib.md5(fh.read()).hexdigest(),
+                             "the fetched tail should have overruled the stale length")
+        self.assertIn("the fetched tail ends at", buffer.getvalue())
+
+    def test_restore_first_trims_a_grown_file_and_writes_the_ends_in_one_run(self):
+        with open(self.path, "ab") as fh:
+            fh.write(b"\0" * 8192)                    # grown by an earlier run
+        log = self.write_log(self.start_server())
+        targets = self.tool.parse_logs([log])
+        store = self.tool.Store(self.state_path(), os.path.join(self.dir, self.tool.DEFAULT_CACHE))
+        self.tool.fetch_phase(targets, [self.dir], store, workers=2, quiet=True)
+        self.stop_server()
+
+        code = self.tool.main(["--write-only", "--restore-first", self.dir])
+        self.assertEqual(0, code)
+        self.assertEqual(BODY, os.path.getsize(self.path))
+        with open(self.path, "rb") as fh:
+            self.assertEqual(hashlib.md5(self.original).hexdigest(), hashlib.md5(fh.read()).hexdigest())
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
