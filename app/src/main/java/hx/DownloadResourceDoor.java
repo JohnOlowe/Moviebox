@@ -155,6 +155,56 @@ final class DownloadResourceDoor {
                 + "&isVip=" + VipState.claimVip();
     }
 
+    /** How many episodes the mod asks for in one list call: its windows are 1-10, 11-20. */
+    static final int WINDOW = 10;
+
+    /** The first episode of the window that covers `ep`, or 1 for a movie. */
+    static int windowStartFor(int se, int ep) {
+        if (se <= 0 && ep <= 0) return 1;
+        int e = ep <= 0 ? 1 : ep;
+        return ((e - 1) / WINDOW) * WINDOW + 1;
+    }
+
+    /** The last episode of that window, or 1 for a movie. */
+    static int windowEndFor(int se, int ep) {
+        if (se <= 0 && ep <= 0) return 1;
+        return windowStartFor(se, ep) + WINDOW - 1;
+    }
+
+    /** A movie is asked for one row at a time; a series is asked for a window. */
+    static int perPageFor(int se, int ep) {
+        return (se <= 0 && ep <= 0) ? 1 : 20;
+    }
+
+    static int pagerModeFor(int se, int ep) {
+        return (se <= 0 && ep <= 0) ? 0 : 1;
+    }
+
+    /**
+     * The mod's own list call, parameter for parameter.
+     *
+     * From the 2026-12-13 log (the mod build, free account, 37 calls to `/resource/v2`, all of
+     * them answered). Every one of them has this shape:
+     *
+     *   movie     perPage=1 &all=0&startPosition=1 &endPosition=1 &pagerMode=0&resolution=0
+     *   series    perPage=20&all=0&startPosition=1 &endPosition=10&pagerMode=1&resolution=360
+     *             perPage=20&all=0&startPosition=11&endPosition=20&pagerMode=1&resolution=1080
+     *
+     * with `se=1&epFrom=1&epTo=1&isVip=false` on both. This build sent `perPage=20` with
+     * `endPosition=20` for everything - a movie, and every episode - and the server answered
+     * `code:406 "find no content"` to all three subjects in the 14 December log. A window the
+     * catalogue does not have has no content; that is the whole of the refusal.
+     */
+    static String resourceQueryFor(String subjectId, int resolution, int se, int ep) {
+        return "subjectId=" + subjectId + "&page=1&perPage=" + perPageFor(se, ep) + "&all=0"
+                + "&startPosition=" + windowStartFor(se, ep)
+                + "&endPosition=" + windowEndFor(se, ep)
+                + "&pagerMode=" + pagerModeFor(se, ep)
+                + "&resolution=" + resolution
+                + "&se=" + (se > 0 ? se : 1)
+                + "&epFrom=1&epTo=1&isVip=" + VipState.claimVip();
+    }
+
     /**
      * Exactly the three fields the app's StartlDownloadBean carries - no more, no less - in the
      * order it declares them. Built by hand rather than with a JSONObject so the bytes are the
@@ -599,11 +649,13 @@ final class DownloadResourceDoor {
             // account - then the /v2 probe, whose perPage=1 is what MB_DownloadRes asks.
             String first = transport.get(PATH_V1 + "?"
                     + resourceQueryV1(subjectId, height, se, ep, 0, 20));
+            // (v1 is this build's fallback endpoint; the mod only ever calls /v2, whose shape is
+            //  resourceQueryFor below.)
             rows = rows(bodyOf(first));
             note = "v1 [" + answerNote(first) + "]";
             if (rows.isEmpty()) {
                 String second = transport.get(PATH_V2 + "?"
-                        + resourceQuery(subjectId, height, se, ep, 0, 1, 0, 1));
+                        + resourceQueryFor(subjectId, height, se, ep));
                 rows = rows(bodyOf(second));
                 note += ", v2 [" + answerNote(second) + "]";
             }
@@ -1031,7 +1083,7 @@ final class DownloadResourceDoor {
         Result result = new Result();
         if (transport == null || subjectId == null || subjectId.isEmpty()) return result;
 
-        String first = transport.get(PATH_V2 + "?" + resourceQuery(subjectId, 0, se, ep));
+        String first = transport.get(PATH_V2 + "?" + resourceQueryFor(subjectId, 0, se, ep));
         String firstBody = bodyOf(first);
         result.url = firstMediaUrl(firstBody);
         result.urlLog = describe(result.url);
@@ -1049,7 +1101,7 @@ final class DownloadResourceDoor {
         String claim = transport.post(PATH_START, claimBody(subjectId, result.resourceId, ep));
         result.claimLog = statusOf(claim) + " " + oneLine(bodyOf(claim));
 
-        String again = transport.get(PATH_V2 + "?" + resourceQuery(subjectId, 0, se, ep));
+        String again = transport.get(PATH_V2 + "?" + resourceQueryFor(subjectId, 0, se, ep));
         String againBody = bodyOf(again);
         String againUrl = firstMediaUrl(againBody);
         result.v2AfterClaimLog = statusOf(again) + " " + (againUrl == null

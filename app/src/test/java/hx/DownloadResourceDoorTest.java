@@ -639,4 +639,39 @@ public class DownloadResourceDoorTest {
         IOException failure = new DashFile.CdnFailure(404, "https://sbcdn7.hakunaymatata.com/hls/x/index.mpd");
         assertEquals("HTTP 404 for https://sbcdn7.hakunaymatata.com/hls/x/index.mpd", failure.getMessage());
     }
+
+    /**
+     * The window the mod asks for, copied from its own log (2026-12-13, 37 calls, all answered).
+     *
+     * A movie is one row - `perPage=1&pagerMode=0&startPosition=1&endPosition=1`; a series is ten
+     * episodes - `perPage=20&pagerMode=1` with `startPosition=1&endPosition=10` for the first ten
+     * and `11&20` for the second. Asking for `endPosition=20` on a movie, or on episode 3 of a
+     * ten-episode season, is the window that produced `code:406 "find no content"`.
+     */
+    @Test
+    public void aMovieIsAskedForAsASingleRow() {
+        String q = DownloadResourceDoor.resourceQueryFor("8897005422016611368", 0, 0, 0);
+        assertTrue(q, q.contains("perPage=1&"));
+        assertTrue(q, q.contains("startPosition=1&endPosition=1&pagerMode=0"));
+        assertTrue(q, q.contains("se=1&epFrom=1&epTo=1"));
+        assertTrue(q, q.contains("resolution=0"));
+    }
+
+    @Test
+    public void aSeriesIsAskedForInWindowsOfTen() {
+        String first = DownloadResourceDoor.resourceQueryFor("461003222409434144", 1080, 2, 3);
+        assertTrue(first, first.contains("perPage=20&"));
+        assertTrue(first, first.contains("startPosition=1&endPosition=10&pagerMode=1"));
+        assertTrue(first, first.contains("resolution=1080"));
+        assertTrue(first, first.contains("se=2"));
+
+        String second = DownloadResourceDoor.resourceQueryFor("461003222409434144", 360, 2, 14);
+        assertTrue(second, second.contains("startPosition=11&endPosition=20&pagerMode=1"));
+
+        String twenty = DownloadResourceDoor.resourceQueryFor("461003222409434144", 480, 2, 20);
+        assertTrue(twenty, twenty.contains("startPosition=11&endPosition=20&pagerMode=1"));
+
+        assertEquals(11, DownloadResourceDoor.windowStartFor(2, 20));
+        assertEquals(10, DownloadResourceDoor.windowEndFor(2, 1));
+    }
 }

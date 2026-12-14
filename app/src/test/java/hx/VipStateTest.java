@@ -39,24 +39,24 @@ public class VipStateTest {
      * both send `isVip=true` regardless, so the truth stays in the log and out of the query.
      */
     @Test
-    public void aLapsedMembershipIsWrittenDownAndStillClaimed() {
+    public void aLapsedMembershipSendsTheTruth() {
         VipState.observeBody("/wefeed-mobile-bff/user-api/profile/v2",
                 "{\"code\":0,\"data\":{\"memberType\":0,\"isActive\":false}}");
-        assertFalse(VipState.isVip());                       // the truth, for the log
-        assertTrue(VipState.claimVip());                     // what goes on the wire
+        assertFalse(VipState.isVip());
+        assertFalse(VipState.claimVip());   // the mod is on a free account and sends false too
         assertTrue(VipState.describe(), VipState.describe().contains("isVip=false"));
         assertTrue(DownloadResourceDoor.resourceQuery("8897005422016611368", 0, 0, 0, 0, 20)
-                .endsWith("&isVip=true"));                   // never the expired flag
+                .endsWith("&isVip=false"));
     }
 
-    /** The claim does not depend on the account at all. */
+    /** The claim, whatever it says, is the same value the query carries. */
     @Test
-    public void theClaimIsAlwaysTrue() {
+    public void theClaimIsWhatTheQueryCarries() {
         VipState.resetForTest();
         assertTrue(VipState.claimVip());
         VipState.observeBody("/vip/check-access", "{\"code\":0,\"data\":{\"memberType\":0}}");
-        assertTrue(VipState.claimVip());
-        assertFalse(VipState.isVip());
+        assertFalse(VipState.claimVip());
+        assertTrue(DownloadResourceDoor.resourceQuery("1", 0, 0, 0, 0, 20).endsWith("isVip=false"));
     }
 
     /** Until the app has told us, keep sending what the reference app sends. */
