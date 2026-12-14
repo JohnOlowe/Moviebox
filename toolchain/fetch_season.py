@@ -309,6 +309,47 @@ def write_links(path, records, first, last):
     print("links written to %s" % path)
 
 
+def read_links(path, season=1, series=""):
+    """{episode: record} from a links file: 'E04<TAB>1080P<TAB>size<TAB>url', '#' lines ignored."""
+    records = {}
+    try:
+        text = open(path, "r", encoding="utf-8", errors="replace").read()
+    except OSError as exc:
+        raise SystemExit("cannot read %s: %s" % (path, exc))
+    for line in text.replace("\r\n", "\n").split("\n"):
+        line = line.strip()
+        if not line or line.startswith("#") or "http" not in line:
+            continue
+        fields = [field.strip() for field in line.split("\t")]
+        match = re.search(r"https://\S+", line)
+        if not match:
+            continue
+        url = match.group(0)
+        episode = None
+        for field in fields:
+            found = re.match(r"(?:E|Episode\s*)?(\d{1,3})$", field, re.I)
+            if found:
+                episode = int(found.group(1))
+                break
+        if episode is None:
+            found = re.search(r"_E(\d{1,3})[\._]", url)
+            if not found:
+                continue
+            episode = int(found.group(1))
+        quality = next((field.upper() for field in fields if re.fullmatch(r"\d{3,4}P", field, re.I)), "")
+        size = next((int(field) for field in fields if field.isdigit() and len(field) > 4), None)
+        name = ""
+        if series and quality:
+            name = "%s_%s_S%02d_E%02d.mp4" % (safe(series), quality, season, episode)
+        records[episode] = {"season": season, "episode": episode, "url": url, "size": size,
+                            "title": series, "subject": "", "kind": "links",
+                            "t": int(re.search(r"&t=(\d+)", url).group(1)),
+                            "path": name, "quality": quality}
+    if not records:
+        raise SystemExit("no links found in %s" % path)
+    return records
+
+
 def attach_paths(text, records, season, series=""):
     """Give every record the app's own file name, when the log mentions one for that episode."""
     names = set(re.findall(r"[A-Za-z0-9_]+?_(?:\d{3,4}P)_S\d{1,2}_E\d{1,3}\.mp4", text))
@@ -333,7 +374,9 @@ def safe(name):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Download a whole season from one logcat.")
-    ap.add_argument("--log", required=True, help="the logcat file")
+    ap.add_argument("--log", help="the logcat file")
+    ap.add_argument("--from-links", default="",
+                    help="a links file instead of a logs: 'E04<TAB>1080P<TAB>size<TAB>url'")
     ap.add_argument("--show", default="", help='series title, e.g. "The Secret Circle"')
     ap.add_argument("--subject", default="", help="subject id, when the log holds several series")
     ap.add_argument("--season", type=int, default=1)
@@ -350,6 +393,32 @@ def main(argv=None):
     ap.add_argument("--overwrite", action="store_true", help="download again even if the file is complete")
     ap.add_argument("--plan", action="store_true", help="show the file names it would write, then stop")
     args = ap.parse_args(argv)
+
+    if args.from_links:
+        records = read_links(args.from_links, args.season, args.show)
+        chosen = args.subject or "-"
+        season_length = max(records)
+        first = args.first
+        last = args.last or season_length
+        label = args.show or os.path.basename(args.from_links)
+        print("%s - season %d, episodes %d..%d" % (label, args.season, first, last))
+        usable = show(records, first, last, probe_links=not args.no_probe)
+        if args.check:
+            missing = [ep for ep in range(first, last + 1) if ep not in records]
+            print("  %d of %d episodes have a link; missing: %s"
+                  % (len(records), last - first + 1,
+                     ", ".join("E%02d" % ep for ep in missing) or "none"))
+            return 0
+        if args.links:
+            write_links(args.links, records, first, last)
+            return 0
+        if not usable:
+            raise SystemExit("none of those links is alive any more - take a fresh logcat.")
+        return fetch_plan(args, records, usable)
+
+
+    if not args.log:
+        raise SystemExit("give me --log <logcat> or --from-links <links.txt>")
 
     found, loose, subject_titles = parse_log(args.log)
 
@@ -446,7 +515,10 @@ def main(argv=None):
 
     if not usable:
         raise SystemExit("none of those links is alive any more - take a fresh logcat from the app.")
+    return fetch_plan(args, records, usable)
 
+
+def fetch_plan(args, records, usable):
     out = os.path.abspath(args.out)
     os.makedirs(out, exist_ok=True)
     plan = []
