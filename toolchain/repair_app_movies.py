@@ -57,6 +57,7 @@ import argparse
 import hashlib
 import importlib.util
 import os
+import re
 import sys
 
 B = "https://bcdn.hakunaymatata.com"
@@ -428,6 +429,57 @@ def parse_logs(paths):
     return targets
 
 
+def who_has_size(paths, wanted):
+    """Which episode is this many bytes? Reads the logs and prints the lines that say so.
+
+    The app writes the size on the same line as the episode's name when a task finishes:
+
+        D/MB_DownloadImp-Response: [onStatusChanged，name = The Secret Circle S01 E03,status =5,
+                                    progress:1639515440, size:1639515440, ...]
+
+    That is a far better witness than pairing a size line with the nearest task, which can attach
+    one episode's length to another's name - and did, in this very log. Read-only.
+    """
+    hits, seen = [], set()
+    for path in paths:
+        try:
+            lines = read_log_lines(path)
+        except OSError as exc:
+            print("  cannot read %s: %s" % (path, exc))
+            continue
+        for line in lines:
+            if str(wanted) not in line:
+                continue
+            name = None
+            match = re.search(r"name\s*[=:]\s*([^,\]]+)", line)
+            if match:
+                name = match.group(1).strip()
+            if "set download path, path = " in line:
+                name = line.split("set download path, path = ", 1)[-1].split("]")[0]
+                name = name.rsplit("/", 1)[-1].strip()
+            state = ""
+            match = re.search(r"status\s*[=:]\s*(\d)", line)
+            if match:
+                state = "status " + match.group(1)
+            if "onDownloadSuccess" in line:
+                state = "success"
+            key = (name, state, line.strip())
+            if key in seen:
+                continue
+            seen.add(key)
+            hits.append((name, state, line.strip()[:180]))
+    if not hits:
+        print("  nothing in %s gives %d bytes" % (", ".join(paths), wanted))
+        return 1
+    names = sorted({name for name, _state, _line in hits if name})
+    print("  %d line(s) give %d bytes" % (len(hits), wanted))
+    if names:
+        print("  the log names it: %s" % ", ".join(names))
+    for name, state, line in hits[:12]:
+        print("    %s%s" % (("[%s] " % state) if state else "", line))
+    return 0
+
+
 def plan_windows(size, edges):
     """The first and last `edges` bytes, as (offset, length) pairs, never overlapping."""
     if size <= 0:
@@ -592,8 +644,12 @@ def fetch_phase(targets, directories, store, workers=8, quiet=False):
             print("  no answer      %-42s the origin would not say; planning from the %s's %d bytes"
                   % (target.name[:42], "log" if log_size else "file", size))
         if path and real != size:
-            print("  size differs   %s: %d on disk, %d in the origin - planning from the origin"
-                  % (target.name, real, size))
+            where = "the origin" if origin > 1 else "the log"
+            print("  size differs   %s: %d on disk, %d in %s - planning from that%s"
+                  % (target.name, real, size, where,
+                     "" if origin > 1 else
+                     " (the origin did not answer, so the log's number is being trusted - rerun"
+                     " when the link works before writing anything)"))
         if not path:
             print("  absent         %-42s planning from the origin's %d bytes"
                   % (target.name[:42], size))
@@ -1163,9 +1219,11 @@ def write_phase(targets, store, directories=None, extend=False, quiet=False):
                 print("                 the %d extra bytes are all zeros: an earlier run grew this"
                       " file. Run --restore to trim it back to %d bytes." % (extra, size))
             else:
-                print("                 the extra bytes are real video: this file is very likely"
-                      " another episode's, saved under this name. Run --repair-names to check"
-                      " (it compares one MiB of each file with each episode's own bytes).")
+                print("                 the extra bytes are real video. Either this file is"
+                      " another episode saved under this name, or the %d bytes came from the log"
+                      " pairing this name with a different episode's size line - run --lengths to"
+                      " see what the origin itself serves for this URL, and --repair-names to")
+                print("                 compare one MiB of each file with each episode's own bytes.")
             missing += 1
             continue
         head_chunk = store.have(target.name, 0, EDGES)
@@ -1274,6 +1332,9 @@ def main(argv):
     ap.add_argument("--write-only", action="store_true", help="phase 2 only: no network at all")
     ap.add_argument("--plan", action="store_true", help="show what the log says, fetch nothing")
     ap.add_argument("--list-log", action="store_true", help="print every target the log names")
+    ap.add_argument("--who", default=None, metavar="BYTES|FILE",
+                    help="read-only: which episode is this many bytes? Pass a size, or the path"
+                         " of a file on disk to use its size. Reads the log, fetches nothing.")
     ap.add_argument("--only", action="append", nargs="+", default=[], metavar="NAME",
                     help="repair only the files named here, and leave every other file in the log"
                          " alone; repeat or separate with commas. A fragment of the name is"
@@ -1350,6 +1411,16 @@ def main(argv):
             print("no state file at %s - pass --log to say what to repair" % store.state_path)
             return 2
         return legacy_main(argv)
+
+    if args.who is not None:
+        wanted = args.who.strip()
+        if not wanted.lstrip("-").isdigit() and os.path.isfile(wanted):
+            wanted = str(os.path.getsize(wanted))
+            print("  %s is %s bytes on disk" % (args.who, wanted))
+        if not wanted.isdigit():
+            print("--who wants a byte count or a file that exists: %r" % args.who)
+            return 2
+        return who_has_size(args.log, int(wanted))
 
     directories = [os.path.abspath(d) for d in (args.directory or ["."])]
     targets = parse_logs(args.log)

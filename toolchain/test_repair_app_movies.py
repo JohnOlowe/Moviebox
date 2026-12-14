@@ -817,5 +817,24 @@ class RepairAppMoviesTest(unittest.TestCase):
         with open(self.path, "rb") as fh:
             self.assertEqual(hashlib.md5(self.original).hexdigest(), hashlib.md5(fh.read()).hexdigest())
 
+    def test_when_the_origin_is_silent_the_message_blames_the_log_not_the_origin(self):
+        """His E03: a probe that fails must not make the log's number look like the server's."""
+        with open(self.path, "r+b") as fh:
+            fh.truncate(BODY - 4096)                  # disk smaller than the log says
+        log = self.write_log(self.start_server())
+        self.stop_server()                            # the origin cannot be asked
+        targets = self.tool.parse_logs([log])
+        store = self.tool.Store(self.state_path(), os.path.join(self.dir, ".cache"))
+        buffer = io.StringIO()
+        stdout, os.sys.stdout = os.sys.stdout, buffer
+        try:
+            self.tool.fetch_phase(targets, [self.dir], store, workers=1, quiet=True)
+        finally:
+            os.sys.stdout = stdout
+        text = buffer.getvalue()
+        self.assertIn("in the log", text)
+        self.assertNotIn("in the origin", text)
+        self.assertIn("the origin did not answer", text)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
