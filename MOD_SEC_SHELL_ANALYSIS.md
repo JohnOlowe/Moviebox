@@ -144,7 +144,32 @@ protected void attachBaseContext(Context context) {
 3. Cluster transform (6.3) and any section-permutation map (footer `1c 00 fdex` unread).
 4. Runtime fallback: Frida dexdump after `Application.onCreate` (documented SecShell path).
 
-## 7. Environment notes
+## 7. On-phone extraction build — `modv3-gadget.apk` (2026-12-15)
+
+Static crypto stalled at an unknown RC4/SM4-class key; Android 14 keeps the decrypted dex
+memory-only, so the app itself must dump it. Delivered **`/home/user/output/modv3-gadget.apk`**
+(71,816,593 B, v2+v3 signed with a fresh key) + **`MODGADGET_RUNBOOK.md`** (Termux flow):
+
+1. **Surgical dex patch:** the single string record `\x08SecShell\x00` @ dex offset 489,184
+   (string idx 5,959) → `\x06modump\x00\x00\x00` (length-preserving); adler32 + SHA-1
+   recomputed over the full 81,251,736 B (order: SHA-1 first, then adler). Code-site audit:
+   exactly one real `const-string` reference (dex 1,414,688, `AW.attachBaseContext` ternary,
+   followed4 bytes later by `invoke-static System.loadLibrary`) — matches the decompiled source.
+2. **`lib/arm64-v8a/libmodump.so` (8,184 B)** — NDK r27c clang18, `aarch64-linux-android21`:
+   `DT_NEEDED libSecShell.so` (forced via stub-link `-Wl,--no-as-needed`) + `libc.so`,
+   constructor → detached thread → polls `/proc/self/maps` (skips .apk/.so/.art/.vdex file-backed;
+   requires dex magic + header_size 0x70 + sane file_size ≠ front-dex size) → streams the payload
+   to `127.0.0.1:31337` where Termux `nc -l` receives it. No root, no Frida, no PC.
+3. **Packaging:** armeabi-v7a stripped (−14.6 MB; identical basename set as arm64; arm64 phones
+   never use it), zipalign `-f -p 4`, apksigner v2+v3. Verified:6,484 entries, patched record
+   present, both checksums valid, `dexdata0` tail byte-identical, `manifest.mf` untouched,
+   `unzip -t` clean, `apksigner verify` → v2+v3 true.
+4. **Risks / fallbacks:** if the packer verifies the front-dex digest (from `manifest.mf`) or
+   binds keys to the signing cert, startup fails → runbook captures logcat; fallbacks =
+   Frida Gadget script mode (confirmed `extractNativeLibs=true`: all libs DEFLATE → config/script
+   siblings extract fine), or root/frida-server, or an emulator.
+
+## 8. Environment notes
 
 - All downloads (APK, jadx, apktool) verified against GitHub blob shas — MATCH.
 - Scratch lives in `/home/user/modv3-work/` (deleted at turn end); workspace stays < 128 MB.
