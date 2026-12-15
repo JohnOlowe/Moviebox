@@ -103,7 +103,48 @@ protected void attachBaseContext(Context context) {
 4. Runtime fallback (needs device/emulator): Frida dexdump / heap scan for dex magic after
    `Application.onCreate`.
 
-## 6. Environment notes
+## 6. Deep payload analysis — second pass (results)
+
+### 6.1 String data recovered in full
+- Contiguous dex string-data chain at **tail+815,537 … 1,685,991** (870,454 B):
+  **32,698 records**, 803,123 UTF-16 units. Record length = uleb128 **UTF-16 units**
+  (parser gotcha: multi-byte UTF-8 text makes byte-length ≠ unit-length).
+- Content: sorted MUTF-8, incl. **6,478 type descriptors** (`L…;`), **273 URL-ish** strings,
+  real app log/exception text (`checkMemberRights`, okhttp/kotlin messages, fullwidth CJK).
+- **Deliverable:** `/home/user/output/modv3_payload_strings.txt` (all32,698, idx+length+text).
+
+### 6.2 `string_ids` table located; prefix is stream-encrypted
+- Gap-sequence match placed the table; **base = tail_pos − orig_off = 4,120**
+  (table at orig 1,112 → tail+5,232 … 136,024; string data orig 811,417 → tail 815,537 ✓).
+- **Entries 32,490–32,696 (207) are plaintext** at their exact slots (values = R[i]−4,120).
+- **Entries 0–32,489 (129,960 B) are transformed**; their plaintext values appear **nowhere**
+  in the tail. Known-plaintext keystream test: XOR and ADD keys fully non-constant, byte-level
+  uniform, no period ≤128 (max match rate 0.004) → **proper stream/block cipher**
+  (consistent with documented SecShell dual RC4/SM4), key not derivable from static data alone.
+- **No `dex\n` magic anywhere in the tail** — original header (orig 0…~1,111) is absent from
+  its expected slot (tail+4,120 holds unstructured bytes) → header encrypted or stored elsewhere.
+- Protection is therefore **partial**: string data + table suffix plaintext; id-table prefix
+  (+ likely header/code regions) encrypted.
+
+### 6.3 Low-entropy clusters — open question
+- 64 KB window at cluster center (tail+8,203,572): **88 % of bytes are multiples of 15**
+  ({0,15,30,45,60} ≈ 97 % of histogram), rest mostly {1,2,3,4,14}; only 15 distinct values.
+- Inverse ×239 (mod 256) yields a structured small-integer stream containing `ef`/`ef bc`
+  byte runs; raw stream has repeating uleb-like motifs `00 01 02 00 00 0e 3c 0f 0f`.
+  Transform **not identified** — candidates: custom compact encoding of class_data/debug/
+  annotation data, or a nibble algebra of the repacker. Not XOR/add/periodic.
+- Region at tail+276 K (between table end and string data) = **id/code tables**
+  (u16 class/proto + u32 name-index shaped records), not strings — an earlier scanner's
+  positions there were buggy and are superseded.
+
+### 6.4 What full decryption still needs
+1. Cipher key for the `string_ids` prefix (candidates: `assets/meta-data/manifest.mf`
+   segments, `string_key`/`mthfilekey` blobs in `libSecShell.so`, cert/package derivation).
+2. Location/transformation of the original dex header (no magic in tail).
+3. Cluster transform (6.3) and any section-permutation map (footer `1c 00 fdex` unread).
+4. Runtime fallback: Frida dexdump after `Application.onCreate` (documented SecShell path).
+
+## 7. Environment notes
 
 - All downloads (APK, jadx, apktool) verified against GitHub blob shas — MATCH.
 - Scratch lives in `/home/user/modv3-work/` (deleted at turn end); workspace stays < 128 MB.
