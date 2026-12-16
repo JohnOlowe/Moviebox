@@ -169,6 +169,24 @@ memory-only, so the app itself must dump it. Delivered **`/home/user/output/modv
    Frida Gadget script mode (confirmed `extractNativeLibs=true`: all libs DEFLATE → config/script
    siblings extract fine), or root/frida-server, or an emulator.
 
+### 7.1 v1 crash → v2 fix (2026-12-16)
+
+v1 died at install/runtime: `Failure to verify dex file: Non-zero padding1 before section of
+type4097 (type_list) at offset0x96f31` → shell classes unfindable → `ClassNotFoundException`.
+Root cause (confirmed against AOSP `dex_file_verifier.cc` + replication): ART walks the
+`string_data` section **purely sequentially for exactly `string_ids_size` items** (no string_ids
+seeks). The length-preserving patch `\x06modump\0\0\0` left **2 pad bytes that parsed as an extra
+empty string** (`00 00`) → item count shifted by one → the real last string (`"\x7f"`) was never
+parsed → verifier `ptr_` stopped at618,289 instead of618,292 (type_list start) → flagged bytes
+`01 7f 00`. Replication: original walk ends618,292 ✓, v1 ends618,289 ✗ (matches error byte 0x01
+at0x96f31 exactly).
+
+**v2 fix:** replacement must be exactly **8 chars** (record = `08` +8 chars + NUL =10 bytes, one
+walk item, zero padding): **`"SecShell"` → `"SecDump1"`**, chosen inside the required sort window
+(`SearchView_voiceIcon` < X ≤ `SecShell-x86`); full12,608-string UTF-16-order sort verified on
+both original and patched dex. v2 re-verified end-to-end: walk ends618,292, checksums, `dexdata0`
+tail intact, `apksigner verify` v2+v3, `unzip -t` clean. Same filename/flow as runbook.
+
 ## 8. Environment notes
 
 - All downloads (APK, jadx, apktool) verified against GitHub blob shas — MATCH.
