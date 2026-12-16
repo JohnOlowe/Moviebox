@@ -479,6 +479,61 @@ damjay sign): **`output/modv5-gadget-damjay.apk`** — 71,165,271 B,
 sha256 `97b1574a7f18fadc086895c10c75551f7f7649569b56d59063e5908f17bfba41`,
 6,483 entries, v2+v3 verified, cert `805895fc…88cfc2`. v4 superseded.
 
+### 7.5 v5 device test → same SIGBUS → v6: no second lib, no second thread (2026-12-16)
+
+**v5 device run** (`uploads/app_logs-4.log`): **identical crash** —
+`SIGBUS BUS_ADRALN pc=0xa01 sp=0 lr=0`, +0.32 s after
+`libSecShell-x86.so` loads, crashing tid named `mmunity.oneroom`
+(**not** `modump`). Crucially the v5 tombstone is **register-for-register
+identical** to v4's (`x0=x9=pc=0xa01`, `x5=0x66313233`="321f",
+`x6=0x63623631`="16bc", `x17=0x7e84b56490` — a zygote-fixed address,
+same in every run) **even though the v5 worker code is completely
+different from v4's**. So the crash was never in our maps-parsing: it is
+a deterministic kill triggered by what v4 and v5 *share* — a second
+`.so` being loaded, a second thread existing, and/or a thread reading
+`/proc/self/maps` — i.e. SecShell anti-dump, whose kill path performs a
+corrupted context restore (explains `sp=lr=0`, `pc` odd). The shell
+itself is fine: v5 runs reach `CooCooAppShell onCreate: init: end`.
+
+**v6 removes every shared trigger at once:**
+
+- **No second `.so`** — `lib/arm64-v8a/libSecShell-x86.so` is
+  **deleted from the APK**; the second `loadLibrary` line is gone (dex
+  back to a single `loadLibrary`, original `is_x86_byso()` ternary
+  intact).
+- **No second thread, no native code** — the dumper is four static
+  methods in `AW` (source: `AW_v6.smali` in this repo):
+  `dumpPayload()` (orchestrator, `catch Throwable`), `readMaps()`
+  (`FileInputStream("/proc/self/maps")` → libcore's raw-syscall path,
+  bypassing any libc `fopen` hook), `findDex()` (parse
+  `start-end perms …` lines: ≥1 MB, `r`-perms, skip `.apk .so .oat
+  .vdex .jar .art /dev/`; then probe up to 16 pages of the region via
+  `FileInputStream("/proc/self/mem") + skip()`: magic `dex\n03`+digit
+  +NUL, `header_size==0x70`, `fs≥16 MB`, `fs≤region−off`,
+  `fs≠0x04d7cd98`), `sendDex()` (connect `127.0.0.1:31337` ×4×500 ms,
+  stream `fs` bytes in 64 KB chunks).
+- **Correct timing** — the call sits at the *end* of
+  `attachBaseContext` (after `loadClass(APPNAME)`, so the decrypted
+  payload mapping already exists — v4's polling thread was necessary
+  only because it ran too early), with a 5×200 ms poll as belt and
+  braces. Worst case (nc not running) blocks ~2.5 s, then the app
+  proceeds normally; any exception is swallowed.
+
+**Full dex rebuild** (string/code additions shift every table — the
+byte-preservation scheme of v4 is no longer needed since the *only*
+front↔tail binding is the footer): smali front = **1,615,264 B**, tail
+79,384,608 B byte-identical, footer `map_end` = new front length,
+magic `037`, checksums recomputed — battery all PASS (`build_v6.py`).
+Packaged from the v5 APK minus the lib (`package_v6.py`), zipalign,
+damjay sign.
+
+**Delivered `output/modv6-gadget-damjay.apk`** — 71,161,097 B, sha256
+`3e565841a5f40dd1628df91a49961ea17f7fa4deae8107b957d46251198f4f25`,
+6,482 entries (no `libSecShell-x86.so`), v2+v3, cert `805895fc…88cfc2`.
+v5 superseded. Rebuild recipe: baksmali the v5 dex, replace
+`com/SecShell/SecShell/AW.smali` with `AW_v6.smali`, assemble, run
+`build_v6.py` + `package_v6.py`.
+
 ## 8. Environment notes
 
 - All downloads (APK, jadx, apktool) verified against GitHub blob shas — MATCH.
