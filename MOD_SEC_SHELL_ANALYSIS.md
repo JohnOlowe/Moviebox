@@ -187,6 +187,53 @@ walk item, zero padding): **`"SecShell"` → `"SecDump1"`**, chosen inside the r
 both original and patched dex. v2 re-verified end-to-end: walk ends618,292, checksums, `dexdata0`
 tail intact, `apksigner verify` v2+v3, `unzip -t` clean. Same filename/flow as runbook.
 
+### 7.2 v2 runtime failure → v3: smali double-load + damjay signing (2026-12-16)
+
+v2 passed the ART verifier (device log reaches `AW.attachBaseContext`) but crashed with
+`UnsatisfiedLinkError: dlopen failed: library "libSecDump1.so" not found` — the dex string had
+been renamed to `SecDump1` while the shipped library stayed `libmodump.so`. Second defect: v1/v2
+were signed with *different* throwaway keystores (the v2 build regenerated `sign.p12`), so
+installing v2 over v1 failed with a signature mismatch. User directive: sign with the project
+keystore from now on.
+
+**Architecture finding (drives the fix):** `libSecShell.so` is packed (dynsym hidden in the
+file), but `strings` shows `JNI_OnLoad` and **no `Java_*` exports** → the shell's natives
+(`H.q`, `H.mu`, `H.attach`, …) are registered inside `JNI_OnLoad`, which ART calls only for the
+library passed to `System.loadLibrary`. Loading SecShell merely as a *dependency* of our lib
+would skip `JNI_OnLoad` → crash at `H.q()`. So the shell must stay the **top-level** load —
+v1/v2's redirect design was architecturally wrong (the dex padding bug just happened to fire
+first).
+
+**v3 build — full smali round trip, no byte hacks:**
+1. Split front dex (through `map_list` end = 1,867,128) from the `dexdata0` tail
+   (79,384,608 B); baksmali 2.5.2 (Maven Central `org.smali`) → edit `AW.attachBaseContext`:
+   revert `"SecDump1"` → `"SecShell"`, then inject `const-string "modump"` +
+   `invoke-static System.loadLibrary` immediately after the first call (`v0` is dead there) →
+   smali assemble.
+2. Reassemble entry: `front[:map_end] + tail`; relabel magic `035`→`037` (smali's default);
+   `file_size` spans the whole entry incl. tail (original contract); SHA-1 then adler32 over the
+   full file. Growth +28 B → 81,251,764.
+3. Verification with an ART-faithful `CheckIntraStringDataItem` replication (rejects `10xx`/
+   `1111` leads and overlongs, exactly like `dex_file_verifier.cc`): checksums ✓; 12,609 strings
+   UTF-16-sorted, 0 violations; sequential walk of all 12,609 `string_data` items ends exactly
+   at `type_list` @ 618,304 ✓; tail header `dexdata0` at the new `map_end` ✓.
+   (Traps hit en route: map entries are 12 B `<HHII>`; `STRING_DATA_ITEM = 0x2002` — `0x2001`
+   is `CODE_ITEM`.)
+4. Rezip (6,481 entries; old `M.SF`/`M.RSA`/`MANIFEST.MF` stripped; `libmodump.so` and
+   `libSecShell.so` kept), `zipalign -f -p 4`, signed with
+   **`keystore/damjay_debug.keystore`** alias `photo-triage` (PKCS12 → key password = store
+   password; gradle's separate `GHOSTHAND_KEY_PASSWORD` is ignored for PKCS12). Verified:
+   signer cert SHA-256 `805895fcaf1b3b3a20cd9d249e90a6331425e0e98c2d4a1683a0bbd06188cfc2`
+   (= README pin), v2+v3 true, `zipalign -c -p 4` ✓, `unzip -t` ✓, final dex re-checked
+   in-place (sha256 `812599c9…f6e96d`).
+
+Delivered **`output/modv3-gadget-v3-damjay.apk`** (71,816,607 B, sha256
+`1b03facfaaba63f54f7ce906f7df7a0fba49c5dcb8981398a1e020048a6c01a0`); the v2 file was removed to
+prevent key/size mix-ups. Remaining probe risks: packer-enforced `manifest.mf` entry digests,
+and tail location after the +28 B growth (tail header carries self-describing sizes — no
+absolute offsets — so a map parse or magic scan both survive; only a fixed stored offset would
+break). Next: device run per `MODGADGET_RUNBOOK.md`.
+
 ## 8. Environment notes
 
 - All downloads (APK, jadx, apktool) verified against GitHub blob shas — MATCH.
