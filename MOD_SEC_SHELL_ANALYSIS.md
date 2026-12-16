@@ -234,6 +234,62 @@ and tail location after the +28 B growth (tail header carries self-describing si
 absolute offsets — so a map parse or magic scan both survive; only a fixed stored offset would
 break). Next: device run per `MODGADGET_RUNBOOK.md`.
 
+### 7.3 v3 crash root-caused → v4: footer `map_end` contract (2026-12-16)
+
+v3 died with `SIGSEGV @ libSecShell.so+0x73510` inside `JNI_OnLoad` (logcat
+`uploads/app_logs-2.log`). Ground truth = the original mod APK, fetched per user:
+`raw.githubusercontent.com/JohnOlowe/BuildTools/main/MovieBox_v4.0.04.1127.03_main_HD_Playback_Region_Fixed_v3.apk`
+(86,507,955 B, sha256 `143417ba…0bf6`, cached `/tmp/orig.apk`). Findings:
+
+1. **The two probe risks in §7.2 are RESOLVED — neither was the cause as stated:**
+   - `assets/meta-data/manifest.mf` digests: all five SHA-1s match **0 of 6,520**
+     original APK entries → the packer never verifies final-APK entry hashes
+     (the original mod itself would fail) → not enforced at runtime.
+   - The tail header carries self-describing sizes, but the **tail FOOTER at
+     file end stores the original front layout**: last 8 bytes =
+     `[u64][u32 = 1,867,128]["fdex"]`, where `1,867,128` = the ORIGINAL
+     `map_end` (= front dex end = tail start). This is the binding v3 broke:
+     +28 B growth → my `map_end` = 1,867,156 ≠ footer → crash *after* the
+     tail was located correctly (registers prove the map path worked:
+     x5 = `(my map_off << 32) | 1` = last map-list entry, x4 = `"dexdata0"`).
+2. **Second contract: `string_ids` count must stay 12,608.** dexlib2's smali
+   round-trip drops the unreferenced string `"ex1"` (count → 12,607, shifting
+   every later string index). Restored by a dead `const-string v0, "ex1"` in
+   `AW.attachBaseContext`.
+3. No plaintext front-dex sizes/hashes exist in `libSecShell.so` (packed file;
+   searches for `map_end`/`map_off`/`file_size`/sha1(front) = 0 hits) or in
+   `manifest.mf`. Mid-tail u32 clusters that look like front offsets are the
+   payload dex's own structure (its indexes exceed every front id count).
+   ART's `CheckIntraStringDataItem` (cached `dex_file_verifier.cc` L1840) was
+   re-read: `case 0x00` errors only on `byte == 0` — the shell dex's binary
+   strings are legal (v2 empirically passed this device's verifier).
+
+**v4 fix (all verified offline before signing):**
+- Rebuild the front dex from the ORIGINAL front (`od[:1,867,128]`), not from v3.
+- Inject only: a second `invoke-static loadLibrary` using the EXISTING string
+  `"SecShell-x86"` (no new string) + dead `const-string "ex1"`.
+- Assemble with `baksmali --debug-info=false` (F = 1,613,664) and **zero-pad
+  253,464 B before `map_list`** → `map_end` lands exactly on 1,867,128 =
+  footer; `map_off`/`file_size`/id-table offsets (`type@50,544`,
+  `proto@59,768`, `data_off@307,600`, …) all equal the original; padding is
+  zeros → ART `CheckPadding`-legal; navigation is map-based (proven by
+  x5/x4), so the gap is invisible to the runtime.
+- Tail appended byte-identical; checksums recomputed (sha1 over `[32:fs]`,
+  adler over `[12:fs]`); magic `037`.
+- APK: rezip from v3's entry set → replace `classes.dex`, **replace
+  `lib/arm64-v8a/libSecShell-x86.so` with the dumper** (dead on arm64 —
+  `is_x86_byso()` is false), remove `libmodump.so` (now unreferenced), strip
+  old sigs (`PHOTO-TR.SF/RSA`, `MANIFEST.MF`), `zipalign -f -p 4`, damjay sign
+  (store pass = key pass; gradle `GHOSTHAND_KEY_PASSWORD` fails).
+- Battery: all green — footer/`map_end`/tail identity, string count + **full
+  string-content sequence identical to the original**, id-table offsets,
+  class_data bounds, checksums, `testzip`, cert `805895fc…88cfc2`, v2+v3 true.
+
+Delivered **`output/modv4-gadget-damjay.apk`** (71,165,271 B, sha256
+`ff50ab4bd7a9ecacecccac9c4f1d3e81611dba9d383d97b1464a6edf70ff6193`);
+v3 removed. Dump behavior unchanged (same `libmodump` code, now loaded as
+`SecShell-x86` → Termux `nc -l -p31337` receives the ~79 MB payload dex).
+
 ## 8. Environment notes
 
 - All downloads (APK, jadx, apktool) verified against GitHub blob shas — MATCH.
