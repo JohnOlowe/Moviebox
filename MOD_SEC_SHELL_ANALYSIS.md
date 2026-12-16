@@ -527,10 +527,21 @@ magic `037`, checksums recomputed — battery all PASS (`build_v6.py`).
 Packaged from the v5 APK minus the lib (`package_v6.py`), zipalign,
 damjay sign.
 
+**First v6 device run** (`uploads/app_logs-5.log`, 16:54): no SIGBUS —
+instead a clean `java.lang.VerifyError` at class load: ART rejected
+`AW` because three invokes passed **wide (long) arguments with only
+the starting register** — smali encodes the list literally:
+`sendDex(J)` given `{v2}` (needs 2), `skip(J)` `{v9,v7}` (needs 3),
+`skip(J)` `{v0,p0}` (needs 3), plus both `sleep(J)` calls. Fixed by
+listing every register (`{v2,v3}`, `{v9,v7,v8}`, `{v0,p0,p1}`,
+`{v1,v2}`, `{v3,v4}`); instruction sizes are unchanged (35c is always
+6 B), so the front stayed 1,615,264 B and the battery stayed green.
+Verified by re-baksmali'ing the packaged dex.
+
 **Delivered `output/modv6-gadget-damjay.apk`** — 71,161,097 B, sha256
-`3e565841a5f40dd1628df91a49961ea17f7fa4deae8107b957d46251198f4f25`,
+`49a4fcfaed86946a954482c1c162aa54efd360a650f53a490faea9c0591ad434`,
 6,482 entries (no `libSecShell-x86.so`), v2+v3, cert `805895fc…88cfc2`.
-v5 superseded. Rebuild recipe: baksmali the v5 dex, replace
+v5 superseded. Rebuild recipe: baksmali the v6 dex, replace
 `com/SecShell/SecShell/AW.smali` with `AW_v6.smali`, assemble, run
 `build_v6.py` + `package_v6.py`.
 

@@ -3,7 +3,7 @@
 (no second lib at all), strip sigs, zipalign, damjay sign."""
 import zipfile, subprocess, os, re, hashlib
 
-BASE = '/home/user/output/modv5-gadget-damjay.apk'
+BASE = '/home/user/output/modv6-gadget-damjay.apk'
 NEW_DEX = '/home/user/v6w/classes_v6.dex'
 DROP_LIB = 'lib/arm64-v8a/libSecShell-x86.so'
 OUT_UNSIGNED = '/home/user/v6w/v6-unsigned.apk'
@@ -33,7 +33,7 @@ with zipfile.ZipFile(OUT_UNSIGNED, 'w', zipfile.ZIP_DEFLATED) as zout:
         n_keep += 1
 zin.close()
 print(f'kept={n_keep} dex_swapped={n_swap} stripped={n_strip} dropped_lib={n_drop}')
-assert n_swap == 1 and n_drop == 1 and n_strip >= 3
+assert n_swap == 1 and n_drop == 0 and n_strip >= 3
 
 r = subprocess.run([f'{BT}/zipalign', '-f', '-p', '4', OUT_UNSIGNED, OUT_UNSIGNED + '.al'],
                    capture_output=True, text=True)

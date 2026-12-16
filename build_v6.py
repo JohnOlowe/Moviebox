@@ -5,15 +5,15 @@ Checksums recomputed over the full file; magic relabeled037 like the original.""
 import struct, hashlib, zipfile, sys
 
 FRONT = '/home/user/v6w/front_v6.dex'
-V5APK = '/home/user/output/modv5-gadget-damjay.apk'
+V5APK = '/home/user/output/modv6-gadget-damjay.apk'   # current carrier of the tail
 OUT = '/home/user/v6w/classes_v6.dex'
 
 front = bytearray(open(FRONT, 'rb').read())
-# original tail from the v5 dex (byte-identical to ground truth)
+# tail = everything after the previous front (same79,384,608 bytes as ground truth)
 v5dex = zipfile.ZipFile(V5APK).read('classes.dex')
-ORIG_FRONT_LEN = 1867128
+ORIG_FRONT_LEN = 1615264
 tail = bytearray(v5dex[ORIG_FRONT_LEN:])
-assert len(tail) == 81251736 - ORIG_FRONT_LEN, len(tail)
+assert len(tail) == 79384608, len(tail)
 assert tail[-4:] == b'fdex', tail[-4:]
 
 # sanity on the smali front
