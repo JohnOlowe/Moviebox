@@ -290,6 +290,195 @@ Delivered **`output/modv4-gadget-damjay.apk`** (71,165,271 B, sha256
 v3 removed. Dump behavior unchanged (same `libmodump` code, now loaded as
 `SecShell-x86` → Termux `nc -l -p31337` receives the ~79 MB payload dex).
 
+### 7.4 v4 device test → dumper SIGBUS → v5 rewrite (2026-12-16)
+
+**v4 device run** (`uploads/app_logs-3.log`, TECNO KL5, Android 14):
+
+- **Footer fix CONFIRMED working.** `libSecShell.so` → `JNI_OnLoad`
+  returns; `libSecShell-x86.so` (our dumper) loads +0.18/+0.23/+0.30 s;
+  payload decrypts — **9 `Anonymous-DexFile@….jar` loads**; the real shell
+  logs `被修改的CooCooAppShell启动了`; `CooCooAppShell.onCreate` runs
+  (MMKV/Tinker/hiddenapi lines). The `map_end` contract from §7.3 is
+  solved; every earlier failure mode is gone.
+
+- **New blocker: our dumper crashes the process ~0.2 s after load.**
+  `Fatal signal 7 (SIGBUS), code 1 (BUS_ADRALN), fault addr 0xa01` in a
+  worker thread; tombstone: `pc=0xa01 sp=0 lr=0 x0=x9=0xa01`,
+  `x5=0x66313233` = ASCII `"321f"`, `x6=0x63623631` = ASCII `"16bc"` —
+  hex digits from a `/proc/self/maps` line being parsed ⇒ the crashing
+  thread **is our worker**; `pc` odd ⇒ instruction-fetch alignment fault
+  on a corrupted jump target; unwinder shows `#00 pc 0xa01 <unknown>,
+  #01 pc 0 <unknown>` (frame destroyed). nc received nothing (thread dies
+  before the payload mapping is found). The `isMainProcess` NPE on the
+  main thread is teardown collateral of the same crash.
+
+**Forensics on the shipped binary** (extracted → `v5w/dumper.so`,
+capstone): `worker` @ `0x1a84` (836 B), `on_load` @ `0x1a38`;
+`fopen("/proc/self/maps")`, `fgets` 512-B line buffer, format
+`%lx-%lx %7s %*s %*s %*s %255[^\n]` (bounded — the `%s`-smash theory
+was wrong), 7 path skip-needles (`.apk .so .oat .vdex .jar .art /dev/`),
+dex magic scan (`dex\n03` + digit + NUL + `header_size==0x70` +
+`file_size != 0x04d7cd98`), connect `127.0.0.1:31337` (60×2 s),
+`send(MSG_NOSIGNAL)` 256-KB chunks. **Real bugs found:**
+1. the region-bound guard compared a **size against an address**
+   (`cmp x10,x11` with `x10=size+0x1000`, `x11=addr`) — never effective;
+2. the magic page-scan **stops after 64 KB** (`x9` capped at `0xF000`);
+3. `file_size` was **never checked against the mapping** — the send loop
+   could read past the region (guaranteed fault in the dump phase);
+4. no explicit thread stack size.
+The exact instruction that jumped to `0xa01` was not pinned down (control
+data corrupted); rather than patch blind, the dumper was clean-room
+rewritten.
+
+**v5 = same dex, new dumper.** `classes.dex` byte-identical to v4
+(sha256 `de337194…` verified equal), only
+`lib/arm64-v8a/libSecShell-x86.so` swapped (8,552 B), re-signed.
+Source (`v5w/dumper_v5.c`, kept verbatim below), built with NDK r27c:
+
+```
+clang --target=aarch64-linux-android21 -O2 -fPIC -shared \
+  -fno-stack-protector -o lib/arm64-v8a/libSecShell-x86.so dumper_v5.c \
+  -Wl,-z,relro -Wl,-z,now
+```
+
+Fixes vs v4: `strtoul` parsing (no scanf internals), **whole-region**
+magic scan, `file_size ≤ end − magic` enforced before send, explicit
+**1 MB** pthread stack, thread named `modump`, same protocol/ports/tries.
+
+```c
+/* modump v5 — see v5w/dumper_v5.c for the full comment header */
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+
+#define SKIP_FILE_SIZE 0x04d7cd98u
+#define MIN_REGION    (1u << 20)
+#define MIN_DEX_SIZE  (16u << 20)
+#define MAP_TRIES     240
+#define CONN_TRIES    60
+#define CHUNK         (256u * 1024u)
+
+static int path_skipped(const char *p) {
+    static const char *bad[] = {
+        ".apk", ".so", ".oat", ".vdex", ".jar", ".art", "/dev/", NULL
+    };
+    for (int i = 0; bad[i]; i++)
+        if (strstr(p, bad[i])) return 1;
+    return 0;
+}
+
+static const unsigned char *find_dex(const unsigned char *start,
+                                     const unsigned char *end,
+                                     unsigned *out_size) {
+    for (const unsigned char *p = start; p + 8 <= end; p += 4096) {
+        if (p[0]!='d'||p[1]!='e'||p[2]!='x'||p[3]!='\n') continue;
+        if (p[4]!='0'||p[5]!='3') continue;
+        if (p[6] < '5' || p[6] > '9') continue;
+        if (p[7] != 0) continue;
+        if (p + 40 > end) continue;
+        unsigned hdr = (unsigned)p[36]|((unsigned)p[37]<<8)|
+                       ((unsigned)p[38]<<16)|((unsigned)p[39]<<24);
+        if (hdr != 0x70) continue;
+        unsigned fs = (unsigned)p[32]|((unsigned)p[33]<<8)|
+                      ((unsigned)p[34]<<16)|((unsigned)p[35]<<24);
+        if (fs == SKIP_FILE_SIZE) continue;
+        if (fs < MIN_DEX_SIZE) continue;
+        if ((unsigned long long)fs > (unsigned long long)(end - p)) continue;
+        *out_size = fs;
+        return p;
+    }
+    return NULL;
+}
+
+static int send_all(int fd, const unsigned char *buf, unsigned total) {
+    unsigned sent = 0;
+    while (sent < total) {
+        unsigned want = total - sent;
+        if (want > CHUNK) want = CHUNK;
+        long n = send(fd, buf + sent, want, MSG_NOSIGNAL);
+        if (n <= 0) return -1;
+        sent += (unsigned)n;
+    }
+    return 0;
+}
+
+static void *worker(void *arg) {
+    (void)arg;
+    char line[1024];
+    unsigned char *found = NULL;
+    unsigned dex_size = 0;
+    for (int try = 0; try < MAP_TRIES && !found; try++) {
+        FILE *f = fopen("/proc/self/maps", "r");
+        if (!f) { usleep(500000); continue; }
+        while (fgets(line, sizeof line, f)) {
+            char *dash = strchr(line, '-');
+            if (!dash) continue;
+            unsigned long long start = strtoull(line, NULL, 16);
+            unsigned long long end   = strtoull(dash + 1, NULL, 16);
+            if (end <= start) continue;
+            if (end - start < MIN_REGION) continue;
+            char *perms = dash + 1;
+            while (*perms && *perms != ' ') perms++;
+            while (*perms == ' ') perms++;
+            if (perms[0] != 'r') continue;
+            char *path = perms;
+            for (int fld = 0; fld < 4; fld++) {
+                while (*path && *path != ' ') path++;
+                while (*path == ' ') path++;
+            }
+            char *nl = strchr(path, '\n');
+            if (nl) *nl = 0;
+            if (path[0] && path_skipped(path)) continue;
+            const unsigned char *magic =
+                find_dex((const unsigned char *)start,
+                         (const unsigned char *)end, &dex_size);
+            if (magic) { found = (unsigned char *)magic; break; }
+        }
+        fclose(f);
+        if (!found) usleep(500000);
+    }
+    if (!found) return NULL;
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof addr);
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(31337);
+    addr.sin_addr.s_addr = htonl(0x7f000001);
+    int fd = -1;
+    for (int i = 0; i < CONN_TRIES; i++) {
+        fd = socket(AF_INET, SOCK_STREAM, 0);
+        if (fd < 0) return NULL;
+        if (connect(fd, (struct sockaddr *)&addr, sizeof addr) == 0) break;
+        close(fd); fd = -1;
+        sleep(2);
+    }
+    if (fd < 0) return NULL;
+    send_all(fd, found, dex_size);
+    close(fd);
+    return NULL;
+}
+
+__attribute__((constructor))
+static void on_load(void) {
+    pthread_attr_t attr;
+    pthread_t th;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 1024 * 1024);
+    if (pthread_create(&th, &attr, worker, NULL) == 0)
+        pthread_setname_np(th, "modump");
+    pthread_attr_destroy(&attr);
+}
+```
+
+Packaged from the v4 APK (dex untouched; sigs stripped; `zipalign -f -p 4`;
+damjay sign): **`output/modv5-gadget-damjay.apk`** — 71,165,271 B,
+sha256 `97b1574a7f18fadc086895c10c75551f7f7649569b56d59063e5908f17bfba41`,
+6,483 entries, v2+v3 verified, cert `805895fc…88cfc2`. v4 superseded.
+
 ## 8. Environment notes
 
 - All downloads (APK, jadx, apktool) verified against GitHub blob shas — MATCH.
