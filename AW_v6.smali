@@ -109,9 +109,9 @@
     return-void
 
     :cond_19
-    const-wide/16 v1, 0xc8
+    const-wide/16 v4, 0xc8
 
-    invoke-static {v1, v2}, Ljava/lang/Thread;->sleep(J)V
+    invoke-static {v4, v5}, Ljava/lang/Thread;->sleep(J)V
     :try_end_1e
     .catch Ljava/lang/Throwable; {:try_start_7 .. :try_end_1e} :catch_20
 
@@ -127,9 +127,9 @@
 .end method
 
 .method private static findDex([Ljava/lang/String;)J
-    .registers 19
+    .locals 18
 
-    if-eqz p0, :cond_14f
+    if-eqz p0, :ret_neg
 
     const/4 v0, 0x0
 
@@ -139,15 +139,14 @@
 
     move v2, v1
 
-    :cond_7
-    :goto_7
-    if-ge v0, v2, :cond_14f
+    :lineloop
+    if-ge v0, v2, :ret_neg
 
     aget-object v3, p0, v0
 
     add-int/lit8 v0, v0, 0x1
 
-    if-eqz v3, :cond_7
+    if-eqz v3, :lineloop
 
     const-string v4, "-"
 
@@ -155,7 +154,7 @@
 
     move-result v4
 
-    if-ltz v4, :cond_7
+    if-ltz v4, :lineloop
 
     const/4 v5, 0x0
 
@@ -163,11 +162,11 @@
 
     move-result-object v5
 
-    const/16 v6, 0x10
+    const/16 v1, 0x10
 
-    invoke-static {v5, v6}, Ljava/lang/Long;->parseLong(Ljava/lang/String;I)J
+    invoke-static {v5, v1}, Ljava/lang/Long;->parseLong(Ljava/lang/String;I)J
 
-    move-result-wide v5
+    move-result-wide v10
 
     add-int/lit8 v4, v4, 0x1
 
@@ -181,38 +180,29 @@
 
     move-result v4
 
-    if-ltz v4, :cond_7
+    if-ltz v4, :lineloop
 
-    const/4 v8, 0x0
+    const/4 v5, 0x0
 
-    invoke-virtual {v7, v8, v4}, Ljava/lang/String;->substring(II)Ljava/lang/String;
+    invoke-virtual {v7, v5, v4}, Ljava/lang/String;->substring(II)Ljava/lang/String;
 
-    move-result-object v8
+    move-result-object v5
 
-    const/16 v9, 0x10
+    const/16 v1, 0x10
 
-    invoke-static {v8, v9}, Ljava/lang/Long;->parseLong(Ljava/lang/String;I)J
+    invoke-static {v5, v1}, Ljava/lang/Long;->parseLong(Ljava/lang/String;I)J
 
     move-result-wide v8
 
-    sub-long v10, v8, v5
+    sub-long v16, v8, v10
 
-    const-wide/32 v12, 0x100000
-
-    cmp-long v14, v10, v12
-
-    if-gez v14, :cond_45
-
-    goto :goto_7
-
-    :cond_45
     add-int/lit8 v14, v4, 0x1
 
     invoke-virtual {v7}, Ljava/lang/String;->length()I
 
     move-result v15
 
-    if-ge v14, v15, :cond_7
+    if-ge v14, v15, :lineloop
 
     invoke-virtual {v7, v14}, Ljava/lang/String;->charAt(I)C
 
@@ -220,7 +210,7 @@
 
     const/16 v15, 0x72
 
-    if-ne v14, v15, :cond_7
+    if-ne v14, v15, :lineloop
 
     const-string v4, ".apk"
 
@@ -228,7 +218,7 @@
 
     move-result v4
 
-    if-nez v4, :cond_7
+    if-nez v4, :lineloop
 
     const-string v4, ".so"
 
@@ -236,7 +226,7 @@
 
     move-result v4
 
-    if-nez v4, :cond_7
+    if-nez v4, :lineloop
 
     const-string v4, ".oat"
 
@@ -244,7 +234,7 @@
 
     move-result v4
 
-    if-nez v4, :cond_7
+    if-nez v4, :lineloop
 
     const-string v4, ".vdex"
 
@@ -252,7 +242,7 @@
 
     move-result v4
 
-    if-nez v4, :cond_7
+    if-nez v4, :lineloop
 
     const-string v4, ".jar"
 
@@ -260,7 +250,7 @@
 
     move-result v4
 
-    if-nez v4, :cond_7
+    if-nez v4, :lineloop
 
     const-string v4, ".art"
 
@@ -268,7 +258,7 @@
 
     move-result v4
 
-    if-nez v4, :cond_7
+    if-nez v4, :lineloop
 
     const-string v4, "/dev/"
 
@@ -276,230 +266,242 @@
 
     move-result v4
 
-    if-nez v4, :cond_7
+    if-nez v4, :lineloop
 
+    const-wide/32 v6, 0x100000
+
+    cmp-long v14, v16, v6
+
+    if-gez v14, :probe
+
+    goto :lineloop
+
+    :probe
     const/4 v4, 0x0
 
-    :goto_8e
-    const/16 v7, 0x10
+    :probeloop
+    const/16 v5, 0x10
 
-    if-ge v4, v7, :cond_7
+    if-ge v4, v5, :lineloop
 
-    int-to-long v7, v4
+    int-to-long v8, v4
 
-    const/16 v9, 0xc
+    const/16 v1, 0xc
 
-    shl-long/2addr v7, v9
+    shl-long/2addr v8, v1
 
-    add-long v7, v5, v7
+    add-long v6, v10, v8
 
     new-instance v9, Ljava/io/FileInputStream;
 
-    const-string v12, "/proc/self/mem"
+    const-string v5, "/proc/self/mem"
 
-    invoke-direct {v9, v12}, Ljava/io/FileInputStream;-><init>(Ljava/lang/String;)V
+    invoke-direct {v9, v5}, Ljava/io/FileInputStream;-><init>(Ljava/lang/String;)V
 
-    invoke-virtual {v9, v7, v8}, Ljava/io/FileInputStream;->skip(J)J
+    invoke-virtual {v9, v6, v7}, Ljava/io/FileInputStream;->skip(J)J
 
-    const/16 v12, 0x30
+    const/16 v5, 0x30
 
-    new-array v12, v12, [B
+    new-array v5, v5, [B
 
-    invoke-virtual {v9, v12}, Ljava/io/FileInputStream;->read([B)I
+    invoke-virtual {v9, v5}, Ljava/io/FileInputStream;->read([B)I
 
-    move-result v13
+    move-result v1
 
     invoke-virtual {v9}, Ljava/io/FileInputStream;->close()V
 
     const/16 v9, 0x30
 
-    if-lt v13, v9, :cond_14b
+    if-lt v1, v9, :nextpage
 
     const/4 v9, 0x0
 
-    aget-byte v9, v12, v9
+    aget-byte v1, v5, v9
 
     const/16 v14, 0x64
 
-    if-ne v9, v14, :cond_14b
+    if-ne v1, v14, :nextpage
 
     const/4 v9, 0x1
 
-    aget-byte v9, v12, v9
+    aget-byte v1, v5, v9
 
     const/16 v14, 0x65
 
-    if-ne v9, v14, :cond_14b
+    if-ne v1, v14, :nextpage
 
     const/4 v9, 0x2
 
-    aget-byte v9, v12, v9
+    aget-byte v1, v5, v9
 
     const/16 v14, 0x78
 
-    if-ne v9, v14, :cond_14b
+    if-ne v1, v14, :nextpage
 
     const/4 v9, 0x3
 
-    aget-byte v9, v12, v9
+    aget-byte v1, v5, v9
 
     const/16 v14, 0xa
 
-    if-ne v9, v14, :cond_14b
+    if-ne v1, v14, :nextpage
 
     const/4 v9, 0x4
 
-    aget-byte v9, v12, v9
+    aget-byte v1, v5, v9
 
     const/16 v14, 0x30
 
-    if-ne v9, v14, :cond_14b
+    if-ne v1, v14, :nextpage
 
     const/4 v9, 0x5
 
-    aget-byte v9, v12, v9
+    aget-byte v1, v5, v9
 
     const/16 v14, 0x33
 
-    if-ne v9, v14, :cond_14b
+    if-ne v1, v14, :nextpage
 
     const/4 v9, 0x6
 
-    aget-byte v9, v12, v9
+    aget-byte v1, v5, v9
 
-    add-int/lit8 v9, v9, -0x35
+    add-int/lit8 v1, v1, -0x35
 
-    if-ltz v9, :cond_14b
+    if-ltz v1, :nextpage
 
-    const/4 v14, 0x4
+    const/16 v14, 0x4
 
-    if-gt v9, v14, :cond_14b
+    if-gt v1, v14, :nextpage
 
     const/4 v9, 0x7
 
-    aget-byte v9, v12, v9
+    aget-byte v1, v5, v9
 
-    if-nez v9, :cond_14b
+    if-nez v1, :nextpage
 
     const/16 v9, 0x24
 
-    aget-byte v9, v12, v9
+    aget-byte v1, v5, v9
 
     const/16 v14, 0x70
 
-    if-ne v9, v14, :cond_14b
+    if-ne v1, v14, :nextpage
 
     const/16 v9, 0x25
 
-    aget-byte v9, v12, v9
+    aget-byte v1, v5, v9
 
-    if-nez v9, :cond_14b
+    if-nez v1, :nextpage
 
     const/16 v9, 0x26
 
-    aget-byte v9, v12, v9
+    aget-byte v1, v5, v9
 
-    if-nez v9, :cond_14b
+    if-nez v1, :nextpage
 
     const/16 v9, 0x27
 
-    aget-byte v9, v12, v9
+    aget-byte v1, v5, v9
 
-    if-nez v9, :cond_14b
+    if-nez v1, :nextpage
 
     const/16 v9, 0x20
 
-    aget-byte v9, v12, v9
+    aget-byte v1, v5, v9
 
     const/16 v14, 0xff
 
-    and-int/2addr v9, v14
+    and-int/2addr v1, v14
 
-    int-to-long v13, v9
+    int-to-long v12, v1
 
     const/16 v9, 0x21
 
-    aget-byte v9, v12, v9
+    aget-byte v1, v5, v9
 
     const/16 v14, 0xff
 
-    and-int/2addr v9, v14
+    and-int/2addr v1, v14
 
-    int-to-long v15, v9
+    int-to-long v14, v1
 
-    const/16 v9, 0x8
+    const/16 v1, 0x8
 
-    shl-long/2addr v15, v9
+    shl-long/2addr v14, v1
 
-    or-long/2addr v13, v15
+    or-long/2addr v12, v14
 
     const/16 v9, 0x22
 
-    aget-byte v9, v12, v9
+    aget-byte v1, v5, v9
 
     const/16 v14, 0xff
 
-    and-int/2addr v9, v14
+    and-int/2addr v1, v14
 
-    int-to-long v15, v9
+    int-to-long v14, v1
 
-    const/16 v9, 0x10
+    const/16 v1, 0x10
 
-    shl-long/2addr v15, v9
+    shl-long/2addr v14, v1
 
-    or-long/2addr v13, v15
+    or-long/2addr v12, v14
 
     const/16 v9, 0x23
 
-    aget-byte v9, v12, v9
+    aget-byte v1, v5, v9
 
     const/16 v14, 0xff
 
-    and-int/2addr v9, v14
+    and-int/2addr v1, v14
 
-    int-to-long v15, v9
+    int-to-long v14, v1
 
-    const/16 v9, 0x18
+    const/16 v1, 0x18
 
-    shl-long/2addr v15, v9
+    shl-long/2addr v14, v1
 
-    or-long/2addr v13, v15
+    or-long/2addr v12, v14
 
-    const-wide/32 v15, 0x1000000
+    const-wide/32 v8, 0x1000000
 
-    cmp-long v9, v13, v15
+    cmp-long v14, v12, v8
 
-    if-ltz v9, :cond_14b
+    if-ltz v14, :fs_ok
 
-    int-to-long v15, v4
+    goto :nextpage
 
-    const/16 v9, 0xc
+    :fs_ok
+    int-to-long v8, v4
 
-    shl-long/2addr v15, v9
+    const/16 v1, 0xc
 
-    sub-long v15, v10, v15
+    shl-long/2addr v8, v1
 
-    cmp-long v9, v13, v15
+    sub-long v10, v16, v8
 
-    if-gtz v9, :cond_14b
+    cmp-long v14, v12, v10
 
-    const-wide v15, 0x4d7cd98
+    if-gtz v14, :nextpage
 
-    cmp-long v9, v13, v15
+    const-wide v8, 0x4d7cd98
 
-    if-eqz v9, :cond_14b
+    cmp-long v14, v12, v8
 
-    return-wide v7
+    if-eqz v14, :nextpage
 
-    :cond_14b
+    return-wide v6
+
+    :nextpage
     add-int/lit8 v4, v4, 0x1
 
-    goto/16 :goto_8e
+    goto :probeloop
 
-    :cond_14f
-    const-wide/16 v7, -0x1
+    :ret_neg
+    const-wide/16 v6, -0x1
 
-    return-wide v7
+    return-wide v6
 .end method
 
 .method private static readMaps()[Ljava/lang/String;
@@ -618,9 +620,9 @@
 
     add-int/lit8 v1, v1, 0x1
 
-    const-wide/16 v3, 0x1f4
+    const-wide/16 v4, 0x1f4
 
-    invoke-static {v3, v4}, Ljava/lang/Thread;->sleep(J)V
+    invoke-static {v4, v5}, Ljava/lang/Thread;->sleep(J)V
 
     goto :goto_c
 

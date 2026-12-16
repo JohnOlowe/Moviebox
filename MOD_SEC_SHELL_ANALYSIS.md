@@ -538,12 +538,29 @@ listing every register (`{v2,v3}`, `{v9,v7,v8}`, `{v0,p0,p1}`,
 6 B), so the front stayed 1,615,264 B and the battery stayed green.
 Verified by re-baksmali'ing the packaged dex.
 
+**Second verifier layer** (device runs17:07, after the invoke-count
+fix): `VerifyError … findDex: [0x117] wide register v13 has type Long
+(Low Half)/PositiveShortConstant`. Two combined mistakes: **wide
+values must start on an even register** (I had `int-to-long v13`,
+`move-result-wide v5`, `const-wide/16 v3`…) and registers were reused
+across int/wide roles (`v13` = read-length int *and* fs long-low *and*
+`const-wide/32 v12`'s high half), so the verifier's type merge
+conflicted at the wide use. Fix (`fix_wide.py`, auditable): `findDex`
+rewritten with a fixed even-pair map — start `v10/v11`, end `v8/v9`,
+size `v16/v17`, dexAbs `v6/v7`, fs `v12/v13`, temp `v14/v15` — and
+the two odd `sleep` consts moved to `v4/v5`. Extra constraint found
+while building: **format12x (`/2addr`, `int-to-long`) is nibble-encoded,
+so those ops also need registers ≤ v15** — `fs` therefore lives at
+v12/v13, not v16. Three automated audits now run against the
+*packaged* dex (re-baksmali'd): wide dests even, nibble ops ≤v15, wide
+invoke args even (receiver skipped). All PASS.
+
 **Delivered `output/modv6-gadget-damjay.apk`** — 71,161,097 B, sha256
-`49a4fcfaed86946a954482c1c162aa54efd360a650f53a490faea9c0591ad434`,
+`d71d361aebc4d956e423ee148518438a9b47911c0353b1eea9a86839c94310f7`,
 6,482 entries (no `libSecShell-x86.so`), v2+v3, cert `805895fc…88cfc2`.
-v5 superseded. Rebuild recipe: baksmali the v6 dex, replace
-`com/SecShell/SecShell/AW.smali` with `AW_v6.smali`, assemble, run
-`build_v6.py` + `package_v6.py`.
+v5 superseded. Rebuild recipe: baksmali the v6 dex, apply
+`fix_wide.py` (or replace `AW.smali` with `AW_v6.smali`), assemble,
+run `build_v6.py` + `package_v6.py`.
 
 ## 8. Environment notes
 
