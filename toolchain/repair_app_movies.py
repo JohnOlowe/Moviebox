@@ -58,7 +58,10 @@ import hashlib
 import importlib.util
 import os
 import re
+import shutil
 import sys
+import threading
+import time
 
 B = "https://bcdn.hakunaymatata.com"
 
@@ -622,6 +625,10 @@ def fetch_phase(targets, directories, store, workers=8, quiet=False):
             if path:
                 break
         real = os.path.getsize(path) if path else 0
+        if path and already_complete(store.entry(target.name), real):
+            print("  complete       %-42s %d bytes, downloaded by this tool earlier"
+                  % (target.name[:42], real))
+            continue
         # The log knows how long the file should be, so the ends can be fetched with the file
         # absent, somewhere else, or under another name. That is the point: get the bytes now,
         # find the files later, write offline.
@@ -723,6 +730,144 @@ def fetch_phase(targets, directories, store, workers=8, quiet=False):
                          fetched[0] / 2 ** 20, total / 2 ** 20))
     print("  fetched %.1f MiB over %d window(s)" % (fetched[0] / 2 ** 20, done[0]))
     return 0 if done[0] == len(jobs) else 1
+
+
+FILL_CHUNK = 8 << 20          # 8 MiB ranges: small enough to resume, large enough to be fast
+
+
+def already_complete(entry, real):
+    """True when this tool downloaded the whole file itself and it has not changed since."""
+    mark = entry.get("downloaded_full") or {}
+    return bool(mark) and mark.get("size") == real and real > 0
+
+
+def fill_phase(targets, directories, store, workers=6, quiet=False, extend=False):
+    """Download, whole, every episode the log names that is not in the folder.
+
+    This is the "make the folder match the log" half of --complete: the file is fetched in 8 MiB
+    ranges, several at once, into NAME.part, and renamed when the last range lands. The state file
+    remembers which ranges arrived, so an interrupted run resumes where it stopped instead of
+    starting the episode again.
+
+    Returns (kept, fetched): `kept` are the targets that were already on disk (they go on to the
+    repair phases, which fix their ends), `fetched` are the names downloaded from scratch.
+    """
+    os.makedirs(store.cache_dir, exist_ok=True)
+    kept, fetched = [], []
+
+    for target in targets:
+        path = None
+        for directory in directories:
+            path = find_local(directory, target.name)
+            if path:
+                break
+        real = os.path.getsize(path) if path else 0
+        if path and real > 0:
+            entry = store.entry(target.name)
+            if already_complete(entry, real):
+                print("  complete       %-42s %d bytes, downloaded by this tool earlier"
+                      % (target.name[:42], real))
+                kept.append(target)
+                continue
+            kept.append(target)
+            continue
+
+        directory = directories[0] if directories else "."
+        origin = probe_length(target.url)
+        if origin <= 1:
+            print("  no answer      %-42s the origin would not say how long it is - skipped"
+                  % target.name[:42])
+            continue
+        try:
+            free = shutil.disk_usage(directory).free
+        except OSError:
+            free = origin * 2
+        if free < origin + (64 << 20):
+            print("  no space       %-42s needs %.1f GB, %.1f GB free in %s"
+                  % (target.name[:42], origin / 1e9, free / 1e9, directory))
+            continue
+        entry = store.entry(target.name)
+        entry.update({"path": os.path.abspath(os.path.join(directory, target.name)),
+                      "size": origin, "origin_size": origin, "url": target.url,
+                      "subject_id": target.subject_id, "ep": target.ep, "name": target.name})
+        fill = entry.setdefault("fill", {"size": origin, "done": {}})
+        if fill.get("size") != origin:
+            fill = entry["fill"] = {"size": origin, "done": {}}
+        part = os.path.join(directory, target.name + ".part")
+        if not os.path.isfile(part) or os.path.getsize(part) != origin:
+            with open(part, "wb") as handle:
+                handle.truncate(origin)               # a sparse placeholder, keeps the disk busy 0
+        done = fill["done"]
+        windows = []
+        offset = 0
+        while offset < origin:
+            length = min(FILL_CHUNK, origin - offset)
+            if str(offset) not in done:
+                windows.append((offset, length))
+            offset += length
+        have = sum(int(chunk) for chunk in done.values()) if done else 0
+        print("  download       %-42s %d bytes (%.0f MB), %d range(s) to get%s"
+              % (target.name[:42], origin, origin / 1e6, len(windows),
+                 ", %d already here" % have if have else ""))
+        if not windows:
+            print("  every range is already here")
+        store.save()
+
+        lock = threading.Lock()
+        handle = open(part, "r+b")
+        got = [0]
+        began = time.time()
+
+        def work(job):
+            offset, length = job
+            try:
+                return offset, length, http_range(target.url, offset, length), None
+            except Exception as exc:                  # noqa: BLE001 - reported per range
+                return offset, length, None, str(exc)
+
+        try:
+            with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+                for offset, length, body, error in pool.map(work, windows):
+                    if body is None:
+                        print("  FAILED  %s @%d: %s" % (target.name, offset, error))
+                        continue
+                    with lock:
+                        handle.seek(offset)
+                        handle.write(body)
+                        handle.flush()
+                    fill["done"][str(offset)] = length
+                    got[0] += len(body)
+                    if not quiet:
+                        elapsed = max(time.time() - began, 0.01)
+                        print("    %-40s %5.1f / %5.1f MB  %5.1f%%  %5.1f MB/s"
+                              % (target.name[:40], (have + got[0]) / 1e6, origin / 1e6,
+                                 100.0 * (have + got[0]) / origin, got[0] / 1e6 / elapsed))
+                    store.save()
+        finally:
+            handle.close()
+
+        missing = [w for w in windows if str(w[0]) not in fill["done"]]
+        if missing:
+            print("  incomplete     %-42s %d range(s) still missing - run --complete again"
+                  % (target.name[:42], len(missing)))
+            continue
+        os.replace(part, path or os.path.join(directory, target.name))
+        final = os.path.join(directory, target.name)
+        real = os.path.getsize(final)
+        if real != origin:
+            print("  WRONG SIZE     %s: %d bytes on disk, the origin serves %d"
+                  % (target.name, real, origin))
+            continue
+        entry.pop("fill", None)
+        entry["downloaded_full"] = {"size": real, "md5": local_md5(final),
+                                    "at": int(time.time()), "url": target.url}
+        entry["path"] = os.path.abspath(final)
+        store.save()
+        fetched.append(target.name)
+        print("  downloaded     %-42s %d bytes in %.0f s (%.1f MB/s), md5 %s"
+              % (target.name[:42], real, time.time() - began,
+                 real / 1e6 / max(time.time() - began, 0.01), entry["downloaded_full"]["md5"]))
+    return kept, fetched
 
 
 def declared_end(path, real=None, head_bytes=64 << 20):
@@ -1193,6 +1338,10 @@ def write_phase(targets, store, directories=None, extend=False, quiet=False):
             missing += 1
             continue
         real = os.path.getsize(path)
+        if already_complete(entry, real):
+            print("  already whole  %s (this tool downloaded it)")
+            clean += 1
+            continue
         if size and real < size:
             if not extend:
                 print("  short          %s: %d of %d bytes - rerun without --no-extend to grow it"
@@ -1328,6 +1477,11 @@ def main(argv):
                          " 3 MiB) - the window the bytes were fetched for is the window that must"
                          " be written, so the state wins unless this is given")
     ap.add_argument("--workers", type=int, default=8, help="parallel fetches (default 8)")
+    ap.add_argument("--complete", action="store_true",
+                    help="make the folder match the log: download whole every episode that is not"
+                         " there, then repair the ends of the ones that are")
+    ap.add_argument("--fill-workers", type=int, default=6, dest="fill_workers",
+                    help="parallel ranges when downloading a missing episode (default 6)")
     ap.add_argument("--fetch-only", action="store_true", help="phase 1 only: download, write nothing")
     ap.add_argument("--write-only", action="store_true", help="phase 2 only: no network at all")
     ap.add_argument("--plan", action="store_true", help="show what the log says, fetch nothing")
@@ -1470,15 +1624,34 @@ def main(argv):
             if not size:
                 print("  %-46s no length in the log and no file - cannot plan" % target.name)
                 continue
+            if args.complete and not path:
+                print("  %-46s download the whole thing, %.1f MiB (the origin decides the"
+                      " length)" % (target.name, size / 2 ** 20))
+                total += size
+                continue
             windows = plan_windows(size, EDGES)
             total += sum(length for _, length in windows)
             print("  %-46s %s  %d window(s), %.1f MiB"
                   % (target.name, "present" if path else "MISSING", len(windows),
                      sum(length for _, length in windows) / 2 ** 20))
-        print("  total to fetch: %.1f MiB in one go, then write offline" % (total / 2 ** 20))
+        if args.complete:
+            print("  total: %.1f MiB to fetch - whole episodes where the folder is empty, three"
+                  " MiB at each end where it is not" % (total / 2 ** 20))
+        else:
+            print("  total to fetch: %.1f MiB in one go, then write offline" % (total / 2 ** 20))
         return 0
 
     rc = 0
+    if args.complete and not args.write_only:
+        print("")
+        kept, fetched = fill_phase(targets, directories, store, workers=args.fill_workers)
+        if fetched:
+            print("  %d episode(s) downloaded whole, %d already on disk to repair"
+                  % (len(fetched), len(kept)))
+        targets = kept                        # what was just downloaded needs no repair
+        if not targets:
+            print("\nnothing on disk to repair. Done.")
+            return rc
     if not args.write_only:
         rc |= fetch_phase(targets, directories, store, workers=args.workers)
         print("\nphase 1 done. The bytes are in %s - you can go offline now." % store.cache_dir)

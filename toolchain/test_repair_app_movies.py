@@ -836,5 +836,50 @@ class RepairAppMoviesTest(unittest.TestCase):
         self.assertNotIn("in the origin", text)
         self.assertIn("the origin did not answer", text)
 
+    def test_complete_downloads_what_is_missing_and_repairs_what_is_there(self):
+        """The mode he asked for: one run fills the gaps in the folder and fixes the ends."""
+        port = self.start_server()
+        log, other = self.write_two_entry_log(port)
+        other_path = os.path.join(self.dir, other)
+        self.assertFalse(os.path.exists(other_path))
+
+        code = self.tool.main(["--log", log, "--complete", self.dir, "--fill-workers", "2"])
+        self.assertEqual(0, code)
+        self.stop_server()
+
+        with open(self.path, "rb") as fh:                 # the one that was there
+            self.assertEqual(hashlib.md5(self.original).hexdigest(),
+                             hashlib.md5(fh.read()).hexdigest())
+        with open(other_path, "rb") as fh:                # the one that was not
+            self.assertEqual(BODY, len(fh.read()))
+            fh.seek(0)
+            self.assertEqual(hashlib.md5(self.original).hexdigest(),
+                             hashlib.md5(fh.read()).hexdigest())
+        with open(self.state_path()) as fh:
+            state = json.load(fh)
+        entry = state["files"][other]
+        self.assertEqual(BODY, entry["downloaded_full"]["size"])
+        self.assertNotIn("fill", entry, "the range map is dropped once the file is whole")
+        self.assertFalse(os.path.exists(other_path + ".part"), "the .part file is renamed, not left")
+
+    def test_a_second_complete_run_downloads_nothing_and_writes_nothing(self):
+        port = self.start_server()
+        log, other = self.write_two_entry_log(port)
+        self.tool.main(["--log", log, "--complete", self.dir, "--fill-workers", "2"])
+        before = RangeHandler.requests
+        buffer = io.StringIO()
+        stdout, os.sys.stdout = os.sys.stdout, buffer
+        try:
+            code = self.tool.main(["--log", log, "--complete", self.dir, "--fill-workers", "2"])
+        finally:
+            os.sys.stdout = stdout
+        self.stop_server()
+        self.assertEqual(0, code)
+        text = buffer.getvalue()
+        self.assertIn("downloaded by this tool earlier", text)
+        self.assertLessEqual(RangeHandler.requests - before, 2,
+                             "at most one length probe per file, no ranges at all")
+        self.assertEqual(BODY, os.path.getsize(os.path.join(self.dir, other)))
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
