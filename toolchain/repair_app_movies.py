@@ -344,7 +344,13 @@ def read_log_lines(path):
     return text.splitlines(True)
 
 
-def parse_logs(paths):
+def _episode_key(name):
+    """'Legacies S01 E16' and 'Legacies_1080P_S01_E16.mp4' both become 's1e16'."""
+    match = re.search(r"s(\d+)\s*[_ ]?e(\d+)", str(name).lower().replace("_", " "))
+    return "s%se%s" % (match.group(1), match.group(2)) if match else str(name).strip().lower()
+
+
+def parse_logs(paths, details=None):
     r"""Every completed download the app logged, with its own signed URL and byte length.
 
     Three lines carry it, and they are logged at different moments:
@@ -359,6 +365,13 @@ def parse_logs(paths):
     at a time. A retried task logs its lines twice; the last URL wins because its signature is
     the freshest.
     """
+    paused_keys = set()
+    nonet_keys = set()
+    status_keys = {}
+    if details is not None:
+        details.setdefault("paused", set())
+        details.setdefault("nonet", set())
+        details.setdefault("status", {})
     starts = []      # (line index, file name)
     sizes = []       # (line index, bytes)
     urls = {}        # file name -> dict(url, subject_id, ep)
@@ -375,6 +388,18 @@ def parse_logs(paths):
             print("  cannot read %s: %s" % (path, exc))
             continue
         for i, line in enumerate(lines):
+            if details is not None:
+                match = re.search(r"downloadPauseException name:\s*(.+?)[，,]\s*status", line)
+                if match:
+                    paused_keys.add(_episode_key(match.group(1)))
+                match = re.search(r"onStatusChanged[，,]\s*name\s*=\s*(.+?)[，,]\s*status\s*=\s*(\d+)",
+                                  line)
+                if match:
+                    status_keys.setdefault(_episode_key(match.group(1)), set()).add(int(match.group(2)))
+                if "noNetWork" in line:
+                    match = re.search(r'"ep":"(\d+)"', line)
+                    if match:
+                        nonet_keys.add(match.group(1))
             if "set download path, path = " in line:
                 tail = line.split("set download path, path = ", 1)[1].strip()
                 name = tail.rsplit("/", 1)[-1].split("]")[0].strip()
@@ -424,12 +449,25 @@ def parse_logs(paths):
             by_name[chosen] = size
 
     targets = []
+    unusable = []
     for name in first_seen:
         info = urls.get(name)
         if not info:
+            key = _episode_key(name)
+            reason = []
+            if key in paused_keys:
+                reason.append("paused")
+            if any(status in (3, 4) for status in status_keys.get(key, ())):
+                reason.append("status %s" % ",".join(str(s) for s in sorted(status_keys[key])))
+            unusable.append((name, ", ".join(dict.fromkeys(reason)) or "never finished"))
             continue                     # started but never finished: nothing to repair from
         targets.append(Target(name, info["url"], info["subject_id"], info["ep"],
                               by_name.get(name, 0), paths[0] if paths else ""))
+    if details is not None:
+        details["started"] = list(first_seen)
+        details["unusable"] = unusable
+        details["paused"] = paused_keys
+        details["nonet"] = nonet_keys
     return targets
 
 
@@ -1723,11 +1761,18 @@ def main(argv):
         return who_has_size(args.log, int(wanted))
 
     directories = [os.path.abspath(d) for d in (args.directory or ["."])]
-    targets = parse_logs(args.log)
+    details = {}
+    targets = parse_logs(args.log, details)
     if not targets:
         print("no downloads in %s - is this the app's logcat dump?" % ", ".join(args.log))
         return 2
-    print("log: %d download(s) in %s" % (len(targets), ", ".join(args.log)))
+    started = details.get("started") or []
+    unusable = details.get("unusable") or []
+    print("log: %d download(s) with a URL in %s" % (len(targets), ", ".join(args.log)))
+    if unusable:
+        paused = sum(1 for _name, why in unusable if "paused" in why)
+        print("     %d task(s) were started but have no URL in this log, so they cannot be"
+              " repaired from it (%d of them the app logged as paused):" % (len(unusable), paused))
     if args.only:
         found, unmatched = select_targets(targets, args.only)
         if unmatched:
@@ -1748,6 +1793,19 @@ def main(argv):
             print("  %-46s size=%-12s ep=%-3s %s" % (target.name, target.size or "?",
                                                       target.ep or "-",
                                                       target.url.rsplit("?", 1)[0]))
+        if unusable:
+            print("")
+            print("  started, but the app never wrote a URL for them:")
+            for name, why in unusable:
+                print("    %-46s %s" % (name, why))
+            print("")
+            print("  The app signs a URL when a task actually starts moving bytes. A task it"
+                  " paused, queued or failed writes the file name and a status, not a link - so"
+                  " these cannot be fetched from this log. Start them in the app for a moment"
+                  " (they begin downloading, then you can pause again), export a new log, and"
+                  " they appear.")
+        print("")
+        print("  %d usable of %d started" % (len(targets), len(started) or len(targets)))
         return 0
 
     if args.lengths:

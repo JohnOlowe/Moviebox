@@ -948,5 +948,36 @@ class RepairAppMoviesTest(unittest.TestCase):
         self.assertEqual(BODY, os.path.getsize(self.path))
 
 
+    def test_a_task_the_app_paused_is_reported_not_silently_dropped(self):
+        """His question: 67 downloads in the app, 17 in the tool. Say which and why."""
+        port = self.start_server()
+        log, _other = self.write_two_entry_log(port)
+        paused = "The_Secret_Circle_1080P_S01_E24.mp4"
+        with open(log, "a") as fh:
+            fh.write("12-10 12:20:00.000 I/MB_download: [DownloadTaskImpl 新任务, set download path, "
+                     "path = /storage/emulated/0/x/d/%s]\n" % paused)
+            fh.write("12-10 12:20:01.000 E/MB_download: [downloadPauseException name: The Secret "
+                     "Circle S01 E24， status = 3]\n")
+        details = {}
+        targets = self.tool.parse_logs([log], details)
+        self.stop_server()
+        self.assertEqual(2, len(targets), "only the two with a URL are usable")
+        self.assertEqual(1, len(details["unusable"]))
+        name, why = details["unusable"][0]
+        self.assertEqual(paused, name)
+        self.assertIn("paused", why)
+
+        buffer = io.StringIO()
+        stdout, os.sys.stdout = os.sys.stdout, buffer
+        try:
+            code = self.tool.main(["--log", log, "--list-log"])
+        finally:
+            os.sys.stdout = stdout
+        self.assertEqual(0, code)
+        text = buffer.getvalue()
+        self.assertIn("started, but the app never wrote a URL", text)
+        self.assertIn(paused, text)
+        self.assertIn("usable of", text)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
