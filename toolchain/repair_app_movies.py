@@ -54,6 +54,7 @@ Films known from the app's own log (2026-12-09), with the signed URLs it used:
 (Normal People S01E12 is a series; pass --series to include it.)
 """
 import argparse
+import collections
 import hashlib
 import importlib.util
 import os
@@ -613,7 +614,7 @@ def find_local(directory, name):
     return None
 
 
-def fetch_phase(targets, directories, store, workers=8, quiet=False):
+def fetch_phase(targets, directories, store, workers=8, quiet=False, progress=True):
     """Phase 1: everything the write phase will need, and nothing else."""
     os.makedirs(store.cache_dir, exist_ok=True)
     jobs = []
@@ -699,6 +700,7 @@ def fetch_phase(targets, directories, store, workers=8, quiet=False):
             return (target, offset, length, None, str(exc), seen)
         return (target, offset, length, body, None, seen)
 
+    bar = Progress("the ends", total, quiet=(quiet or not progress))
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         for target, offset, length, body, error, seen in pool.map(work, jobs):
             if seen:
@@ -724,15 +726,131 @@ def fetch_phase(targets, directories, store, workers=8, quiet=False):
             store.save()
             fetched[0] += len(body)
             done[0] += 1
-            if not quiet:
-                print("  got %-42s @%-10d %6.1f MiB  (%.1f/%.1f MiB)"
-                      % (target.name[:42], offset, len(body) / 2 ** 20,
-                         fetched[0] / 2 ** 20, total / 2 ** 20))
-    print("  fetched %.1f MiB over %d window(s)" % (fetched[0] / 2 ** 20, done[0]))
+            bar.update(fetched[0], note="%s" % _short(target.name, 18))
+        if not quiet:
+            bar.finish()
+    print("  fetched %s over %d window(s)" % (human_bytes(fetched[0]), done[0]))
     return 0 if done[0] == len(jobs) else 1
 
 
-FILL_CHUNK = 8 << 20          # 8 MiB ranges: small enough to resume, large enough to be fast
+FILL_CHUNK = 16 << 20         # 16 MiB ranges: fewer round trips, still small enough to resume
+
+
+def human_bytes(count):
+    """1,488,257,024 -> '1.39 GB'.  Nobody reads nine digits off a progress line."""
+    count = float(count)
+    for unit, scale in (("GB", 1e9), ("MB", 1e6), ("kB", 1e3)):
+        if count >= scale:
+            return "%.2f %s" % (count / scale, unit) if scale == 1e9 else "%.1f %s" % (count / scale, unit)
+    return "%d B" % count
+
+
+def human_time(seconds):
+    seconds = int(max(0, seconds))
+    hours, rest = divmod(seconds, 3600)
+    minutes, secs = divmod(rest, 60)
+    return ("%d:%02d:%02d" % (hours, minutes, secs)) if hours else ("%d:%02d" % (minutes, secs))
+
+
+class Progress(object):
+    """One line, rewritten in place: bar, percentage, bytes, speed, ETA.
+
+        E04 1080P  [#########---------------]  37.4%  546.2 MB / 1.39 GB  58.4 MB/s  ETA 0:14
+
+    It rewrites itself only when the output is a terminal; when the output is a file or a pipe it
+    prints one line every few seconds instead, so a saved log stays readable.
+    """
+
+    WIDTH = 26
+
+    def __init__(self, label, total, stream=None, quiet=False, in_place=None, every=0.15):
+        self.label = label
+        self.total = max(int(total), 1)
+        self.stream = stream if stream is not None else sys.stdout
+        self.quiet = quiet
+        self.done = 0
+        self.started = time.time()
+        self.every = every
+        self.last_print = 0.0
+        self.last_len = 0
+        self.printed_done = -1
+        self.samples = collections.deque(maxlen=60)
+        self.samples.append((self.started, 0))
+        if in_place is None:
+            in_place = getattr(self.stream, "isatty", lambda: False)()
+        self.in_place = bool(in_place) and not quiet
+
+    def speed(self):
+        """Bytes a second over the last few samples - a rolling rate, not the average of a stall."""
+        if len(self.samples) < 2:
+            return 0.0
+        for start, done in list(self.samples)[:6]:
+            elapsed = self.samples[-1][0] - start
+            if elapsed >= 1.0:
+                return max(0.0, (self.samples[-1][1] - done) / elapsed)
+        start, done = self.samples[0]
+        elapsed = self.samples[-1][0] - start
+        return (self.samples[-1][1] - done) / elapsed if elapsed > 0.05 else 0.0
+
+    def text(self, note=""):
+        fraction = min(1.0, self.done / self.total)
+        filled = int(round(self.WIDTH * fraction))
+        bar = "#" * filled + "-" * (self.WIDTH - filled)
+        rate = self.speed()
+        remaining = max(0, self.total - self.done)
+        eta = remaining / rate if rate > 0.5 else 0
+        return "%s  [%s] %5.1f%%  %s / %s  %s/s  ETA %s%s" % (
+            self.label, bar, 100.0 * fraction, human_bytes(self.done), human_bytes(self.total),
+            human_bytes(rate), human_time(eta) if eta else "--:--",
+            ("  " + note) if note else "")
+
+    def update(self, done, note="", force=False):
+        self.done = int(done)
+        now = time.time()
+        self.samples.append((now, self.done))
+        if self.quiet:
+            return
+        if self.in_place:
+            if not force and now - self.last_print < self.every:
+                return
+            line = self.text(note)
+            pad = max(0, self.last_len - len(line))
+            self.stream.write("\r" + line + " " * pad)
+            self.stream.flush()
+            self.last_len = len(line)
+        else:
+            if not force and now - self.last_print < 5.0 and self.done < self.total:
+                return
+            self.stream.write("  " + self.text(note) + "\n")
+            self.stream.flush()
+            self.printed_done = self.done
+        self.last_print = now
+
+    def finish(self, note=""):
+        self.done = self.total
+        if self.quiet:
+            return
+        if not self.in_place and self.printed_done == self.total:
+            return                      # the plain-line mode already said it
+        line = self.text(note)
+        if self.in_place:
+            pad = max(0, self.last_len - len(line))
+            self.stream.write("\r" + line + " " * pad + "\n")
+        else:
+            self.stream.write("  " + line + "\n")
+        self.stream.flush()
+        self.last_len = 0
+
+
+def _short(name, width=34):
+    """The bar needs a label that fits: 'The_Secret_Circle_1080P_S01_E04.mp4' -> 'E04 1080P'."""
+    stem = name[:-4] if name.lower().endswith(".mp4") else name
+    parts = [piece for piece in stem.replace("-", "_").split("_") if piece]
+    if len(parts) >= 3 and parts[0].lower() in ("the", "a", "an"):
+        parts = parts[1:]
+    label = " ".join(parts[:2] + [piece for piece in parts if piece.upper().startswith("E") and
+                                 piece[1:].isdigit()][-1:])
+    return label[:width] if label else stem[:width]
 
 
 def already_complete(entry, real):
@@ -741,7 +859,8 @@ def already_complete(entry, real):
     return bool(mark) and mark.get("size") == real and real > 0
 
 
-def fill_phase(targets, directories, store, workers=6, quiet=False, extend=False):
+def fill_phase(targets, directories, store, workers=8, quiet=False, extend=False, chunk=None,
+               progress=True, hashing=False):
     """Download, whole, every episode the log names that is not in the folder.
 
     This is the "make the folder match the log" half of --complete: the file is fetched in 8 MiB
@@ -754,8 +873,11 @@ def fill_phase(targets, directories, store, workers=6, quiet=False, extend=False
     """
     os.makedirs(store.cache_dir, exist_ok=True)
     kept, fetched = [], []
+    size_chunk = chunk or FILL_CHUNK
+    total_targets = len(targets)
+    by_url = {}                   # url -> (name, path) already downloaded or already on disk
 
-    for target in targets:
+    for position, target in enumerate(targets, 1):
         path = None
         for directory in directories:
             path = find_local(directory, target.name)
@@ -763,6 +885,7 @@ def fill_phase(targets, directories, store, workers=6, quiet=False, extend=False
                 break
         real = os.path.getsize(path) if path else 0
         if path and real > 0:
+            by_url.setdefault(target.url, (target.name, path))
             entry = store.entry(target.name)
             if already_complete(entry, real):
                 print("  complete       %-42s %d bytes, downloaded by this tool earlier"
@@ -773,6 +896,14 @@ def fill_phase(targets, directories, store, workers=6, quiet=False, extend=False
             continue
 
         directory = directories[0] if directories else "."
+        twin = by_url.get(target.url)
+        if twin:
+            twin_name, twin_path = twin
+            twin_size = os.path.getsize(twin_path) if os.path.isfile(twin_path) else 0
+            print("  same file      %-42s the app logged this download twice - it is %s%s"
+                  % (target.name[:42], twin_name,
+                     ", which is already here" if twin_size else ""))
+            continue
         origin = probe_length(target.url)
         if origin <= 1:
             print("  no answer      %-42s the origin would not say how long it is - skipped"
@@ -801,17 +932,19 @@ def fill_phase(targets, directories, store, workers=6, quiet=False, extend=False
         windows = []
         offset = 0
         while offset < origin:
-            length = min(FILL_CHUNK, origin - offset)
+            length = min(size_chunk, origin - offset)
             if str(offset) not in done:
                 windows.append((offset, length))
             offset += length
         have = sum(int(chunk) for chunk in done.values()) if done else 0
-        print("  download       %-42s %d bytes (%.0f MB), %d range(s) to get%s"
-              % (target.name[:42], origin, origin / 1e6, len(windows),
-                 ", %d already here" % have if have else ""))
-        if not windows:
-            print("  every range is already here")
+        if not quiet:
+            print("  downloading    %s  (%d of %d)  %s, %d range(s)%s"
+                  % (target.name, position, total_targets, human_bytes(origin), len(windows),
+                     ", %s already here" % human_bytes(have) if have else ""))
         store.save()
+        bar = Progress(_short(target.name), origin, quiet=(quiet or not progress))
+        if have or bar.in_place:
+            bar.update(have, force=True)
 
         lock = threading.Lock()
         handle = open(part, "r+b")
@@ -825,26 +958,28 @@ def fill_phase(targets, directories, store, workers=6, quiet=False, extend=False
             except Exception as exc:                  # noqa: BLE001 - reported per range
                 return offset, length, None, str(exc)
 
+        saved_at = [time.time()]
         try:
             with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
                 for offset, length, body, error in pool.map(work, windows):
                     if body is None:
-                        print("  FAILED  %s @%d: %s" % (target.name, offset, error))
+                        bar.update(have + got[0])
+                        print("\r  FAILED  %s @%d: %s" % (target.name, offset, error))
                         continue
                     with lock:
                         handle.seek(offset)
                         handle.write(body)
-                        handle.flush()
                     fill["done"][str(offset)] = length
                     got[0] += len(body)
-                    if not quiet:
-                        elapsed = max(time.time() - began, 0.01)
-                        print("    %-40s %5.1f / %5.1f MB  %5.1f%%  %5.1f MB/s"
-                              % (target.name[:40], (have + got[0]) / 1e6, origin / 1e6,
-                                 100.0 * (have + got[0]) / origin, got[0] / 1e6 / elapsed))
-                    store.save()
+                    bar.update(have + got[0])
+                    if time.time() - saved_at[0] >= 3.0:     # not once per range: that is I/O
+                        with lock:
+                            store.save()
+                        saved_at[0] = time.time()
         finally:
             handle.close()
+            if not quiet:
+                bar.finish("interrupted" if bar.done < origin else "fetched")
 
         missing = [w for w in windows if str(w[0]) not in fill["done"]]
         if missing:
@@ -859,14 +994,17 @@ def fill_phase(targets, directories, store, workers=6, quiet=False, extend=False
                   % (target.name, real, origin))
             continue
         entry.pop("fill", None)
-        entry["downloaded_full"] = {"size": real, "md5": local_md5(final),
-                                    "at": int(time.time()), "url": target.url}
+        elapsed = max(time.time() - began, 0.01)
+        entry["downloaded_full"] = {"size": real, "at": int(time.time()), "url": target.url}
+        if hashing:
+            entry["downloaded_full"]["md5"] = local_md5(final)
         entry["path"] = os.path.abspath(final)
         store.save()
+        by_url[target.url] = (target.name, final)
         fetched.append(target.name)
-        print("  downloaded     %-42s %d bytes in %.0f s (%.1f MB/s), md5 %s"
-              % (target.name[:42], real, time.time() - began,
-                 real / 1e6 / max(time.time() - began, 0.01), entry["downloaded_full"]["md5"]))
+        print("  downloaded     %s  %s in %s  (%.1f MB/s)%s"
+              % (target.name, human_bytes(real), human_time(elapsed), real / 1e6 / elapsed,
+                 (", md5 " + entry["downloaded_full"]["md5"]) if hashing else ""))
     return kept, fetched
 
 
@@ -1339,7 +1477,7 @@ def write_phase(targets, store, directories=None, extend=False, quiet=False):
             continue
         real = os.path.getsize(path)
         if already_complete(entry, real):
-            print("  already whole  %s (this tool downloaded it)")
+            print("  already whole  %s (this tool downloaded it)" % target.name)
             clean += 1
             continue
         if size and real < size:
@@ -1480,8 +1618,16 @@ def main(argv):
     ap.add_argument("--complete", action="store_true",
                     help="make the folder match the log: download whole every episode that is not"
                          " there, then repair the ends of the ones that are")
-    ap.add_argument("--fill-workers", type=int, default=6, dest="fill_workers",
-                    help="parallel ranges when downloading a missing episode (default 6)")
+    ap.add_argument("--fill-workers", type=int, default=8, dest="fill_workers",
+                    help="parallel ranges when downloading a missing episode (default 8)")
+    ap.add_argument("--fill-chunk", type=int, default=16, dest="fill_chunk", metavar="MiB",
+                    help="size of each range when downloading (default 16 MiB: fewer round trips,"
+                         " still small enough to resume)")
+    ap.add_argument("--md5", action="store_true",
+                    help="hash each downloaded episode when it finishes (off by default: it is"
+                         " another full read of 1.5 GB and nothing else needs it)")
+    ap.add_argument("--no-progress", action="store_true", dest="no_progress",
+                    help="one plain line per file instead of the rewriting progress line")
     ap.add_argument("--fetch-only", action="store_true", help="phase 1 only: download, write nothing")
     ap.add_argument("--write-only", action="store_true", help="phase 2 only: no network at all")
     ap.add_argument("--plan", action="store_true", help="show what the log says, fetch nothing")
@@ -1644,7 +1790,9 @@ def main(argv):
     rc = 0
     if args.complete and not args.write_only:
         print("")
-        kept, fetched = fill_phase(targets, directories, store, workers=args.fill_workers)
+        kept, fetched = fill_phase(targets, directories, store, workers=args.fill_workers,
+                                   chunk=max(1, args.fill_chunk) << 20,
+                                   progress=not args.no_progress, hashing=args.md5)
         if fetched:
             print("  %d episode(s) downloaded whole, %d already on disk to repair"
                   % (len(fetched), len(kept)))
@@ -1653,7 +1801,8 @@ def main(argv):
             print("\nnothing on disk to repair. Done.")
             return rc
     if not args.write_only:
-        rc |= fetch_phase(targets, directories, store, workers=args.workers)
+        rc |= fetch_phase(targets, directories, store, workers=args.workers,
+                          progress=not args.no_progress)
         print("\nphase 1 done. The bytes are in %s - you can go offline now." % store.cache_dir)
     if args.restore or args.restore_first:
         rc |= restore_phase(targets, store, directories=directories, write=not args.verify)

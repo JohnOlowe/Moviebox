@@ -881,5 +881,72 @@ class RepairAppMoviesTest(unittest.TestCase):
                              "at most one length probe per file, no ranges at all")
         self.assertEqual(BODY, os.path.getsize(os.path.join(self.dir, other)))
 
+    def test_the_progress_line_rewrites_itself_on_one_line(self):
+        """He asked for a bar that rewrites, not a line per range."""
+        class FakeTTY(io.StringIO):
+            def isatty(self):
+                return True
+        stream = FakeTTY()
+        bar = self.tool.Progress("E04 1080P", 1000, stream=stream, every=0.0)
+        bar.update(250)
+        bar.update(500)
+        bar.finish()
+        written = stream.getvalue()
+        self.assertEqual(3, written.count("\r"), "one rewrite per update, plus the finish")
+        self.assertTrue(written.endswith("\n"))
+        self.assertIn("50.0%", written)
+        self.assertIn("ETA", written)
+        self.assertIn("/s", written)
+
+    def test_the_progress_line_falls_back_to_plain_lines_without_a_terminal(self):
+        stream = io.StringIO()
+        bar = self.tool.Progress("E04 1080P", 1000, stream=stream, every=0.0)
+        bar.update(1000)
+        bar.finish()
+        written = stream.getvalue()
+        self.assertNotIn("\r", written)
+        self.assertIn("100.0%", written)
+        self.assertEqual(1, len([line for line in written.splitlines() if "[" in line]))
+        self.assertIn("1.0 kB", written)
+
+    def test_a_download_logged_twice_is_not_fetched_twice(self):
+        """The app logs a retry as NAME_1 with the same URL: one fetch, not two."""
+        os.remove(self.path)                     # nothing on disk: the first one must be fetched
+        port = self.start_server()
+        url = "http://127.0.0.1:%d/%s" % (port, self.name)
+        lines = []
+        for name in (self.name, self.name + "_1"):
+            lines.append(
+                "12-10 12:14:35.100 I/MB_download: [DownloadTaskImpl 新任务, set download path, "
+                "path = /storage/emulated/0/x/d/%s]\n" % name)
+            lines.append(
+                "12-10 12:14:36.200 D/MB_download: [-------try_update_download_size, net size = %d,"
+                " real size = %d]\n" % (BODY, BODY))
+            lines.append(
+                "12-10 12:14:40.300 I/MB_download: [{\"subject_id\":\"4605052806511349552\","
+                "\"ep\":\"22\",\"url\":\"%s\",\"path\":\"\\/x\\/%s\"}]\n"
+                % (url.replace("/", "\\/"), name))
+        log = os.path.join(self.dir, "logcat.txt")
+        with open(log, "w") as fh:
+            fh.writelines(lines)
+        targets = self.tool.parse_logs([log])
+        self.assertEqual(2, len(targets))
+        self.assertEqual(1, len({t.url for t in targets}), "both must share one URL")
+        buffer = io.StringIO()
+        stdout, os.sys.stdout = os.sys.stdout, buffer
+        try:
+            kept, fetched = self.tool.fill_phase(
+                targets, [self.dir],
+                self.tool.Store(self.state_path(), os.path.join(self.dir, self.tool.DEFAULT_CACHE)),
+                workers=2, quiet=True, progress=False)
+        finally:
+            os.sys.stdout = stdout
+        self.stop_server()
+        self.assertIn("the app logged this download twice", buffer.getvalue())
+        self.assertEqual([self.name], fetched, "the duplicate URL must not be fetched again")
+        self.assertFalse(os.path.exists(self.path + "_1"), "and no second copy is written")
+        self.assertEqual(BODY, os.path.getsize(self.path))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
