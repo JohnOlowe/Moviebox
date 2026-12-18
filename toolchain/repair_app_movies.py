@@ -55,6 +55,7 @@ Films known from the app's own log (2026-12-09), with the signed URLs it used:
 """
 import argparse
 import collections
+from collections import Counter
 import hashlib
 import importlib.util
 import os
@@ -344,6 +345,10 @@ def read_log_lines(path):
     return text.splitlines(True)
 
 
+URL_LINE = re.compile(r"url = (https?://[^\s\]]+\.mp4(?:\?[^\s\]]*)?)")
+SIZE_LINE = re.compile(r"try_update_download_size, net size = (\d+)")
+
+
 def _episode_key(name):
     """'Legacies S01 E16' and 'Legacies_1080P_S01_E16.mp4' both become 's1e16'."""
     match = re.search(r"s(\d+)\s*[_ ]?e(\d+)", str(name).lower().replace("_", " "))
@@ -365,6 +370,7 @@ def parse_logs(paths, details=None):
     at a time. A retried task logs its lines twice; the last URL wins because its signature is
     the freshest.
     """
+    candidates = {}          # name -> {"urls": Counter, "size": int} - see resolve_candidates()
     paused_keys = set()
     nonet_keys = set()
     status_keys = {}
@@ -372,6 +378,7 @@ def parse_logs(paths, details=None):
         details.setdefault("paused", set())
         details.setdefault("nonet", set())
         details.setdefault("status", {})
+    lines_all = []   # every line of every log, in order, for the window scan below
     starts = []      # (line index, file name)
     sizes = []       # (line index, bytes)
     urls = {}        # file name -> dict(url, subject_id, ep)
@@ -387,6 +394,8 @@ def parse_logs(paths, details=None):
         except OSError as exc:
             print("  cannot read %s: %s" % (path, exc))
             continue
+        offset = len(lines_all)
+        lines_all.extend(lines)
         for i, line in enumerate(lines):
             if details is not None:
                 match = re.search(r"downloadPauseException name:\s*(.+?)[，,]\s*status", line)
@@ -404,7 +413,7 @@ def parse_logs(paths, details=None):
                 tail = line.split("set download path, path = ", 1)[1].strip()
                 name = tail.rsplit("/", 1)[-1].split("]")[0].strip()
                 if name:
-                    starts.append((i, name))
+                    starts.append((offset + i, name))
                     note(name)
             elif "try_update_download_size, net size = " in line:
                 tail = line.split("try_update_download_size, net size = ", 1)[1]
@@ -431,6 +440,25 @@ def parse_logs(paths, details=None):
                 urls[name] = {"url": url, "subject_id": str(obj.get("subject_id", "")),
                               "ep": str(obj.get("ep", ""))}
                 note(name)
+
+    # The app also logs the URL of every range request it makes ("thread = ..., url = https://...").
+    # Those lines carry no file name, so one is only attributed to the task whose window in the log
+    # it falls in - and even then it is treated as a candidate until the origin proves it, because
+    # two downloads running at once put their requests in each other's windows.
+    for position, (index, name) in enumerate(starts):
+        end = starts[position + 1][0] if position + 1 < len(starts) else len(lines_all)
+        found = Counter()
+        size_in_window = 0
+        for j in range(index, min(end, len(lines_all))):
+            match = URL_LINE.search(lines_all[j])
+            if match:
+                found[match.group(1)] += 1
+            if not size_in_window:
+                match = SIZE_LINE.search(lines_all[j])
+                if match:
+                    size_in_window = int(match.group(1))
+        if found:
+            candidates[name] = {"urls": found, "size": size_in_window}
 
     # A size belongs to the most recent task that started before it and has no size yet.
     by_name = {}
@@ -464,6 +492,7 @@ def parse_logs(paths, details=None):
         targets.append(Target(name, info["url"], info["subject_id"], info["ep"],
                               by_name.get(name, 0), paths[0] if paths else ""))
     if details is not None:
+        details["candidates"] = candidates
         details["started"] = list(first_seen)
         details["unusable"] = unusable
         details["paused"] = paused_keys
@@ -520,6 +549,46 @@ def who_has_size(paths, wanted):
     for name, state, line in hits[:12]:
         print("    %s%s" % (("[%s] " % state) if state else "", line))
     return 0
+
+
+def resolve_candidates(unusable, details, quiet=False):
+    """Turn a URL recovered from range requests into a real target - only if the origin proves it.
+
+    A task the app paused never writes its own URL, but the app does log the URL of every range
+    request it makes. If a task's window in the log holds exactly ONE such URL, and the origin says
+    that URL is exactly the length the app recorded for that file, then the URL is that file's:
+    one URL, one length, both checked. When the window holds several URLs (two downloads at once)
+    nothing is recovered - a wrong URL would write one film's bytes into another.
+
+    Returns (recovered_targets, still_unusable) where the unusable entries gain a reason.
+    """
+    recovered = []
+    left = []
+    candidates = details.get("candidates") or {}
+    for name, why in unusable:
+        found = candidates.get(name) or {}
+        urls = found.get("urls") or {}
+        if len(urls) != 1:
+            left.append((name, why + (", %d different URLs in its window" % len(urls)
+                                      if len(urls) > 1 else ", no URL request logged")))
+            continue
+        url = list(urls)[0]
+        expected = found.get("size") or 0
+        origin = probe_length(url)
+        if origin <= 1:
+            left.append((name, why + ", the recovered URL no longer answers"))
+            continue
+        if expected and origin != expected:
+            left.append((name, why + ", the recovered URL serves %d bytes but the log says %d"
+                         % (origin, expected)))
+            continue
+        if not quiet:
+            print("  recovered      %s\n                 %s\n                 from the task's own"
+                  " range requests; the origin serves %d bytes%s"
+                  % (name, url.rsplit("?", 1)[0], origin,
+                     ", exactly what the app logged" if expected else ""))
+        recovered.append(Target(name, url, "", "", expected or origin, ""))
+    return recovered, left
 
 
 def plan_windows(size, edges):
@@ -1763,16 +1832,56 @@ def main(argv):
     directories = [os.path.abspath(d) for d in (args.directory or ["."])]
     details = {}
     targets = parse_logs(args.log, details)
-    if not targets:
-        print("no downloads in %s - is this the app's logcat dump?" % ", ".join(args.log))
-        return 2
     started = details.get("started") or []
     unusable = details.get("unusable") or []
+    if not targets and not unusable:
+        print("no downloads in %s - is this the app's logcat dump?" % ", ".join(args.log))
+        return 2
     print("log: %d download(s) with a URL in %s" % (len(targets), ", ".join(args.log)))
     if unusable:
         paused = sum(1 for _name, why in unusable if "paused" in why)
-        print("     %d task(s) were started but have no URL in this log, so they cannot be"
-              " repaired from it (%d of them the app logged as paused):" % (len(unusable), paused))
+        print("     %d task(s) were started but have no URL of their own in this log"
+              " (%d of them the app logged as paused)" % (len(unusable), paused))
+        # The app logs the URL of every range request too, so a task can often be recovered from
+        # its own traffic - but only when the origin agrees on the length. Not offline, and not
+        # for --list-log, which must stay read-only.
+        if not args.write_only and not args.list_log:
+            recovered, unusable = resolve_candidates(unusable, details)
+            if recovered:
+                targets = targets + recovered
+                print("     %d recovered from the range requests the app logged, and checked"
+                      " against the origin" % len(recovered))
+                details["unusable"] = unusable
+    if args.list_log:
+        for target in targets:
+            print("  %-46s size=%-12s ep=%-3s %s" % (target.name, target.size or "?",
+                                                      target.ep or "-",
+                                                      target.url.rsplit("?", 1)[0]))
+        if unusable:
+            candidates = details.get("candidates") or {}
+            print("")
+            print("  started, but the app never wrote a URL of their own:")
+            for name, why in unusable:
+                hint = ""
+                found = candidates.get(name) or {}
+                if len(found.get("urls") or {}) == 1:
+                    hint = " (recoverable: one URL in its range requests - checked when it runs)"
+                elif len(found.get("urls") or {}) > 1:
+                    hint = " (%d different URLs in its range requests - too many to trust)" % len(
+                        found["urls"])
+                print("    %-46s %s%s" % (name, why, hint))
+            print("")
+            print("  The app signs a URL when a task actually starts moving bytes, and logs the URL"
+                  " of every range request it makes. A task it paused or queued writes the file name"
+                  " and a status, not a link - but if exactly one URL appears in that task's traffic"
+                  " the tool recovers it, and uses it only when the origin confirms the length.")
+        print("")
+        recoverable = sum(1 for name, _why in unusable
+                          if len(((details.get("candidates") or {}).get(name) or {}).get("urls") or {}) == 1)
+        print("  %d usable, %d recoverable from range requests, of %d started"
+              % (len(targets), recoverable, len(started) or len(targets)))
+        return 0
+
     if args.only:
         found, unmatched = select_targets(targets, args.only)
         if unmatched:
@@ -1788,26 +1897,6 @@ def main(argv):
               " written:" % len(targets))
         for target in targets:
             print("    %s" % target.name)
-    if args.list_log:
-        for target in targets:
-            print("  %-46s size=%-12s ep=%-3s %s" % (target.name, target.size or "?",
-                                                      target.ep or "-",
-                                                      target.url.rsplit("?", 1)[0]))
-        if unusable:
-            print("")
-            print("  started, but the app never wrote a URL for them:")
-            for name, why in unusable:
-                print("    %-46s %s" % (name, why))
-            print("")
-            print("  The app signs a URL when a task actually starts moving bytes. A task it"
-                  " paused, queued or failed writes the file name and a status, not a link - so"
-                  " these cannot be fetched from this log. Start them in the app for a moment"
-                  " (they begin downloading, then you can pause again), export a new log, and"
-                  " they appear.")
-        print("")
-        print("  %d usable of %d started" % (len(targets), len(started) or len(targets)))
-        return 0
-
     if args.lengths:
         return lengths_report(targets, directories)
 

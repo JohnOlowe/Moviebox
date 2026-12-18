@@ -977,7 +977,49 @@ class RepairAppMoviesTest(unittest.TestCase):
         text = buffer.getvalue()
         self.assertIn("started, but the app never wrote a URL", text)
         self.assertIn(paused, text)
-        self.assertIn("usable of", text)
+        self.assertIn("usable", text)
+
+    def build_linkless_log(self, port, url_lines):
+        """A log like his Spider-Man one: the task is queued and its traffic is logged, no JSON."""
+        url = "http://127.0.0.1:%d/%s" % (port, self.name)
+        lines = ["12-10 12:14:35.100 I/MB_download: [DownloadTaskImpl 新任务, set download path, "
+                 "path = /storage/emulated/0/x/d/%s]\n" % self.name,
+                 "12-10 12:14:36.200 D/MB_download: [-------try_update_download_size, net size = %d,"
+                 " real size = %d]\n" % (BODY, BODY)]
+        for extra in url_lines(url):
+            lines.append("12-10 12:14:37.000 V/MB_download: [======onRangeSuccess, name:X,"
+                         "thread = DefaultDispatcher-worker-3,rangeId = 0,progress = 0,"
+                         " resourceId=1,status:2}] url = %s\n" % extra)
+        log = os.path.join(self.dir, "logcat.txt")
+        with open(log, "w") as fh:
+            fh.writelines(lines)
+        return log
+
+    def test_a_link_the_app_never_wrote_is_recovered_from_its_own_range_requests(self):
+        port = self.start_server()
+        log = self.build_linkless_log(port, lambda url: [url, url, url])
+        details = {}
+        targets = self.tool.parse_logs([log], details)
+        self.assertEqual(0, len(targets), "no completion JSON, so nothing usable yet")
+        self.assertEqual(1, len(details["unusable"]))
+        recovered, left = self.tool.resolve_candidates(details["unusable"], details, quiet=True)
+        self.stop_server()
+        self.assertEqual(1, len(recovered), "one URL in the window and the origin agrees: recovered")
+        self.assertEqual(0, len(left))
+        self.assertEqual(self.name, recovered[0].name)
+        self.assertTrue(recovered[0].url.count("/%s" % self.name) or "127.0.0.1" in recovered[0].url)
+
+    def test_two_urls_in_one_window_are_not_guessed(self):
+        port = self.start_server()
+        log = self.build_linkless_log(
+            port, lambda url: [url, url.replace("/" + self.name, "/Other_Episode_1080P.mp4")])
+        details = {}
+        self.tool.parse_logs([log], details)
+        recovered, left = self.tool.resolve_candidates(details["unusable"], details, quiet=True)
+        self.stop_server()
+        self.assertEqual(0, len(recovered), "two candidates is ambiguity, not evidence")
+        self.assertEqual(1, len(left))
+        self.assertIn("2 different URLs", left[0][1])
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
