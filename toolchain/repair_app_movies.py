@@ -551,7 +551,56 @@ def who_has_size(paths, wanted):
     return 0
 
 
-def resolve_candidates(unusable, details, quiet=False):
+PROBE_TTL = 600          # a length probed ten minutes ago is still true; no need to ask again
+
+
+def prefetch_lengths(targets, store=None, quiet=False, workers=16, label="checking links"):
+    """Ask the origin how long every object is - all at once, not one after another.
+
+    This is what used to make the tool look asleep: every episode got its own one-byte request,
+    in turn, before any real data moved, and on a slow link fifty of those is a minute of blank
+    screen. Now they go out together, a line counts them, and answers are kept in the state file
+    for ten minutes so a rerun does not ask twice.
+    """
+    urls = []
+    seen = set()
+    for target in targets:
+        url = getattr(target, "url", None)
+        if url and url not in seen:
+            seen.add(url)
+            urls.append(url)
+    if not urls:
+        return {}
+    answers = {}
+    cached = (store.data.get("probes") if store is not None else None) or {}
+    now = time.time()
+    todo = []
+    for url in urls:
+        entry = cached.get(url) or {}
+        if entry.get("size") and now - float(entry.get("at") or 0) < PROBE_TTL:
+            answers[url] = int(entry["size"])
+        else:
+            todo.append(url)
+    if cached:
+        print("  %d of %d link(s) still checked from a moment ago" % (len(answers), len(urls)))
+    if not todo:
+        return answers
+    bar = Progress(label, len(todo), quiet=quiet, counts=True)
+    with ThreadPoolExecutor(max_workers=max(1, min(workers, len(todo)))) as pool:
+        for position, (url, size) in enumerate(zip(todo, pool.map(probe_length, todo)), 1):
+            answers[url] = int(size or 0)
+            bar.update(position, note="%d no answer" % sum(1 for s in answers.values() if not s)
+                       if not size else "")
+            if store is not None and size > 1:
+                store.data.setdefault("probes", {})[url] = {"size": int(size), "at": now}
+    if not quiet:
+        bar.finish()
+    if store is not None:
+        store.save()
+    return answers
+
+
+def resolve_candidates(unusable, details, quiet=False, lengths=None):
     """Turn a URL recovered from range requests into a real target - only if the origin proves it.
 
     A task the app paused never writes its own URL, but the app does log the URL of every range
@@ -565,6 +614,13 @@ def resolve_candidates(unusable, details, quiet=False):
     recovered = []
     left = []
     candidates = details.get("candidates") or {}
+    if lengths is None:
+        probe_targets = []
+        for name, _why in unusable:
+            urls = list(((candidates.get(name) or {}).get("urls") or {}))
+            if len(urls) == 1:
+                probe_targets.append(Target(name, urls[0], "", "", 0, ""))
+        lengths = prefetch_lengths(probe_targets, quiet=quiet, label="checking recovered links")
     for name, why in unusable:
         found = candidates.get(name) or {}
         urls = found.get("urls") or {}
@@ -574,7 +630,7 @@ def resolve_candidates(unusable, details, quiet=False):
             continue
         url = list(urls)[0]
         expected = found.get("size") or 0
-        origin = probe_length(url)
+        origin = lengths.get(url) or 0
         if origin <= 1:
             left.append((name, why + ", the recovered URL no longer answers"))
             continue
@@ -600,7 +656,7 @@ def plan_windows(size, edges):
     return [(0, edges), (size - edges, edges)]
 
 
-def probe_length(url, timeout=60):
+def probe_length(url, timeout=20):
     """The whole object's length, in one byte of traffic - or 0 if the server will not say."""
     req = urllib.request.Request(url, headers={
         "Range": "bytes=0-0", "User-Agent": USER_AGENT, "Accept": "*/*"})
@@ -721,7 +777,7 @@ def find_local(directory, name):
     return None
 
 
-def fetch_phase(targets, directories, store, workers=8, quiet=False, progress=True):
+def fetch_phase(targets, directories, store, workers=8, quiet=False, progress=True, lengths=None):
     """Phase 1: everything the write phase will need, and nothing else."""
     os.makedirs(store.cache_dir, exist_ok=True)
     jobs = []
@@ -748,7 +804,8 @@ def fetch_phase(targets, directories, store, workers=8, quiet=False, progress=Tr
         # object it is about to serve really is, and that is what gets planned and written.
         log_size = target.size or 0
         size = log_size or real
-        origin = probe_length(target.url)
+        origin = (lengths or {}).get(target.url) or (probe_length(target.url)
+                                                     if lengths is None else 0)
         if origin > 1:
             size = origin
         if not size:
@@ -870,11 +927,13 @@ class Progress(object):
 
     WIDTH = 26
 
-    def __init__(self, label, total, stream=None, quiet=False, in_place=None, every=0.15):
+    def __init__(self, label, total, stream=None, quiet=False, in_place=None, every=0.15,
+                 counts=False):
         self.label = label
         self.total = max(int(total), 1)
         self.stream = stream if stream is not None else sys.stdout
         self.quiet = quiet
+        self.counts = counts
         self.done = 0
         self.started = time.time()
         self.every = every
@@ -903,6 +962,12 @@ class Progress(object):
         fraction = min(1.0, self.done / self.total)
         filled = int(round(self.WIDTH * fraction))
         bar = "#" * filled + "-" * (self.WIDTH - filled)
+        if self.counts:
+            rate = self.speed()
+            return "%s  [%s] %5.1f%%  %d / %d%s%s" % (
+                self.label, bar, 100.0 * fraction, self.done, self.total,
+                ("  %.0f/s" % rate) if rate >= 1 else "",
+                ("  " + note) if note else "")
         rate = self.speed()
         remaining = max(0, self.total - self.done)
         eta = remaining / rate if rate > 0.5 else 0
@@ -960,6 +1025,20 @@ def _short(name, width=34):
     return label[:width] if label else stem[:width]
 
 
+def open_part(path):
+    """Open a .part file for writing at absolute offsets, WITHOUT preallocating it.
+
+    An earlier version sized the file to the whole episode up front. That is a one-line way to
+    reserve the space, and on Linux it is free - but Windows fills every byte of a grown file with
+    zeros, so a 3.9 GB episode meant writing 3.9 GB of nothing to the disk before the first byte of
+    video arrived: minutes of apparent silence on a spinning disk, and a scary moment for the free
+    space. The file now starts empty and grows as ranges land; each range goes to its own offset.
+    """
+    if os.path.exists(path):
+        return open(path, "r+b")
+    return open(path, "w+b")
+
+
 def already_complete(entry, real):
     """True when this tool downloaded the whole file itself and it has not changed since."""
     mark = entry.get("downloaded_full") or {}
@@ -967,7 +1046,7 @@ def already_complete(entry, real):
 
 
 def fill_phase(targets, directories, store, workers=8, quiet=False, extend=False, chunk=None,
-               progress=True, hashing=False):
+               progress=True, hashing=False, lengths=None):
     """Download, whole, every episode the log names that is not in the folder.
 
     This is the "make the folder match the log" half of --complete: the file is fetched in 8 MiB
@@ -1011,7 +1090,8 @@ def fill_phase(targets, directories, store, workers=8, quiet=False, extend=False
                   % (target.name[:42], twin_name,
                      ", which is already here" if twin_size else ""))
             continue
-        origin = probe_length(target.url)
+        origin = (lengths or {}).get(target.url) or (probe_length(target.url)
+                                                     if lengths is None else 0)
         if origin <= 1:
             print("  no answer      %-42s the origin would not say how long it is - skipped"
                   % target.name[:42])
@@ -1032,9 +1112,17 @@ def fill_phase(targets, directories, store, workers=8, quiet=False, extend=False
         if fill.get("size") != origin:
             fill = entry["fill"] = {"size": origin, "done": {}}
         part = os.path.join(directory, target.name + ".part")
-        if not os.path.isfile(part) or os.path.getsize(part) != origin:
-            with open(part, "wb") as handle:
-                handle.truncate(origin)               # a sparse placeholder, keeps the disk busy 0
+        if os.path.isfile(part) and os.path.getsize(part) > origin:
+            os.remove(part)                           # a leftover from a bigger object
+            fill = entry["fill"] = {"size": origin, "done": {}}
+        # A half-written file: only the ranges that really are inside it count as done. Nothing is
+        # preallocated, so the file's length now says exactly how far the writing got.
+        if os.path.isfile(part):
+            present = os.path.getsize(part)
+            kept = {offset: length for offset, length in fill["done"].items()
+                    if int(offset) + int(length) <= present}
+            if len(kept) != len(fill["done"]):
+                fill["done"] = kept
         done = fill["done"]
         windows = []
         offset = 0
@@ -1054,7 +1142,7 @@ def fill_phase(targets, directories, store, workers=8, quiet=False, extend=False
             bar.update(have, force=True)
 
         lock = threading.Lock()
-        handle = open(part, "r+b")
+        handle = open_part(part)
         got = [0]
         began = time.time()
 
@@ -1087,6 +1175,10 @@ def fill_phase(targets, directories, store, workers=8, quiet=False, extend=False
             handle.close()
             if not quiet:
                 bar.finish("interrupted" if bar.done < origin else "fetched")
+
+        if os.path.getsize(part) < origin:
+            with open(part, "r+b") as handle:
+                handle.truncate(origin)               # only a few bytes short, or never reached
 
         missing = [w for w in windows if str(w[0]) not in fill["done"]]
         if missing:
@@ -1324,7 +1416,7 @@ def _record_origin_lengths(store):
                   % (name[:42], log_size, origin))
 
 
-def lengths_report(targets, directories=None):
+def lengths_report(targets, directories=None, lengths=None):
     """One byte per file: what the log says, what is on disk, and what the server serves.
 
     This is the check that settles an episode whose repair went wrong: a file that is "too long"
@@ -1339,7 +1431,9 @@ def lengths_report(targets, directories=None):
             if path:
                 break
         disk = os.path.getsize(path) if path else 0
-        rows.append((target, disk, target.size or 0, probe_length(target.url)))
+        origin = (lengths or {}).get(target.url)
+        rows.append((target, disk, target.size or 0,
+                     origin if origin is not None else probe_length(target.url)))
 
     print("%-44s %12s %12s %12s  %s"
           % ("file", "on disk", "log says", "origin says", "verdict"))
@@ -1842,16 +1936,36 @@ def main(argv):
         paused = sum(1 for _name, why in unusable if "paused" in why)
         print("     %d task(s) were started but have no URL of their own in this log"
               " (%d of them the app logged as paused)" % (len(unusable), paused))
-        # The app logs the URL of every range request too, so a task can often be recovered from
-        # its own traffic - but only when the origin agrees on the length. Not offline, and not
-        # for --list-log, which must stay read-only.
-        if not args.write_only and not args.list_log:
-            recovered, unusable = resolve_candidates(unusable, details)
-            if recovered:
-                targets = targets + recovered
-                print("     %d recovered from the range requests the app logged, and checked"
-                      " against the origin" % len(recovered))
-                details["unusable"] = unusable
+    if args.only:
+        found, unmatched = select_targets(targets, args.only)
+        if unmatched:
+            print("  nothing in the log matches: %s" % ", ".join(unmatched))
+            print("  the log names these - copy one of them, or a fragment of one:")
+            for target in targets:
+                print("    %s" % target.name)
+        selected_unusable = [(name, why) for name, why in unusable
+                             if any(_flat(want) and _flat(want) in _flat(name)
+                                    for want in args.only)]
+        if not found and not selected_unusable:
+            print("  nothing selected, so nothing was touched.")
+            return 2
+        targets = found
+        unusable = selected_unusable
+        print("  only: %d file(s) with a URL%s" % (len(targets),
+              ", %d whose URL has to be recovered" % len(unusable) if unusable else ""))
+        for target in targets:
+            print("    %s" % target.name)
+        for name, _why in unusable:
+            print("    %s (no link yet)" % name)
+    if unusable and not args.write_only and not args.list_log:
+        # The app logs the URL of every range request too, so a task it never finished can often be
+        # recovered from its own traffic - but only when the origin agrees on the length.
+        recovered, unusable = resolve_candidates(unusable, details)
+        if recovered:
+            targets = targets + recovered
+            print("     %d recovered from the range requests the app logged, and checked against"
+                  " the origin" % len(recovered))
+        details["unusable"] = unusable
     if args.list_log:
         for target in targets:
             print("  %-46s size=%-12s ep=%-3s %s" % (target.name, target.size or "?",
@@ -1882,23 +1996,9 @@ def main(argv):
               % (len(targets), recoverable, len(started) or len(targets)))
         return 0
 
-    if args.only:
-        found, unmatched = select_targets(targets, args.only)
-        if unmatched:
-            print("  nothing in the log matches: %s" % ", ".join(unmatched))
-            print("  the log names these - copy one of them, or a fragment of one:")
-            for target in targets:
-                print("    %s" % target.name)
-        if not found:
-            print("  nothing selected, so nothing was touched.")
-            return 2
-        targets = found
-        print("  only: %d of them selected - the other files in the log are not read, fetched or"
-              " written:" % len(targets))
-        for target in targets:
-            print("    %s" % target.name)
     if args.lengths:
-        return lengths_report(targets, directories)
+        return lengths_report(targets, directories,
+                              lengths=prefetch_lengths(targets, label="checking every link"))
 
     base = directories[0]
     store = Store(args.state or os.path.join(base, DEFAULT_STATE),
@@ -1935,11 +2035,15 @@ def main(argv):
         return 0
 
     rc = 0
+    lengths = {}
+    if not args.write_only:
+        lengths = prefetch_lengths(targets, store, quiet=args.no_progress)
     if args.complete and not args.write_only:
         print("")
         kept, fetched = fill_phase(targets, directories, store, workers=args.fill_workers,
                                    chunk=max(1, args.fill_chunk) << 20,
-                                   progress=not args.no_progress, hashing=args.md5)
+                                   progress=not args.no_progress, hashing=args.md5,
+                                   lengths=lengths)
         if fetched:
             print("  %d episode(s) downloaded whole, %d already on disk to repair"
                   % (len(fetched), len(kept)))
@@ -1949,7 +2053,7 @@ def main(argv):
             return rc
     if not args.write_only:
         rc |= fetch_phase(targets, directories, store, workers=args.workers,
-                          progress=not args.no_progress)
+                          progress=not args.no_progress, lengths=lengths)
         print("\nphase 1 done. The bytes are in %s - you can go offline now." % store.cache_dir)
     if args.restore or args.restore_first:
         rc |= restore_phase(targets, store, directories=directories, write=not args.verify)

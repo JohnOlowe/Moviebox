@@ -1021,5 +1021,17 @@ class RepairAppMoviesTest(unittest.TestCase):
         self.assertEqual(1, len(left))
         self.assertIn("2 different URLs", left[0][1])
 
+    def test_the_part_file_is_not_preallocated(self):
+        """Windows zero-fills a grown file: preallocating 3.9 GB was minutes of silence."""
+        part = os.path.join(self.dir, "x.mp4.part")
+        with self.tool.open_part(part) as handle:
+            handle.seek(BODY - 10)
+            handle.write(b"0123456789")
+        self.assertEqual(BODY, os.path.getsize(part), "it grows with the writes, nothing more")
+        fresh = os.path.join(self.dir, "y.mp4.part")
+        with self.tool.open_part(fresh) as handle:
+            pass
+        self.assertEqual(0, os.path.getsize(fresh), "a new .part starts empty, not sized")
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
